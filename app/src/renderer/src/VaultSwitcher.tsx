@@ -2,6 +2,7 @@
 import { ChevronsUpDown, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import type { Config, VaultInfo } from '../../preload/index.ts'
+import { DEFAULT_SERVER } from './defaultServer'
 import { Icon } from './Icon'
 import { Scope } from './Settings'
 import './settings.css'
@@ -95,7 +96,7 @@ function AddVault({ onCancel }: { onCancel: () => void }) {
   const [form, setForm] = useState<Config & { label: string }>({
     label: '',
     vaultPath: '',
-    serverUrl: import.meta.env.DEV ? 'http://localhost:8787' : 'https://bedrock-server.bedrock-server.workers.dev',
+    serverUrl: DEFAULT_SERVER,
     vaultId: 'main',
     userName: '',
     accessKey: '',

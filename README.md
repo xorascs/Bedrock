@@ -2,24 +2,11 @@
 
 **English** · [Русский](README.ru.md)
 
-**[⬇ Download the Windows installer](https://github.com/xorascs/Bedrock/releases/latest)**
-
 Bedrock is an Obsidian-style note app for a small team. Notes are ordinary `.md` files in a folder on your disk; edits sync in real time through Cloudflare (free plan). The full feature list and architecture are in [FEATURES.md](FEATURES.md) (in Russian).
-
-## Install (team members, Windows)
-
-1. Download `Bedrock-Setup-<version>.exe` from the [latest release](https://github.com/xorascs/Bedrock/releases/latest) (or get it from your vault owner) and run it. The installer is not code-signed, so Windows SmartScreen will warn you: click **More info** → **Run anyway**.
-2. Click **Sign in with Google** and sign in with the address the server owner has allowed. If Google says "access blocked", the owner must add your address as a test user (Google Cloud → Audience → Test users).
-3. Choose a folder on your computer: an empty one or an existing Obsidian vault. Notes and settings stay in that folder and on the vault's server.
-4. Check the connection: Settings → Server → **Check**. You should see "Connected as …".
-
-To connect to your own server or sign in with an access key, click **Own server and access key** on the first screen. You can change the server address and vault later in Settings → Server.
-
-To update, run the new installer over the old one. Notes and settings are kept.
 
 ## Run from source
 
-You need Node.js 22.12 or newer and Windows (for building the installer). Run `npm install` in the root first.
+You need Node.js 22.12 or newer and Windows (the build targets Windows). Run `npm install` in the root first.
 
 ```powershell
 npm install
@@ -31,7 +18,7 @@ In one terminal, start the sync server (local Cloudflare, http://localhost:8787)
 npm run server
 ```
 
-In another, start the app. Without Google configured (see [Build the installer](#build-the-installer)), the first screen asks for the server address (`http://localhost:8787`), the vault and your name. Then choose the vault folder (an existing Obsidian vault works):
+In another, start the app. Without Google configured (see [Build for Windows](#build-for-windows)), the first screen asks for the server address (`http://localhost:8787`), the vault and your name. Then choose the vault folder (an existing Obsidian vault works):
 
 ```powershell
 npm run app
@@ -45,7 +32,7 @@ $env:BEDROCK_PROFILE='bob'; npm run app
 
 Checks: `npm test` (protocol and end-to-end server test) and `npm run typecheck`.
 
-## Build the installer
+## Build for Windows
 
 Google sign-in needs two values from an OAuth client of type **Desktop app** (Google Cloud → APIs & Services / Google Auth Platform → Clients):
 
@@ -55,23 +42,24 @@ Google sign-in needs two values from an OAuth client of type **Desktop app** (Go
    ```
    MAIN_VITE_GOOGLE_CLIENT_ID=…apps.googleusercontent.com
    MAIN_VITE_GOOGLE_CLIENT_SECRET=GOCSPX-…
+   VITE_DEFAULT_SERVER=https://<your-server>.workers.dev
    ```
 
-3. Build the installer:
+3. Build the Windows package:
 
    ```powershell
    npm run dist -w app
    ```
 
-You get `app/dist/Bedrock-Setup-<version>.exe` (about 120 MB). Colleagues need neither Node.js nor the project, and the default server address is already set. Raise `version` in `app/package.json` before each new build. There is no auto-update yet: a new version is installed over the old one.
+The package is written to `app/dist/` (about 120 MB; git ignores it). Raise `version` in `app/package.json` before each build. There is no auto-update yet.
 
-Without `app/.env.local` the build still works, but Google sign-in is disabled and only access keys remain.
+Without `app/.env.local` the build still works, but Google sign-in is disabled and only access keys remain. Without `VITE_DEFAULT_SERVER` the app asks for the server address on first start.
 
-**The client secret ends up inside the installer.** Google does not treat a desktop client secret as strictly confidential, but do not publish `app/.env.local`, and think before publishing installers. If the secret leaks, reset it in Google Cloud. Old installers will then stop signing in, so distribute a new build.
+**The client secret ends up inside the packaged app.** Google does not treat a desktop client secret as strictly confidential, but do not publish `app/.env.local` or the contents of `app/dist/`. If the secret leaks, reset it in Google Cloud. Builds made with the old secret will then stop signing in, so rebuild.
 
 ## Make your own version
 
-Everything below is needed for your own copy: your own server, your own Google sign-in and your own installer.
+Everything below is needed for your own copy: your own server, your own Google sign-in and your own build.
 
 1. **Prerequisites:** Windows, Node.js 22.12 or newer, a free Cloudflare account and, for Google sign-in, a Google account.
 2. **Clone and install:** `git clone <this repository>`, then `npm install` in the root.
@@ -85,7 +73,7 @@ Everything below is needed for your own copy: your own server, your own Google s
 
    Note the address that is printed (`https://<name>.<subdomain>.workers.dev`).
 
-4. **Point the app at your server.** Replace `https://bedrock-server.bedrock-server.workers.dev` with your address in two places: `app/src/renderer/src/App.tsx` (`DEFAULT_SERVER`) and `app/src/renderer/src/VaultSwitcher.tsx` (`serverUrl`). If you skip this, your installer connects to the original server.
+4. **Point the app at your server.** Set `VITE_DEFAULT_SERVER` in `app/.env.local` (see [Build for Windows](#build-for-windows)). Without it, the app asks for the server address on first start.
 5. **Let people in** (access keys, Google, or both):
    - Keys: `npm run user:add -w server -- alice`, which prints a key once.
    - Google: follow step 6 first, then `npm run google:add -w server -- alice alice@example.com`.
@@ -94,18 +82,18 @@ Everything below is needed for your own copy: your own server, your own Google s
    - under **Clients**, create a client of type **Desktop app** and copy its client ID and secret;
    - under **Audience → Test users**, add the addresses of your team.
 
-   Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` and deploy the server again. Put the ID and the secret in `app/.env.local` (see [Build the installer](#build-the-installer)). Without Google, leave `GOOGLE_CLIENT_ID` empty and skip this step.
-7. **Build:** `npm run dist -w app`, which produces `app/dist/Bedrock-Setup-<version>.exe`.
+   Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` and deploy the server again. Put the ID and the secret in `app/.env.local` (see [Build for Windows](#build-for-windows)). Without Google, leave `GOOGLE_CLIENT_ID` empty and skip this step.
+7. **Build:** `npm run dist -w app`, which writes the Windows package to `app/dist/`.
 
 Notes:
-- Only a Windows installer is configured (NSIS). macOS and Linux builds are not set up.
-- `appId` in `app/electron-builder.yml` is `notes.bedrock.app`. Change it if your build must install next to the original. The `bedrock://` link is registered by whichever build started last.
+- Only a Windows package is configured (electron-builder, NSIS target). macOS and Linux are not set up.
+- `appId` in `app/electron-builder.yml` is `notes.bedrock.app`. Change it if your build must run next to the original. The `bedrock://` link is registered by whichever build started last.
 - Automatic updates need an https folder with `latest.yml`: set `BEDROCK_UPDATE_URL` at build time and the address in Settings → Updates.
 - Do not commit `app/.env.local`, `server/.dev.vars` or `app/dist`.
 
 ## Cloud server (Cloudflare)
 
-Deployed at **https://bedrock-server.bedrock-server.workers.dev** (free plan, Worker + Durable Object).
+Runs as a Cloudflare Worker with a Durable Object on the free plan. Its address is set by `name` in `server/wrangler.jsonc`.
 
 After changing `server/`, redeploy (run `npx wrangler login` in the `server` folder first):
 

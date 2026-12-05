@@ -11,6 +11,7 @@ import { movePanel, normalizeSides, type Sides } from './sideLayout'
 import { LayoutView, TabBar, type Tabs, usePanes, type View } from './Tabs'
 import { fillTemplate, formatDate } from './templates'
 import { Editor } from './Editor'
+import { DEFAULT_SERVER } from './defaultServer'
 import { useCorePlugins, type CorePluginId } from './corePlugins'
 import { exportPdfCommand } from './ExportPdf'
 import { displayHotkey, getOverrides, hotkeysOf, matchCommand } from './hotkeys'
@@ -118,10 +119,11 @@ function SignIn({ onKey }: { onKey: () => void }) {
 /** Right after signing in: where the vault lives on this computer. Server and vault: defaults, changed in Settings → Server. */
 function ChooseFolder({ account }: { account: { email: string; name: string } }) {
   const [error, setError] = useState('')
+  const [server, setServer] = useState(DEFAULT_SERVER)
   async function choose() {
     const vaultPath = await window.bedrock.pickFolder()
     if (!vaultPath) return
-    const problem = await window.bedrock.setConfig({ vaultPath, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: account.name || account.email })
+    const problem = await window.bedrock.setConfig({ vaultPath, serverUrl: server, vaultId: 'main', userName: account.name || account.email })
     if (problem) setError(problem)
     else void window.bedrock.reload()
   }
@@ -129,6 +131,12 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
     <div className="setup">
       <h1>{tx('Папка хранилища')}</h1>
       <p className="muted">{tx('Вы вошли как ')}{account.email}. {tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}</p>
+      {!DEFAULT_SERVER && (
+        <label>
+          {tx('Адрес сервера')}
+          <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://…" />
+        </label>
+      )}
       <button type="submit" onClick={choose}>{tx('Выбрать папку…')}</button>
       {error && <p className="error">{tx(error)}</p>}
       <p className="muted">{tx('Сервер и хранилище меняются в Настройках → Сервер.')}</p>
@@ -136,9 +144,6 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
     </div>
   )
 }
-
-/** The team server of this build; your own one is set in Settings → Server. */
-const DEFAULT_SERVER = import.meta.env.DEV ? 'http://localhost:8787' : 'https://bedrock-server.bedrock-server.workers.dev'
 
 /** Replaces the Windows frame: drag area, app name, minimize / maximize / close. macOS keeps its own buttons. */
 function TitleBar({ subtitle }: { subtitle?: string }) {
