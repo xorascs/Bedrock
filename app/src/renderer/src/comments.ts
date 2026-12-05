@@ -97,3 +97,9 @@ export function threads(doc: Y.Doc): Placed[] {
     })
     .sort((a, b) => (a.range?.from ?? Infinity) - (b.range?.from ?? Infinity) || a.at - b.at)
 }
+
+/** Unresolved threads matching the hovered highlight ids, in thread order. */
+export function threadsByIds(list: Placed[], ids: readonly string[]): Placed[] {
+  const wanted = new Set(ids)
+  return list.filter((t) => !t.resolved && wanted.has(t.id))
+}

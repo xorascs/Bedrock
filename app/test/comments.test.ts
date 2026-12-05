@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { addThread, anchor, rangeOf, removeReply, removeThread, reply, setResolved, threads } from '../src/renderer/src/comments.ts'
+import { addThread, anchor, rangeOf, removeReply, removeThread, reply, setResolved, threads, threadsByIds } from '../src/renderer/src/comments.ts'
 import { knownPeople, mentionItems, mentions, mentionsIn, mentionText, touchPerson, typedMention } from '../src/renderer/src/mentions.ts'
 
 const note = (text: string) => {
@@ -35,6 +35,17 @@ test('a comment follows its text through edits, and merges between people', () =
   assert.equal(rangeOf(a, t), null)
   assert.equal(removeThread(a, id, 'Алиса'), true)
   assert.equal(threads(a).length, 0)
+})
+
+test('threadsByIds returns only unresolved matching threads in order', () => {
+  const doc = note('Hello brave new world')
+  const a = addThread(doc, anchor(doc, 6, 11), { author: 'Алиса', color: 'red' }, 'first', 1)
+  const b = addThread(doc, anchor(doc, 6, 15), { author: 'Боб', color: 'blue' }, 'overlap', 2)
+  const c = addThread(doc, anchor(doc, 0, 5), { author: 'Вера', color: 'green' }, 'done', 3)
+  setResolved(doc, c, true)
+  const all = threads(doc)
+  assert.deepEqual(threadsByIds(all, [b, a]).map((t) => t.id), [a, b])
+  assert.deepEqual(threadsByIds(all, [c, 'missing']), [])
 })
 
 test('mentions: names, names with spaces, not e-mails; who to suggest; where I am mentioned', () => {

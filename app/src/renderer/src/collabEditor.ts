@@ -5,9 +5,9 @@ import { type EditorState, type Extension, Facet, StateEffect, StateField } from
 import { Decoration, type DecorationSet, EditorView, showTooltip, type Tooltip, ViewPlugin } from '@codemirror/view'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
-import { anchor, commentsOf, threads } from './comments'
+import { anchor, commentsOf, type Placed, threads, threadsByIds } from './comments'
 import { filterPeople, knownPeople, mentionText, type Person, typedMention } from './mentions'
-import { tx } from './i18n.ts'
+import { LOCALE, tx } from './i18n.ts'
 
 // ---------- UI state shared with the comments panel ----------
 
@@ -87,9 +87,158 @@ const clickHighlight = EditorView.domEventHandlers({
   },
 })
 
-/** Highlights, click-to-focus; always on (read-only users see comments too). */
+const when = (at: number) => new Date(at).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+function hoverPost(author: string, color: string | undefined, at: number, text: string, reply?: boolean): HTMLDivElement {
+  const wrap = document.createElement('div')
+  wrap.className = reply ? 'cm-comment-hover-reply' : 'comment-post'
+  const head = wrap.appendChild(document.createElement('div'))
+  head.className = 'comment-head'
+  const name = head.appendChild(document.createElement('span'))
+  name.className = 'comment-author'
+  if (color) name.style.color = color
+  name.textContent = author
+  const time = head.appendChild(document.createElement('span'))
+  time.className = 'muted'
+  time.textContent = when(at)
+  const body = wrap.appendChild(document.createElement('div'))
+  body.className = 'comment-text'
+  body.textContent = text
+  return wrap
+}
+
+function threadIdsOf(el: HTMLElement, stop: HTMLElement): string[] {
+  const ids: string[] = []
+  let cur: HTMLElement | null = el.closest<HTMLElement>('.cm-comment[data-thread]')
+  while (cur && stop.contains(cur)) {
+    const id = cur.dataset.thread
+    if (id && !ids.includes(id)) ids.push(id)
+    cur = cur.parentElement?.closest<HTMLElement>('.cm-comment[data-thread]') ?? null
+  }
+  return ids
+}
+
+function renderCommentHover(list: Placed[], close: () => void): HTMLDivElement {
+  const dom = document.createElement('div')
+  dom.className = 'comment-hover'
+  for (const t of list) {
+    const item = dom.appendChild(document.createElement('div'))
+    item.className = 'comment-hover-item'
+    if (t.color) item.style.setProperty('--comment-color', t.color)
+    item.append(hoverPost(t.author, t.color, t.at, t.text))
+    for (const r of t.replies) item.append(hoverPost(r.author, r.author === t.author ? t.color : undefined, r.at, r.text, true))
+    const hint = item.appendChild(document.createElement('div'))
+    hint.className = 'comment-hover-hint'
+    hint.textContent = tx('Нажмите, чтобы ответить')
+    item.onmousedown = (e) => {
+      e.preventDefault()
+      close()
+      updateCommentUi({ focused: t.id })
+      commentUi.reveal()
+    }
+  }
+  return dom
+}
+
+const HOVER_OPEN_MS = 160
+const HOVER_CLOSE_MS = 220
+
+// Mounted in document.body (position: fixed) so container-type / note-scroll never clips or shifts it.
+const commentHover = ViewPlugin.fromClass(
+  class {
+    private openTimer: ReturnType<typeof setTimeout> | undefined
+    private closeTimer: ReturnType<typeof setTimeout> | undefined
+    private popover: HTMLDivElement | null = null
+    private shownKey = ''
+    private stop: () => void
+
+    constructor(view: EditorView) {
+      const dom = view.dom
+      const doc = view.state.facet(source)
+
+      const hide = () => {
+        clearTimeout(this.openTimer)
+        clearTimeout(this.closeTimer)
+        this.popover?.remove()
+        this.popover = null
+        this.shownKey = ''
+      }
+      const scheduleHide = () => {
+        clearTimeout(this.openTimer)
+        clearTimeout(this.closeTimer)
+        this.closeTimer = setTimeout(hide, HOVER_CLOSE_MS)
+      }
+      const show = (mark: HTMLElement, ids: string[]) => {
+        if (!doc || !mark.isConnected) return
+        const hit = threadsByIds(threads(doc), ids)
+        if (!hit.length) return hide()
+        const key = hit.map((t) => `${t.id}:${t.replies.length}:${t.text}`).join('|')
+        if (this.popover && this.shownKey === key) return
+        hide()
+        const box = renderCommentHover(hit, hide)
+        box.addEventListener('mouseenter', () => clearTimeout(this.closeTimer))
+        box.addEventListener('mouseleave', scheduleHide)
+        box.style.visibility = 'hidden'
+        document.body.append(box)
+        const r = mark.getBoundingClientRect()
+        const b = box.getBoundingClientRect()
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - b.width - 8))
+        const top = r.top - b.height - 8 >= 42 ? r.top - b.height - 8 : Math.min(window.innerHeight - b.height - 8, r.bottom + 8)
+        box.style.left = `${left}px`
+        box.style.top = `${Math.max(42, top)}px`
+        box.style.visibility = ''
+        this.popover = box
+        this.shownKey = key
+      }
+
+      const onOver = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null
+        const mark = target?.closest<HTMLElement>('.cm-comment[data-thread]')
+        if (!mark || !dom.contains(mark)) return
+        const ids = threadIdsOf(mark, dom)
+        if (!ids.length) return
+        clearTimeout(this.closeTimer)
+        clearTimeout(this.openTimer)
+        this.openTimer = setTimeout(() => show(mark, ids), HOVER_OPEN_MS)
+      }
+      const onOut = (e: MouseEvent) => {
+        const from = (e.target as HTMLElement | null)?.closest<HTMLElement>('.cm-comment[data-thread]')
+        if (!from) return
+        const to = e.relatedTarget as HTMLElement | null
+        if (to?.closest('.comment-hover') || to?.closest('.cm-comment[data-thread]')) return
+        scheduleHide()
+      }
+      const onScroll = (e: Event) => {
+        if (this.popover && e.target instanceof Node && this.popover.contains(e.target)) return
+        hide()
+      }
+
+      dom.addEventListener('mouseover', onOver)
+      dom.addEventListener('mouseout', onOut)
+      dom.addEventListener('mousedown', hide)
+      window.addEventListener('scroll', onScroll, true)
+      window.addEventListener('keydown', hide)
+      window.addEventListener('blur', hide)
+      this.stop = () => {
+        hide()
+        dom.removeEventListener('mouseover', onOver)
+        dom.removeEventListener('mouseout', onOut)
+        dom.removeEventListener('mousedown', hide)
+        window.removeEventListener('scroll', onScroll, true)
+        window.removeEventListener('keydown', hide)
+        window.removeEventListener('blur', hide)
+      }
+    }
+
+    destroy() {
+      this.stop()
+    }
+  },
+)
+
+/** Highlights, hover preview, click-to-focus; always on (read-only users see comments too). */
 export function comments(doc: Y.Doc): Extension {
-  return [source.of(doc), highlightField, watchComments, clickHighlight]
+  return [source.of(doc), highlightField, watchComments, clickHighlight, commentHover]
 }
 
 /** Editable notes only: a small «Комментировать» button over a non-empty selection. */

@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react
 import type { AccountInfo, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
 import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
+import { confirmDialog } from './ConfirmDialog'
 import { conflicts, displayHotkey, getOverrides, hotkeyFromEvent, hotkeysOf, normalizeHotkey, setHotkeys, subscribeHotkeys } from './hotkeys'
 import { Icon } from './Icon'
 import { renameSnippet, setSnippetEnabled, snippetMap, useEnabledSnippets, useSnippetMap } from './snippets'
@@ -71,7 +72,14 @@ export function SnippetsSection({ vault }: { vault: Vault }) {
               className="icon-btn"
               title={tx("Удалить для всех")}
               aria-label={tx("Удалить")}
-              onClick={() => confirm(tx("Удалить сниппет «{0}» у всех участников?", name)) && snippetMap(vault).delete(name)}
+              onClick={() =>
+                void confirmDialog({
+                  title: tx('Удалить сниппет?'),
+                  message: tx("Удалить сниппет «{0}» у всех участников?", name),
+                  confirmLabel: tx('Удалить'),
+                  danger: true,
+                }).then((ok) => ok && snippetMap(vault).delete(name))
+              }
             >
               <Icon icon={Trash2} />
             </button>

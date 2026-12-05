@@ -9,6 +9,7 @@ import { BaseMap } from './bases/BaseMap'
 import { DateValue, display, FileRef, Link } from './bases/expr'
 import { FilterEditor } from './bases/FilterEditor'
 import { Kanban } from './bases/Kanban'
+import { confirmDialog } from './ConfirmDialog'
 import { showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
@@ -670,7 +671,21 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
         }}>{tx("+ Добавить формулу")}</button>
       </div>
 
-      {canDelete && <button className="base-delete" onClick={() => confirm(tx("Удалить вид «{0}»?", view.name)) && remove()}><Icon icon={Trash2} size={14} />{tx(" Удалить вид")}</button>}
+      {canDelete && (
+        <button
+          className="base-delete"
+          onClick={() =>
+            void confirmDialog({
+              title: tx('Удалить вид?'),
+              message: tx("Удалить вид «{0}»?", view.name),
+              confirmLabel: tx('Удалить'),
+              danger: true,
+            }).then((ok) => ok && remove())
+          }
+        >
+          <Icon icon={Trash2} size={14} />{tx(" Удалить вид")}
+        </button>
+      )}
     </div>
   )
 }

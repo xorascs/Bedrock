@@ -2,6 +2,7 @@
 import { ChevronsUpDown, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import type { Config, VaultInfo } from '../../preload/index.ts'
+import { confirmDialog } from './ConfirmDialog'
 import { DEFAULT_SERVER } from './defaultServer'
 import { Icon } from './Icon'
 import { Scope } from './Settings'
@@ -55,7 +56,14 @@ export function ManageVaults({ onClose }: { onClose: () => void }) {
   const [vaults, reload] = useVaults()
   const [adding, setAdding] = useState(false)
   const remove = async (v: VaultInfo) => {
-    if (!confirm(tx("Убрать «{0}» из списка? Папка {1} и заметки останутся на диске.", v.label, v.vaultPath))) return
+    if (
+      !(await confirmDialog({
+        title: tx('Убрать хранилище?'),
+        message: tx("Убрать «{0}» из списка? Папка {1} и заметки останутся на диске.", v.label, v.vaultPath),
+        confirmLabel: tx('Убрать'),
+        danger: true,
+      }))
+    ) return
     await window.bedrock.removeVault(v.id)
     reload()
   }

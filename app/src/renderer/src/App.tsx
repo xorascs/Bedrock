@@ -11,6 +11,7 @@ import { movePanel, normalizeSides, type Sides } from './sideLayout'
 import { LayoutView, TabBar, type Tabs, usePanes, type View } from './Tabs'
 import { fillTemplate, formatDate } from './templates'
 import { Editor } from './Editor'
+import { confirmDialog } from './ConfirmDialog'
 import { DEFAULT_SERVER } from './defaultServer'
 import { useCorePlugins, type CorePluginId } from './corePlugins'
 import { exportPdfCommand } from './ExportPdf'
@@ -477,8 +478,15 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     setLeftTab('files')
   }, [vault]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const remove = (id: string, path: string) => {
-    if (!confirm(tx("Удалить «{0}» у всех? Его можно будет восстановить из корзины (значок корзины слева) в течение 30 дней.", path))) return
+  const remove = async (id: string, path: string) => {
+    if (
+      !(await confirmDialog({
+        title: tx('Удалить файл?'),
+        message: tx("Удалить «{0}» у всех? Его можно будет восстановить из корзины (значок корзины слева) в течение 30 дней.", path),
+        confirmLabel: tx('Удалить'),
+        danger: true,
+      }))
+    ) return
     vault.remove(id)
     if (noteId === id) setView(null)
   }

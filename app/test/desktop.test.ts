@@ -5,6 +5,7 @@ import { absolutizeCss } from '../src/renderer/src/pdfOptions.ts'
 import { conflicts, findCommand, hotkeyFromEvent, hotkeysOf, normalizeHotkey } from '../src/renderer/src/hotkeys.ts'
 import { accentVars, THEMES, themeCss, themePreview, titleBarColours } from '../src/renderer/src/theme.ts'
 import { parseUri, windowMode } from '../src/renderer/src/uri.ts'
+import { createConfirmQueue } from '../src/renderer/src/confirmQueue.ts'
 
 test('old single-vault config becomes a list with one active vault', () => {
   const s = migrate({ vaultPath: 'D:/Notes', serverUrl: 'https://s', vaultId: 'main', userName: 'ann', accessKey: 'enc:xyz' })
@@ -160,4 +161,20 @@ test('every colour scheme is complete and readable in both modes', () => {
   }
   assert.equal(themePreview('', true).bg, '#131d22')
   assert.equal(themePreview('ocean', false, '#c2410c').accent, accentVars('#c2410c', false)!.accent)
+})
+
+test('confirm dialog queue shows one prompt at a time and resolves in order', async () => {
+  const seen: (string | null)[] = []
+  const q = createConfirmQueue((req) => seen.push(req?.title ?? null))
+  q.answer(true) // no-op when idle
+  const first = q.ask({ title: 'Delete A?', message: 'A', danger: true })
+  const second = q.ask({ title: 'Delete B?', message: 'B', danger: true })
+  assert.equal(q.current()?.title, 'Delete A?')
+  q.answer(false)
+  assert.equal(await first, false)
+  assert.equal(q.current()?.title, 'Delete B?')
+  q.answer(true)
+  assert.equal(await second, true)
+  assert.equal(q.current(), null)
+  assert.deepEqual(seen, ['Delete A?', 'Delete B?', null])
 })

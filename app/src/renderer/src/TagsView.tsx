@@ -2,6 +2,7 @@
 // A rename is a normal edit in every note that has the tag, so colleagues get it live.
 import { useState } from 'react'
 import { ChevronRight, Pencil, Search } from 'lucide'
+import { confirmDialog } from './ConfirmDialog'
 import { showContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import { nestTag, renameTag, sortTagTree, tagTree, type TagNode } from './vaultRefactor'
@@ -29,11 +30,17 @@ export function renameTagInVault(vault: Vault, from: string, to: string): number
 }
 
 /** Asks, then renames; problems are reported with alert. */
-function rename(vault: Vault, from: string, to: string) {
+async function rename(vault: Vault, from: string, to: string) {
   to = to.trim().replace(/^#/, '').replace(/^\/+|\/+$/g, '')
   if (!to || to.toLowerCase() === from.toLowerCase()) return
   if (!VALID_TAG.test(to)) return alert(tx('Недопустимый тег: буквы, цифры, _ - /, хотя бы один не цифровой символ, без пробелов'))
-  if (!confirm(tx("Переименовать #{0} в #{1} во всех заметках (вложенные теги тоже)?", from, to))) return
+  if (
+    !(await confirmDialog({
+      title: tx('Переименовать тег?'),
+      message: tx("Переименовать #{0} в #{1} во всех заметках (вложенные теги тоже)?", from, to),
+      confirmLabel: tx('Переименовать'),
+    }))
+  ) return
   renameTagInVault(vault, from, to)
 }
 

@@ -8,6 +8,7 @@ import { BaseFile } from './BaseView'
 import { parseBase } from './bases/base'
 import './canvas-extra.css'
 import { type Align, align, arrange, bounds, type Box, distribute, type Positions, snap } from './canvasLayout'
+import { confirmDialog } from './ConfirmDialog'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
@@ -204,10 +205,17 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     addNode({ type: 'group', label: tx('Группа'), x: b.x0 - pad, y: b.y0 - pad, width: b.x1 - b.x0 + 2 * pad, height: b.y1 - b.y0 + 2 * pad })
   }
   /** Every file of a folder (and its subfolders) as cards in a grid, inside a group named after the folder. */
-  const addFolder = (dir: string) => {
+  const addFolder = async (dir: string) => {
     const files = vault.allFiles().filter((f) => f.path.startsWith(`${dir}/`) && f.id !== id).sort((a, b) => a.path.localeCompare(b.path, 'ru', { numeric: true }))
     if (!files.length) return alert(tx('В папке нет файлов'))
-    if (files.length > 60 && !confirm(tx("Добавить {0} карточек?", files.length))) return
+    if (
+      files.length > 60 &&
+      !(await confirmDialog({
+        title: tx('Добавить карточки на холст?'),
+        message: tx("Добавить {0} карточек?", files.length),
+        confirmLabel: tx('Добавить'),
+      }))
+    ) return
     const w = 400, h = 300, gap = 40, pad = 40
     const pos = arrange(files.map((f) => ({ id: f.id, x: 0, y: 0, width: w, height: h })), 'grid', gap)
     const cols = Math.ceil(Math.sqrt(files.length)), rows = Math.ceil(files.length / cols)

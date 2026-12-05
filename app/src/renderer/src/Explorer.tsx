@@ -3,6 +3,7 @@ import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, 
 import { useEffect, useRef, useState } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
+import { confirmDialog } from './ConfirmDialog'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { ancestors, baseName, buildTree, folderOf, type FileRef, type FolderNode, outermost, pathFilter, rangeKeys, type SortMode, sortFiles, sortFolders, type Stats, visibleKeys } from './fileOps'
 import { Icon } from './Icon'
@@ -57,19 +58,34 @@ export function moveKeys(vault: Vault, keys: string[], folder: string) {
 }
 
 /** Deletes files and folders for everyone (to the shared trash) after one confirmation. */
-function deleteKeys(vault: Vault, keys: string[]) {
+async function deleteKeys(vault: Vault, keys: string[]): Promise<boolean> {
   const top = outermost(keys, (k) => pathOfKey(vault, k))
   const count = vault.allFiles().filter((f) => top.some((k) => (isFolder(k) ? f.path.startsWith(k) : f.id === k))).length
-  if (!confirm(tx("Удалить у всех выбранное ({0}), файлов: {1}? Их можно будет восстановить из корзины в течение 30 дней.", top.length, count))) return
+  if (
+    !(await confirmDialog({
+      title: tx('Удалить выбранное?'),
+      message: tx("Удалить у всех выбранное ({0}), файлов: {1}? Их можно будет восстановить из корзины в течение 30 дней.", top.length, count),
+      confirmLabel: tx('Удалить'),
+      danger: true,
+    }))
+  ) return false
   vault.meta.transact(() => {
     for (const k of top) isFolder(k) ? vault.deleteFolder(k) : vault.remove(k)
   })
+  return true
 }
 
-function deleteFolderAsk(vault: Vault, folder: string) {
+async function deleteFolderAsk(vault: Vault, folder: string) {
   const count = vault.allFiles().filter((f) => f.path.startsWith(folder)).length
   const what = count ? tx(" Файлов в ней: {0} — их можно будет восстановить из корзины в течение 30 дней.", count) : ''
-  if (confirm(tx("Удалить папку «{0}» у всех?{1}", folder.slice(0, -1), what))) vault.deleteFolder(folder)
+  if (
+    await confirmDialog({
+      title: tx('Удалить папку?'),
+      message: tx("Удалить папку «{0}» у всех?{1}", folder.slice(0, -1), what),
+      confirmLabel: tx('Удалить'),
+      danger: true,
+    })
+  ) vault.deleteFolder(folder)
 }
 
 /** A free "Без названия" folder name inside `parent`. */
@@ -294,7 +310,7 @@ export function FileTree(props: TreeProps) {
     bookmarkItem({ kind: 'folder', path }),
     { separator: true },
     { label: tx('Переименовать'), icon: Pencil, run: () => setRenamingFolder(path) },
-    { label: tx('Удалить'), icon: Trash2, danger: true, run: () => deleteFolderAsk(vault, path) },
+    { label: tx('Удалить'), icon: Trash2, danger: true, run: () => void deleteFolderAsk(vault, path) },
   ]
 
   const menu = (e: React.MouseEvent, key: string) => {
@@ -305,7 +321,7 @@ export function FileTree(props: TreeProps) {
         { label: tx("Переместить в… ({0})", keys.length), icon: FolderInput, run: () => setMoving(keys) },
         { label: tx('В закладки'), icon: Bookmark, run: () => keys.forEach((k) => vault.addBookmark(isFolder(k) ? { kind: 'folder', path: k } : { kind: 'file', id: k })) },
         { separator: true },
-        { label: tx("Удалить ({0})", keys.length), icon: Trash2, danger: true, run: () => (deleteKeys(vault, keys), setSelected(new Set())) },
+        { label: tx("Удалить ({0})", keys.length), icon: Trash2, danger: true, run: () => void deleteKeys(vault, keys).then((ok) => ok && setSelected(new Set())) },
       ])
     }
     if (!selected.has(key) && selected.size) setSelected(new Set())

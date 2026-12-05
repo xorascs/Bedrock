@@ -1,6 +1,7 @@
 // All properties of the vault with their type and how many notes use them; sorting, renaming across the vault.
 import { useState } from 'react'
 import { Pencil } from 'lucide'
+import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { frontmatterProps } from './properties'
 import { PROPERTY_TYPES, renameProperty, vaultProperties } from './vaultRefactor'
@@ -45,12 +46,18 @@ export function PropertiesView({ vault, onSearch }: { vault: Vault; onSearch: (q
     types,
   ).sort((a, b) => (sort === 'count' ? b.count - a.count : 0) || a.name.localeCompare(b.name))
 
-  const rename = (from: string, to: string) => {
+  const rename = async (from: string, to: string) => {
     setRenaming(null)
     to = to.trim()
     if (!to || to === from) return
     if (/[:#\n]/.test(to)) return alert(tx('Имя свойства не может содержать : # и переносы строк'))
-    if (!confirm(tx("Переименовать свойство «{0}» в «{1}» во всех заметках?", from, to))) return
+    if (
+      !(await confirmDialog({
+        title: tx('Переименовать свойство?'),
+        message: tx("Переименовать свойство «{0}» в «{1}» во всех заметках?", from, to),
+        confirmLabel: tx('Переименовать'),
+      }))
+    ) return
     const { skipped } = renamePropertyInVault(vault, from, to)
     if (skipped) alert(tx("В {0} заметк(ах) уже есть «{1}» — там «{2}» оставлено как есть.", skipped, to, from))
   }

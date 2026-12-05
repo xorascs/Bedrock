@@ -1,6 +1,7 @@
 // React side of team plugins: Settings → Plugins, hosts for plugin-drawn DOM (panels, status bar, settings), toasts.
 import { X } from 'lucide'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { parseHeader, pluginId, type PluginManifest } from './pluginModel'
 import {
@@ -86,8 +87,16 @@ export function PluginsSection() {
   const [naming, setNaming] = useState<Pending | null>(null)
   const file = useRef<HTMLInputElement>(null)
 
-  const install = ({ id, manifest }: Pending) => {
-    if (plugins.some((p) => p.id === id) && !confirm(tx("Плагин «{0}» уже есть. Заменить его код у всех участников?", id))) return
+  const install = async ({ id, manifest }: Pending) => {
+    if (
+      plugins.some((p) => p.id === id) &&
+      !(await confirmDialog({
+        title: tx('Заменить плагин?'),
+        message: tx("Плагин «{0}» уже есть. Заменить его код у всех участников?", id),
+        confirmLabel: tx('Заменить'),
+        danger: true,
+      }))
+    ) return
     installPlugin(id, manifest)
   }
   const pick = async (f: File | undefined) => {
@@ -99,7 +108,7 @@ export function PluginsSection() {
       id: pluginId(h.id ?? h.name ?? fallback),
       manifest: { name: h.name ?? fallback, version: h.version ?? '1.0.0', description: h.description ?? '', author: h.author ?? '', code },
     }
-    if (h.name) install(pending)
+    if (h.name) void install(pending)
     else setNaming(pending)
   }
 
@@ -123,7 +132,14 @@ export function PluginsSection() {
                 className="icon-btn"
                 title={tx("Удалить для всех")}
                 aria-label={tx("Удалить для всех")}
-                onClick={() => confirm(tx("Удалить плагин «{0}» у всех участников?", p.name)) && removePlugin(p.id)}
+                onClick={() =>
+                  void confirmDialog({
+                    title: tx('Удалить плагин?'),
+                    message: tx("Удалить плагин «{0}» у всех участников?", p.name),
+                    confirmLabel: tx('Удалить'),
+                    danger: true,
+                  }).then((ok) => ok && removePlugin(p.id))
+                }
               >
                 <Icon icon={X} size={14} />
               </button>
@@ -158,7 +174,7 @@ export function PluginsSection() {
           }}
         />
       </div>
-      {naming && <NameDialog pending={naming} onOk={(p) => (install(p), setNaming(null))} onClose={() => setNaming(null)} />}
+      {naming && <NameDialog pending={naming} onOk={(p) => (void install(p), setNaming(null))} onClose={() => setNaming(null)} />}
       {confirming && <WarningDialog {...confirming} onOk={() => (enablePlugin(confirming.id, confirming.manifest.code), setConfirming(null))} onClose={() => setConfirming(null)} />}
     </>
   )

@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { AppCtx, Command, SidePanel } from './appContext'
 import { commentUi, startComment, subscribeCommentUi, updateCommentUi } from './collabEditor'
 import { addThread, type Placed, removeReply, removeThread, reply, setResolved, threads } from './comments'
+import { confirmDialog } from './ConfirmDialog'
 import { stopFollow, useFollow } from './follow'
 import { filterPeople, knownPeople, mentionItems, mentionText, type Person, setMentionOpener, setUnread, subscribeUnread, typedMention, unread } from './mentions'
 import { useDocVersion } from './useDoc'
@@ -100,7 +101,20 @@ function Threads({ ctx, doc }: { ctx: AppCtx; doc: Y.Doc }) {
             <div className="comment-actions" onClick={(e) => e.stopPropagation()}>
               {!t.resolved && <MentionInput people={people} placeholder={tx("Ответить…")} onSubmit={(text) => reply(doc, t.id, me, text)} />}
               <button onClick={() => setResolved(doc, t.id, !t.resolved)}>{t.resolved ? tx('Открыть снова') : tx('Решено')}</button>
-              {t.author === me && <button onClick={() => confirm(tx('Удалить обсуждение целиком?')) && removeThread(doc, t.id, me)}>{tx("Удалить")}</button>}
+              {t.author === me && (
+                <button
+                  onClick={() =>
+                    void confirmDialog({
+                      title: tx('Удалить обсуждение?'),
+                      message: tx('Удалить обсуждение целиком?'),
+                      confirmLabel: tx('Удалить'),
+                      danger: true,
+                    }).then((ok) => ok && removeThread(doc, t.id, me))
+                  }
+                >
+                  {tx("Удалить")}
+                </button>
+              )}
             </div>
           )}
         </div>

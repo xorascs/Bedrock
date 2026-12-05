@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { displayName, linkingLines, linkMention, linkTargets, mentionLines, resolveLink } from './links'
 import { noteAliases } from './properties'
 import { RotateCcw, X } from 'lucide'
+import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import type { Vault } from './vault'
 import { LOCALE, tx } from './i18n.ts'
@@ -33,7 +34,14 @@ export function TrashPanel({ vault, onOpen }: { vault: Vault; onOpen: (id: strin
               className="row-action"
               title={tx("Убрать из корзины насовсем")}
               aria-label={tx("Удалить навсегда")}
-              onClick={() => confirm(tx("Убрать «{0}» из корзины? Восстановить его потом будет нельзя.", t.path)) && vault.trash.delete(t.id)}
+              onClick={() =>
+                void confirmDialog({
+                  title: tx('Удалить навсегда?'),
+                  message: tx("Убрать «{0}» из корзины? Восстановить его потом будет нельзя.", t.path),
+                  confirmLabel: tx('Удалить навсегда'),
+                  danger: true,
+                }).then((ok) => ok && vault.trash.delete(t.id))
+              }
             >
               <Icon icon={X} size={14} />
             </button>

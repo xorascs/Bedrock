@@ -1,5 +1,6 @@
 import { RotateCcw, X } from 'lucide'
 import { useEffect, useMemo, useState } from 'react'
+import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
 import { hunks, lineDiff } from './linediff'
 import { userStyle, type Vault } from './vault'
@@ -38,9 +39,15 @@ export function HistoryDialog({ vault, id, onClose }: { vault: Vault; id: string
     return { added: d.filter((l) => l.kind === '+').length, removed: d.filter((l) => l.kind === '-').length }
   }
 
-  const restore = () => {
+  const restore = async () => {
     if (!change) return
-    if (!confirm(tx("Вернуть «{0}» целиком к состоянию до изменения {1} ({2})? Более поздние изменения тоже уйдут. Это станет новой правкой у всех, её можно отменить (Ctrl+Z) или вернуть отсюда же.", path, change.author, when(change.started)))) return
+    if (
+      !(await confirmDialog({
+        title: tx('Восстановить версию?'),
+        message: tx("Вернуть «{0}» целиком к состоянию до изменения {1} ({2})? Более поздние изменения тоже уйдут. Это станет новой правкой у всех, её можно отменить (Ctrl+Z) или вернуть отсюда же.", path, change.author, when(change.started)),
+        confirmLabel: tx('Восстановить'),
+      }))
+    ) return
     if (settingsMap) restoreMap(vault.meta.getMap(settingsMap), change.before)
     else vault.restore(id, change.before)
     onClose()
