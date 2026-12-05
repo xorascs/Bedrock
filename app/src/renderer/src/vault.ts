@@ -11,6 +11,7 @@ import { frontmatterProps, frontmatterTags, readFrontmatter, setProperty } from 
 import { fillTemplate, formatDate } from './templates'
 import { bookmarkKey, groupMembers, isInGroup, type Bookmark } from './bookmarkModel'
 import { allFolders, attachmentFolderFor, baseName, excludedMatcher, folderPrefix, type LastEdit, linkText, newNoteFolder, shouldRecordEdit } from './fileOps'
+import { notify } from './notice'
 import { tx } from './i18n.ts'
 
 export type { Bookmark } from './bookmarkModel'
@@ -170,10 +171,15 @@ export class Vault {
     this.files.observe((event) => this.onFilesChanged(event))
     api.onChanged((path) => void this.onDiskChanged(path))
     api.onClosing(async () => {
+      this.client.flush()
       await this.saveAll()
+      this.client.stop()
       api.closeNow()
     })
-    addEventListener('beforeunload', () => void this.saveAll()) // Ctrl+R
+    addEventListener('beforeunload', () => {
+      this.client.flush()
+      void this.saveAll()
+    }) // Ctrl+R
     await api.writeState(META, Y.encodeStateAsUpdate(this.meta))
     for (const id of attachments) await this.checkAttachment(id)
     this.retryTimer = setInterval(() => void this.pump(), RETRY_MS)
@@ -407,7 +413,7 @@ export class Vault {
   async saveAttachment(name: string, bytes: Uint8Array, fromPath?: string): Promise<string | null> {
     if (!mediaKind(name) && !this.settings().showAllFiles) return null
     if (bytes.length > MAX_ATTACHMENT) {
-      alert(tx('Файлы больше 50 МБ не синхронизируются'))
+      notify(tx('Файлы больше 50 МБ не синхронизируются'))
       return null
     }
     const safe = name.replace(/[\\/:*?"<>|#^[\]]/g, '-').replace(/^\.+/, '')
@@ -417,7 +423,7 @@ export class Vault {
       await api.writeBytes(path, bytes)
     } catch (e) {
       console.error(e)
-      alert(tx("Файл «{0}» не сохранён: этот тип файлов не синхронизируется", safe))
+      notify(tx("Файл «{0}» не сохранён: этот тип файлов не синхронизируется", safe))
       return null
     }
     await this.addAttachment(path)

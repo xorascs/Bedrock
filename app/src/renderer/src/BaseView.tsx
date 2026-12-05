@@ -10,6 +10,7 @@ import { DateValue, display, FileRef, Link } from './bases/expr'
 import { FilterEditor } from './bases/FilterEditor'
 import { Kanban } from './bases/Kanban'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
@@ -85,7 +86,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   const edit = setText
     ? (mutate: (d: Document) => void) => {
         const d = parseDocument(text)
-        if (d.errors.length) return alert(tx('Сначала исправьте ошибку в YAML базы'))
+        if (d.errors.length) return void notify(tx('Сначала исправьте ошибку в YAML базы'))
         if (!d.has('views')) d.set('views', d.createNode(config.views))
         mutate(d)
         setText(d.toString(YAML_STYLE))
@@ -134,7 +135,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   const moveCard = (path: string, from: string, to: string, index: number, shownTo: string[], sample?: Row) => {
     const prop = normalize(view.groupBy!.property)
     if (from !== to) {
-      if (!prop.startsWith('note.')) return alert(tx('Колонки по этому свойству нельзя менять перетаскиванием'))
+      if (!prop.startsWith('note.')) return void notify(tx('Колонки по этому свойству нельзя менять перетаскиванием'))
       const id = vault.idByPath(path)
       if (!id || !path.endsWith('.md')) return
       const key = prop.slice('note.'.length)

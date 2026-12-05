@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { ancestors, baseName, buildTree, folderOf, type FileRef, type FolderNode, outermost, pathFilter, rangeKeys, type SortMode, sortFiles, sortFolders, type Stats, visibleKeys } from './fileOps'
 import { Icon } from './Icon'
@@ -54,7 +55,7 @@ export function moveKeys(vault: Vault, keys: string[], folder: string) {
     const problem = isFolder(key) ? vault.moveFolder(key, folder) : vault.moveFile(key, folder)
     if (problem) errors.add(problem)
   }
-  if (errors.size) alert([...errors].join('\n'))
+  if (errors.size) notify([...errors].join('\n'))
 }
 
 /** Deletes files and folders for everyone (to the shared trash) after one confirmation. */
@@ -129,7 +130,7 @@ export function OtherFileView({ path }: { path: string }) {
       <div className="other-file-name">{baseName(path)}</div>
       <div className="muted">{tx("Bedrock не показывает файлы этого типа")}</div>
       <div className="other-file-actions">
-        <button onClick={() => void api.openExternal(path).catch((e: unknown) => alert(String(e)))}><Icon icon={ExternalLink} />{tx(" Открыть в программе по умолчанию")}</button>
+        <button onClick={() => void api.openExternal(path).catch((e: unknown) => notify(String(e)))}><Icon icon={ExternalLink} />{tx(" Открыть в программе по умолчанию")}</button>
         <button onClick={() => void api.reveal(path)}><Icon icon={FolderOpen} />{tx(" Показать в проводнике")}</button>
       </div>
     </div>
@@ -255,7 +256,7 @@ export function FileTree(props: TreeProps) {
   const newFolder = (parent: string) => {
     const path = newFolderPath(vault, parent)
     const problem = vault.createFolder(path)
-    if (problem) return alert(problem)
+    if (problem) return void notify(problem)
     if (parent && collapsed.has(parent)) toggle(parent)
     setRenamingFolder(path)
   }
@@ -295,7 +296,7 @@ export function FileTree(props: TreeProps) {
       ...(docKind(path) && props.onHistory ? [{ label: tx('История версий'), icon: History, run: () => props.onHistory!(id) }] : []),
       { separator: true },
       { label: tx('Показать в проводнике'), icon: FolderOpen, run: () => void api.reveal(path) },
-      { label: tx('Открыть в программе по умолчанию'), icon: ExternalLink, run: () => void api.openExternal(path).catch((e: unknown) => alert(String(e))) },
+      { label: tx('Открыть в программе по умолчанию'), icon: ExternalLink, run: () => void api.openExternal(path).catch((e: unknown) => notify(String(e))) },
       { separator: true },
       { label: tx('Переименовать'), icon: Pencil, hotkey: tx('Двойной щелчок'), run: () => props.setRenaming(id) },
       { label: tx('Удалить'), icon: Trash2, danger: true, run: () => props.onDelete(id, path) },
@@ -418,7 +419,7 @@ function FolderItems({ t, folder, depth }: { t: Tree; folder: FolderNode; depth:
                   t.setRenamingFolder(null)
                   if (name === null || name === f.name) return
                   const problem = t.vault.renameFolder(f.path, folderOf(f.path.slice(0, -1)) + name)
-                  if (problem) alert(problem)
+                  if (problem) notify(problem)
                 }}
               />
             ) : (
@@ -467,7 +468,7 @@ function FileRow({ t, f, folder, pad }: { t: Tree; f: FileRef; folder: string; p
             onDone={(name) => {
               if (name !== null) {
                 const problem = t.vault.rename(f.id, `${folder}${name}`) // the vault keeps .md or the attachment's extension
-                if (problem) return alert(problem)
+                if (problem) return void notify(problem)
               }
               t.setRenaming(null)
             }}
@@ -531,12 +532,12 @@ export function explorerCommands(ctx: AppCtx): Command[] {
       run: () => {
         const path = newFolderPath(vault, '')
         const problem = vault.createFolder(path)
-        if (problem) return alert(problem)
+        if (problem) return void notify(problem)
         ctx.showLeft('files')
         revealInExplorer(path, true)
       },
     },
-    { id: 'rebuild-cache', label: tx('Перестроить кэш хранилища (перечитать файлы с диска)'), run: () => void vault.rebuild().then(() => alert(tx('Кэш хранилища перестроен: файлы перечитаны с диска'))) },
+    { id: 'rebuild-cache', label: tx('Перестроить кэш хранилища (перечитать файлы с диска)'), run: () => void vault.rebuild().then(() => notify(tx('Кэш хранилища перестроен: файлы перечитаны с диска'), 'info')) },
     { id: 'bookmark-graph', label: tx('Добавить граф в закладки'), run: () => vault.addBookmark({ kind: 'graph' }) },
   ]
   if (!file) return commands
@@ -554,7 +555,7 @@ export function explorerCommands(ctx: AppCtx): Command[] {
     },
     { id: 'copy-path', label: tx('Копировать путь к файлу'), run: () => void navigator.clipboard.writeText(file.path) },
     { id: 'show-in-system', label: tx('Показать файл в проводнике'), run: () => void api.reveal(file.path) },
-    { id: 'open-default-app', label: tx('Открыть в программе по умолчанию'), run: () => void api.openExternal(file.path).catch((e: unknown) => alert(String(e))) },
+    { id: 'open-default-app', label: tx('Открыть в программе по умолчанию'), run: () => void api.openExternal(file.path).catch((e: unknown) => notify(String(e))) },
     {
       id: 'bookmark-here',
       label: tx('Закладка на заголовок или блок под курсором'),

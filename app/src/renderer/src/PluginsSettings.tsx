@@ -9,7 +9,6 @@ import {
   enablePlugin,
   installPlugin,
   pluginList,
-  pluginNotices,
   pluginPanels,
   pluginsVersion,
   pluginStatusItems,
@@ -59,22 +58,6 @@ export function PluginStatusItems() {
   const ref = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => ref.current?.replaceChildren(...pluginStatusItems()), [v])
   return <span ref={ref} className="plugin-status" />
-}
-
-/** Plugins' toasts (api.notice). */
-export function PluginNotices() {
-  usePlugins()
-  const notices = pluginNotices()
-  if (!notices.length) return null
-  return (
-    <div className="plugin-notices" role="status">
-      {notices.map((n) => (
-        <div key={n.key} className="plugin-notice">
-          {n.text}
-        </div>
-      ))}
-    </div>
-  )
 }
 
 type Pending = { id: string; manifest: PluginManifest }

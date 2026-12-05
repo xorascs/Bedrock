@@ -1,6 +1,7 @@
 import { RotateCcw, X } from 'lucide'
 import { useEffect, useMemo, useState } from 'react'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { Icon } from './Icon'
 import { hunks, lineDiff } from './linediff'
 import { userStyle, type Vault } from './vault'
@@ -110,7 +111,7 @@ function restoreMap(map: import('yjs').Map<unknown>, json: string) {
   try {
     saved = json.trim() ? JSON.parse(json) : {}
   } catch {
-    return alert(tx('Эту версию настроек не получилось прочитать'))
+    return void notify(tx('Эту версию настроек не получилось прочитать'))
   }
   map.doc!.transact(() => {
     for (const key of [...map.keys()]) if (!(key in saved)) map.delete(key)

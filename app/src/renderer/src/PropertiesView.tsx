@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Pencil } from 'lucide'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { Icon } from './Icon'
 import { frontmatterProps } from './properties'
 import { PROPERTY_TYPES, renameProperty, vaultProperties } from './vaultRefactor'
@@ -50,7 +51,7 @@ export function PropertiesView({ vault, onSearch }: { vault: Vault; onSearch: (q
     setRenaming(null)
     to = to.trim()
     if (!to || to === from) return
-    if (/[:#\n]/.test(to)) return alert(tx('Имя свойства не может содержать : # и переносы строк'))
+    if (/[:#\n]/.test(to)) return void notify(tx('Имя свойства не может содержать : # и переносы строк'))
     if (
       !(await confirmDialog({
         title: tx('Переименовать свойство?'),
@@ -59,7 +60,7 @@ export function PropertiesView({ vault, onSearch }: { vault: Vault; onSearch: (q
       }))
     ) return
     const { skipped } = renamePropertyInVault(vault, from, to)
-    if (skipped) alert(tx("В {0} заметк(ах) уже есть «{1}» — там «{2}» оставлено как есть.", skipped, to, from))
+    if (skipped) notify(tx("В {0} заметк(ах) уже есть «{1}» — там «{2}» оставлено как есть.", skipped, to, from), 'info')
   }
 
   return (

@@ -12,6 +12,8 @@ import { LayoutView, TabBar, type Tabs, usePanes, type View } from './Tabs'
 import { fillTemplate, formatDate } from './templates'
 import { Editor } from './Editor'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
+import { Notices } from './Notices'
 import { DEFAULT_SERVER } from './defaultServer'
 import { useCorePlugins, type CorePluginId } from './corePlugins'
 import { exportPdfCommand } from './ExportPdf'
@@ -26,7 +28,7 @@ import { collabCommands, collabPanels, FollowIndicator } from './Collab'
 import { toggleFollow, useFollowing } from './follow'
 import { startCollab, subscribeUnread, unread } from './mentions'
 import { pluginCommands, startPlugins } from './plugins'
-import { PluginNotices, PluginStatusItems, pluginSidePanels, usePlugins } from './PluginsSettings'
+import { PluginStatusItems, pluginSidePanels, usePlugins } from './PluginsSettings'
 import { FootnotesView, Slides } from './Slides'
 import { audioCommands, RecordingIndicator } from './AudioRecorder'
 import { vaultLinkHost } from './linkHost'
@@ -77,6 +79,7 @@ export function App() {
         <div className="shell">
           <OutsideFileView path={mode.path} />
         </div>
+        <Notices />
       </>
     )
   }
@@ -91,6 +94,7 @@ export function App() {
     <>
       <TitleBar subtitle={config && screen && !withKey ? config.vaultId : undefined} />
       <div className="shell">{screen}</div>
+      <Notices />
     </>
   )
 }
@@ -447,7 +451,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const openDaily = async () => {
     const id = await vault.dailyNote()
     if (id) openNote(id, undefined, false)
-    else alert(tx('Не получилось создать ежедневную заметку: проверьте папку и формат в настройках хранилища'))
+    else notify(tx('Не получилось создать ежедневную заметку: проверьте папку и формат в настройках хранилища'))
   }
   // One stable callback per pane (a new one would make the editor rebuild itself).
   const onViewFns = useRef(new Map<string, (v: EditorView | null) => void>())
@@ -746,7 +750,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     if (!a || (a.vault && a.vault !== config.vaultId)) return
     if (a.action === 'open') {
       const id = vault.resolve(a.file.replace(/\.md$/, ''))
-      if (!id) return alert(tx("В хранилище нет файла «{0}»", a.file))
+      if (!id) return void notify(tx("В хранилище нет файла «{0}»", a.file))
       const line = a.heading ? headings(vault.text(id)).find((h) => h.text === a.heading)?.line : undefined
       openNote(id, line, false)
     } else if (a.action === 'new') {
@@ -984,7 +988,6 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
       {vaultSettingsOpen && <VaultSettingsDialog vault={vault} onClose={() => setVaultSettingsOpen(false)} />}
       {modal?.render(() => setModal(null))}
       {on('preview') && <HoverPreview vault={vault} open={open} />}
-      <PluginNotices />
       {palette === 'templates' && (
         <Palette
           placeholder={tx("Шаблон из папки «{0}»…", vault.settings().templateFolder)}
@@ -1060,7 +1063,7 @@ function InlineTitle({ path, rename }: { path: string; rename: (path: string) =>
     if (value.trim() === displayName(path)) return
     const problem = rename(`${folder}${value.trim()}.md`)
     if (problem) {
-      alert(problem)
+      notify(problem)
       setValue(displayName(path))
     }
   }

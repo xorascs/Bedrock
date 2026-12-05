@@ -7,6 +7,7 @@ import { type MenuItem, showContextMenu } from './ContextMenu'
 import { draggedKeys, InlineInput, revealInExplorer } from './Explorer'
 import { Icon } from './Icon'
 import { displayName, headings } from './links'
+import { notify } from './notice'
 import type { Vault } from './vault'
 import { tx } from './i18n.ts'
 
@@ -183,7 +184,7 @@ export function BookmarksPanel({ vault, onOpenNote, onSearch, ctx }: Props) {
             const url = e.currentTarget.value.trim()
             if (e.key === 'Escape') setAddingLink(false)
             if (e.key !== 'Enter') return
-            if (!/^https?:\/\/\S+$/.test(url)) return alert(tx('Нужен адрес, начинающийся с http:// или https://'))
+            if (!/^https?:\/\/\S+$/.test(url)) return void notify(tx('Нужен адрес, начинающийся с http:// или https://'))
             vault.addBookmark({ kind: 'link', url })
             setAddingLink(false)
           }}

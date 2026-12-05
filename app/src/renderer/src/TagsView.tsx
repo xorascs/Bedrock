@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { ChevronRight, Pencil, Search } from 'lucide'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { showContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import { nestTag, renameTag, sortTagTree, tagTree, type TagNode } from './vaultRefactor'
@@ -33,7 +34,7 @@ export function renameTagInVault(vault: Vault, from: string, to: string): number
 async function rename(vault: Vault, from: string, to: string) {
   to = to.trim().replace(/^#/, '').replace(/^\/+|\/+$/g, '')
   if (!to || to.toLowerCase() === from.toLowerCase()) return
-  if (!VALID_TAG.test(to)) return alert(tx('Недопустимый тег: буквы, цифры, _ - /, хотя бы один не цифровой символ, без пробелов'))
+  if (!VALID_TAG.test(to)) return void notify(tx('Недопустимый тег: буквы, цифры, _ - /, хотя бы один не цифровой символ, без пробелов'))
   if (
     !(await confirmDialog({
       title: tx('Переименовать тег?'),

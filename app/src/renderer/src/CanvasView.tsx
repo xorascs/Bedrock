@@ -9,6 +9,7 @@ import { parseBase } from './bases/base'
 import './canvas-extra.css'
 import { type Align, align, arrange, bounds, type Box, distribute, type Positions, snap } from './canvasLayout'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
@@ -188,7 +189,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     try {
       url = new URL(url).href
     } catch {
-      return alert(tx('Неверный адрес'))
+      return void notify(tx('Неверный адрес'))
     }
     const c = centre()
     addNode({ type: 'link', url, x: Math.round(c.x - 300), y: Math.round(c.y - 220), width: 600, height: 440 })
@@ -207,7 +208,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   /** Every file of a folder (and its subfolders) as cards in a grid, inside a group named after the folder. */
   const addFolder = async (dir: string) => {
     const files = vault.allFiles().filter((f) => f.path.startsWith(`${dir}/`) && f.id !== id).sort((a, b) => a.path.localeCompare(b.path, 'ru', { numeric: true }))
-    if (!files.length) return alert(tx('В папке нет файлов'))
+    if (!files.length) return void notify(tx('В папке нет файлов'))
     if (
       files.length > 60 &&
       !(await confirmDialog({
@@ -491,7 +492,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       } else blob = await toBlob(el, options)
       if (blob) downloadBlob(blob, `${displayName(ownPath || tx('Холст'))}.png`)
     } catch (err) {
-      alert(tx("Не удалось сохранить PNG: {0}", (err as Error).message ?? err))
+      notify(tx("Не удалось сохранить PNG: {0}", (err as Error).message ?? err))
     } finally {
       el.classList.remove('cv-exporting', 'cv-hide-text')
     }

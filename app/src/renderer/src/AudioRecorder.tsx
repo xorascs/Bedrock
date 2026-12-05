@@ -2,6 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { formatDate } from './templates'
+import { notify } from './notice'
 import './views.css'
 import { tx } from './i18n.ts'
 
@@ -19,7 +20,7 @@ async function toggle(ctx: AppCtx) {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true })
   } catch {
-    return alert(tx('Нет доступа к микрофону'))
+    return void notify(tx('Нет доступа к микрофону'))
   }
   const chunks: Blob[] = []
   const r = new MediaRecorder(stream, { mimeType: 'audio/webm' })

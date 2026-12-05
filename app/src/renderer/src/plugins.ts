@@ -6,6 +6,7 @@ import { type IconNode, icons, Puzzle } from 'lucide'
 import type * as Y from 'yjs'
 import type { AppCtx, Command } from './appContext'
 import { hasCodeBlock, registerCodeBlock } from './markdown'
+import { notify } from './notice'
 import { codeHash, type EnabledMap, type PluginManifest, pluginState, setEnabled } from './pluginModel'
 import { docKind, type FileEntry, type Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -123,18 +124,6 @@ export function removePlugin(id: string) {
 export const pluginCommands = (): Command[] => [...loaded.values()].flatMap((p) => p.commands)
 export const pluginPanels = (): PluginPanel[] => [...loaded.values()].flatMap((p) => p.panels)
 export const pluginStatusItems = (): HTMLElement[] => [...loaded.values()].flatMap((p) => p.statusItems)
-
-let notices: { key: number; text: string }[] = []
-export const pluginNotices = () => notices
-function notice(text: string) {
-  const key = Date.now() + Math.random()
-  notices = [...notices, { key, text }]
-  bump()
-  setTimeout(() => {
-    notices = notices.filter((n) => n.key !== key)
-    bump()
-  }, 5000)
-}
 
 // --- editor extensions: Editor.tsx puts pluginEditorExtensions() in a Compartment and reconfigures on change ---
 let editorExts: { owner: string; ext: cmState.Extension }[] = []
@@ -259,7 +248,7 @@ function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx
         vault.replaceText(id, text)
       },
     },
-    notice,
+    notice: (text: string) => void notify(text, 'info'),
     openFile: (path) => {
       const id = vault.idByPath(path)
       if (id) ctx().openNote(id)

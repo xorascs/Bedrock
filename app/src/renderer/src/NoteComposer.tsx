@@ -7,6 +7,7 @@ import { Icon } from './Icon'
 import { displayName, relink, resolveLink } from './links'
 import { extractReplacement, type ExtractMode, mergeInto } from './composerLogic'
 import { Palette } from './Palette'
+import { notify } from './notice'
 import type { Vault } from './vault'
 import './views.css'
 import { tx } from './i18n.ts'
@@ -137,7 +138,7 @@ export function pickMergeTarget(ctx: AppCtx, sourceIds: string[]) {
       onClose={close}
       onCreate={(name) => {
         const id = vault.resolve(folderOf(first.path) + safeName(name), true)
-        if (!id) return alert(tx('Не удалось создать заметку с таким именем'))
+        if (!id) return void notify(tx('Не удалось создать заметку с таким именем'))
         merge(id, 'append')
       }}
       onPick={(item) =>
@@ -161,7 +162,7 @@ function extract(ctx: AppCtx) {
   const view = ctx.activeEditor()
   const source = ctx.activeFile
   const sel = view?.state.selection.main
-  if (!view || !source || !sel || sel.empty) return alert(tx('Выделите текст в заметке'))
+  if (!view || !source || !sel || sel.empty) return void notify(tx('Выделите текст в заметке'))
   const firstLine = view.state.sliceDoc(sel.from, sel.to).trim().split('\n')[0].replace(/^#+\s*/, '')
   ctx.showModal((close) => (
     <NameDialog
@@ -173,7 +174,7 @@ function extract(ctx: AppCtx) {
         const text = view.state.sliceDoc(range.from, range.to)
         const path = folderOf(source.path) + name
         const id = vault.resolve(path) ?? vault.resolve(path, true)
-        if (!id) return alert(tx('Не удалось создать заметку с таким именем'))
+        if (!id) return void notify(tx('Не удалось создать заметку с таким именем'))
         const s = composerSettings(vault)
         vault.replaceText(id, mergeInto(vault.text(id), text, 'append', s.template, { fromTitle: displayName(source.path), newTitle: displayName(vault.entry(id)!.path) }))
         view.dispatch({ changes: { from: range.from, to: range.to, insert: extractReplacement(s.extract, linkName(vault, id)) } })

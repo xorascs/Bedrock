@@ -158,7 +158,7 @@ export class SyncClient {
     this.batchTimer ??= setTimeout(() => this.flush(), BATCH_MS)
   }
 
-  private flush() {
+  flush() {
     clearTimeout(this.batchTimer)
     this.batchTimer = undefined
     for (const [id, updates] of this.pending) {

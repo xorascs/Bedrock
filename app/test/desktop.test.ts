@@ -6,6 +6,7 @@ import { conflicts, findCommand, hotkeyFromEvent, hotkeysOf, normalizeHotkey } f
 import { accentVars, THEMES, themeCss, themePreview, titleBarColours } from '../src/renderer/src/theme.ts'
 import { parseUri, windowMode } from '../src/renderer/src/uri.ts'
 import { createConfirmQueue } from '../src/renderer/src/confirmQueue.ts'
+import { createNoticeStore } from '../src/renderer/src/notice.ts'
 
 test('old single-vault config becomes a list with one active vault', () => {
   const s = migrate({ vaultPath: 'D:/Notes', serverUrl: 'https://s', vaultId: 'main', userName: 'ann', accessKey: 'enc:xyz' })
@@ -177,4 +178,19 @@ test('confirm dialog queue shows one prompt at a time and resolves in order', as
   assert.equal(await second, true)
   assert.equal(q.current(), null)
   assert.deepEqual(seen, ['Delete A?', 'Delete B?', null])
+})
+
+test('notice store queues toasts, dismisses manually and expires automatically', async () => {
+  const s = createNoticeStore(25, 25)
+  let changes = 0
+  const unsub = s.subscribe(() => changes++)
+  const a = s.show('Bad name')
+  const b = s.show('Done', 'info', 40)
+  assert.deepEqual(s.list().map((n) => [n.text, n.tone]), [['Bad name', 'error'], ['Done', 'info']])
+  s.dismiss(a)
+  assert.deepEqual(s.list().map((n) => n.id), [b])
+  await new Promise((r) => setTimeout(r, 60))
+  assert.deepEqual(s.list(), [])
+  assert.equal(changes, 4)
+  unsub()
 })
