@@ -1,0 +1,30 @@
+{
+  "name": "@bedrock/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "user:add": "node scripts/users.mjs user add",
+    "user:remove": "node scripts/users.mjs user remove",
+    "user:list": "node scripts/users.mjs user list",
+    "token:add": "node scripts/users.mjs token add",
+    "token:remove": "node scripts/users.mjs token remove",
+    "token:list": "node scripts/users.mjs token list",
+    "google:add": "node scripts/users.mjs google add",
+    "google:remove": "node scripts/users.mjs google remove",
+    "google:list": "node scripts/users.mjs google list"
+  },
+  "dependencies": {
+    "@types/markdown-it": "^14.2.0",
+    "jose": "^6.2.19",
+    "lib0": "^0.2.120",
+    "markdown-it": "^15.0.3",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

@@ -1,0 +1,948 @@
+// Live Preview: Markdown is shown formatted and its syntax is hidden everywhere except where the cursor is.
+import type { Completion, CompletionContext, CompletionResult, CompletionSource } from '@codemirror/autocomplete'
+import { syntaxTree } from '@codemirror/language'
+import { type ChangeSpec, EditorSelection, type EditorState, type Range, StateEffect, StateField } from '@codemirror/state'
+import { Decoration, type DecorationSet, EditorView, type KeyBinding, ViewPlugin, WidgetType } from '@codemirror/view'
+import type { MarkdownConfig } from '@lezer/markdown'
+import { diffRange } from '../../../../shared/diff.ts'
+import { type MenuItem, showContextMenu } from './ContextMenu'
+import { headings, stripTarget } from './links'
+import { type LinkNote, newBlockId, noteBlocks, parseLinkQuery, searchBlocks, searchHeadings, withBlockId } from './linkSuggest'
+import { CALLOUT_TYPES, type EmbedSource, enhance, hasCodeBlock, renderMarkdown } from './markdown'
+import { findInlineMath, renderMath } from './math'
+import { cssClasses, focusNewProperty, isValidFrontmatter, readFrontmatter, renderProperties, withFrontmatter } from './properties'
+import { onRenderChange, renderSettings } from './renderSettings'
+import { embedFrameUrl, HIGHLIGHT_COLORS, highlightColor, isOpeningHighlight } from './syntaxExtras'
+import * as T from './tables'
+import { tx } from './i18n.ts'
+
+export type { LinkNote } from './linkSuggest'
+
+export type LinkHost = {
+  /** Does a [[target]] point at an existing note? */
+  exists: (target: string) => boolean
+  /** Follow an internal link (creates the note when missing). */
+  open: (target: string) => void
+  /** Note names offered after typing [[. */
+  names: () => string[]
+  /** What ![[target]] shows. */
+  embed: EmbedSource
+  /** Saves a pasted or dropped file as an attachment; returns the name to link with, or null when it can't be one. */
+  saveAttachment: (name: string, bytes: Uint8Array) => Promise<string | null>
+  /** Notes with text and aliases: [[ completion of aliases, headings and blocks of other notes. */
+  notes?: () => LinkNote[]
+  /** Edits one line (0-based) of another note: gives a block its ^id. */
+  editLine?: (id: string, line: number, edit: (text: string) => string) => void
+  /** The name to [[link]] a file (by id) with: a file dragged from the file tree. */
+  fileLink?: (id: string) => string | null
+  /** A date property was clicked: open that day's daily note. */
+  openDate?: (date: string) => void
+}
+
+// --- Obsidian additions to the Markdown parser ---
+
+const PUNCTUATION = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~\xA1‐-‧]/
+const HIGHLIGHT = { resolve: 'Highlight', mark: 'HighlightMark' }
+
+export const obsidianSyntax: MarkdownConfig = {
+  defineNodes: ['Highlight', 'HighlightMark', 'WikiLink', 'WikiLinkMark', 'ObsTag', 'ObsComment', 'InlineMath', 'BlockMath', 'FootnoteRef', 'InlineFootnote'],
+  parseBlock: [
+    {
+      name: 'BlockMath', // $$ … $$ on their own lines; like a code fence, unclosed runs to the end
+      before: 'FencedCode',
+      parse(cx, line) {
+        if (!line.text.slice(line.pos).startsWith('$$')) return false
+        const from = cx.lineStart + line.pos
+        const rest = line.text.slice(line.pos + 2).trimEnd()
+        let to = cx.lineStart + line.text.length
+        if (!(rest.length >= 2 && rest.endsWith('$$'))) {
+          while (cx.nextLine()) {
+            to = cx.lineStart + line.text.length
+            if (line.text.trimEnd().endsWith('$$')) break
+          }
+        }
+        cx.nextLine()
+        cx.addElement(cx.elt('BlockMath', from, to))
+        return true
+      },
+    },
+  ],
+  parseInline: [
+    {
+      name: 'InlineMath', // $x$ and $$x$$ within a line
+      before: 'Escape',
+      parse(cx, next, pos) {
+        if (next !== 36) return -1
+        const m = findInlineMath(cx.slice(pos, cx.end), 0)
+        return m ? cx.addElement(cx.elt('InlineMath', pos, pos + m.to)) : -1
+      },
+    },
+    {
+      name: 'Highlight', // ==text==, same rules as GFM ~~strikethrough~~
+      after: 'Emphasis',
+      parse(cx, next, pos) {
+        if (next !== 61 || cx.char(pos + 1) !== 61 || cx.char(pos + 2) === 61) return -1
+        const before = cx.slice(pos - 1, pos)
+        const after = cx.slice(pos + 2, pos + 3)
+        const sBefore = /\s|^$/.test(before)
+        const sAfter = /\s|^$/.test(after)
+        const pBefore = PUNCTUATION.test(before)
+        const pAfter = PUNCTUATION.test(after)
+        return cx.addDelimiter(HIGHLIGHT, pos, pos + 2, !sAfter && (!pAfter || sBefore || pBefore), !sBefore && (!pBefore || sAfter || pAfter))
+      },
+    },
+    {
+      name: 'Footnote', // [^id] (reference or definition label) and ^[inline footnote]
+      before: 'Link',
+      parse(cx, next, pos) {
+        if (next === 91 && cx.char(pos + 1) === 94) {
+          const m = /^\[\^[^\]\s]+\]/.exec(cx.slice(pos, cx.end))
+          return m ? cx.addElement(cx.elt('FootnoteRef', pos, pos + m[0].length)) : -1
+        }
+        if (next !== 94 || cx.char(pos + 1) !== 91) return -1
+        let depth = 0
+        for (let i = pos + 1; i < cx.end; i++) {
+          const c = cx.char(i)
+          if (c === 91) depth++
+          else if (c === 93 && --depth === 0) return cx.addElement(cx.elt('InlineFootnote', pos, i + 1))
+        }
+        return -1
+      },
+    },
+    {
+      name: 'WikiLink', // [[target|alias]] and ![[embed]]
+      before: 'Link',
+      parse(cx, next, pos) {
+        const open = pos + (next === 33 ? 1 : 0)
+        if (cx.char(open) !== 91 || cx.char(open + 1) !== 91) return -1
+        for (let i = open + 2; i < cx.end - 1; i++) {
+          if (cx.char(i) === 10) return -1
+          if (cx.char(i) === 93 && cx.char(i + 1) === 93) {
+            return cx.addElement(cx.elt('WikiLink', pos, i + 2, [cx.elt('WikiLinkMark', pos, open + 2), cx.elt('WikiLinkMark', i, i + 2)]))
+          }
+        }
+        return -1
+      },
+    },
+    {
+      name: 'ObsTag', // #tag, #nested/tag
+      parse(cx, next, pos) {
+        if (next !== 35 || (pos > cx.offset && !/\s/.test(cx.slice(pos - 1, pos)))) return -1
+        const m = /^#([\p{L}\p{N}_\-/]+)/u.exec(cx.slice(pos, cx.end))
+        if (!m || /^\d+$/.test(m[1])) return -1
+        return cx.addElement(cx.elt('ObsTag', pos, pos + m[0].length))
+      },
+    },
+    {
+      name: 'ObsComment', // %%hidden%%
+      before: 'Emphasis',
+      parse(cx, next, pos) {
+        if (next !== 37 || cx.char(pos + 1) !== 37) return -1
+        const close = cx.slice(pos + 2, cx.end).indexOf('%%')
+        return close < 0 ? -1 : cx.addElement(cx.elt('ObsComment', pos, pos + close + 4))
+      },
+    },
+  ],
+}
+
+// --- widgets ---
+
+class CheckboxWidget extends WidgetType {
+  constructor(readonly checked: boolean) {
+    super()
+  }
+  eq(other: CheckboxWidget) {
+    return other.checked === this.checked
+  }
+  toDOM(view: EditorView) {
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.className = 'task-checkbox'
+    box.checked = this.checked
+    box.onmousedown = (e) => e.preventDefault()
+    box.onclick = () => {
+      const at = view.posAtDOM(box) + 1 // the character between [ ]
+      view.dispatch({ changes: { from: at, to: at + 1, insert: this.checked ? ' ' : 'x' } })
+    }
+    return box
+  }
+  ignoreEvent() {
+    return true
+  }
+}
+
+class TextWidget extends WidgetType {
+  constructor(readonly text: string, readonly className: string) {
+    super()
+  }
+  eq(other: TextWidget) {
+    return other.text === this.text && other.className === this.className
+  }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = this.className
+    span.textContent = this.text
+    return span
+  }
+}
+
+/** A formula, rendered until the cursor goes in (a click puts it there). */
+class MathWidget extends WidgetType {
+  constructor(readonly tex: string, readonly display: boolean) {
+    super()
+  }
+  eq(other: MathWidget) {
+    return other.tex === this.tex && other.display === this.display
+  }
+  toDOM() {
+    const el = document.createElement(this.display ? 'div' : 'span')
+    el.className = this.display ? 'cm-math math-block' : 'cm-math'
+    el.innerHTML = renderMath(this.tex, this.display)
+    return el
+  }
+}
+
+class ImageWidget extends WidgetType {
+  constructor(readonly src: string, readonly alt: string) {
+    super()
+  }
+  eq(other: ImageWidget) {
+    return other.src === this.src && other.alt === this.alt
+  }
+  toDOM() {
+    const img = document.createElement('img')
+    img.className = /#invert$/.test(this.src) ? 'cm-image invert' : 'cm-image'
+    img.src = this.src
+    const [alt, size] = this.alt.split('|')
+    img.alt = alt
+    const m = size && /^(\d+)(?:x(\d+))?$/.exec(size)
+    if (m) {
+      img.width = Number(m[1])
+      if (m[2]) img.height = Number(m[2])
+    }
+    return img
+  }
+}
+
+/** ![](youtube / vimeo / tweet URL): the player, sandboxed like any frame from a note. */
+class FrameWidget extends WidgetType {
+  constructor(readonly url: string, readonly kind: string) {
+    super()
+  }
+  eq(other: FrameWidget) {
+    return other.url === this.url
+  }
+  toDOM() {
+    const frame = document.createElement('iframe')
+    frame.className = `embed-frame embed-${this.kind}`
+    frame.src = this.url
+    frame.allowFullscreen = true
+    frame.referrerPolicy = 'strict-origin-when-cross-origin'
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups')
+    return frame
+  }
+}
+
+/** [^1] and ^[inline]: a superscript number; hovering shows the footnote's text. */
+class FootnoteWidget extends WidgetType {
+  constructor(readonly n: number, readonly text: string) {
+    super()
+  }
+  eq(other: FootnoteWidget) {
+    return other.n === this.n && other.text === this.text
+  }
+  toDOM() {
+    const sup = document.createElement('sup')
+    sup.className = 'cm-footnote'
+    sup.textContent = `[${this.n}]`
+    sup.title = this.text
+    return sup
+  }
+}
+
+/** The colour of ==🔴text== while the cursor is in it (the emoji itself is hidden otherwise). */
+class SwatchWidget extends WidgetType {
+  constructor(readonly color: string) {
+    super()
+  }
+  eq(other: SwatchWidget) {
+    return other.color === this.color
+  }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = `cm-swatch hl-${this.color}`
+    return span
+  }
+}
+
+/** Tables and callouts: rendered like Reading view until the cursor goes in. */
+class RenderedWidget extends WidgetType {
+  constructor(readonly source: string, readonly host: LinkHost) {
+    super()
+  }
+  eq(other: RenderedWidget) {
+    return other.source === this.source
+  }
+  toDOM(view: EditorView) {
+    const div = document.createElement('div')
+    div.className = 'cm-rendered markdown-body'
+    div.innerHTML = renderMarkdown(this.source)
+    enhance(div, this.host.embed)
+    div.oncontextmenu = (e) => {
+      const target = e.target as HTMLElement
+      if (target.closest('.embed')) return
+      const from = view.posAtDOM(div)
+      if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return // changed meanwhile
+      const cell = target.closest<HTMLTableCellElement>('td, th')
+      const table = cell && T.parseTable(this.source)
+      if (cell && table) return showContextMenu(e, tableMenu(view, from, this.source.length, table, (cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex))
+      const callout = target.closest<HTMLElement>('.callout')
+      if (callout) showContextMenu(e, calloutMenu(view, from, this.source, [...div.querySelectorAll('.callout')].indexOf(callout)))
+    }
+    div.onmousedown = (e) => {
+      const target = e.target as HTMLElement
+      if (target.closest('.embed-widget')) return // an embedded base handles its own clicks
+      const link = target.closest<HTMLElement>('a.internal-link')
+      if (link) return this.host.open(link.dataset.target!)
+      if (target.closest('a, summary')) return
+      e.preventDefault()
+      view.dispatch({ selection: { anchor: view.posAtDOM(div) } })
+      view.focus()
+    }
+    return div
+  }
+  ignoreEvent() {
+    return true
+  }
+}
+
+/** ![[Note]] / ![[Note#Heading]]: the other note's text, rendered, until the cursor comes in. */
+class EmbedWidget extends WidgetType {
+  constructor(readonly target: string, readonly size: string, readonly markdown: string | null, readonly host: LinkHost) {
+    super()
+  }
+  eq(other: EmbedWidget) {
+    return other.target === this.target && other.size === this.size && other.markdown === this.markdown
+  }
+  toDOM(view: EditorView) {
+    const div = document.createElement('div')
+    div.className = 'cm-rendered cm-embed markdown-body'
+    div.innerHTML = renderMarkdown(`![[${this.target}${this.size ? `|${this.size}` : ''}]]`)
+    enhance(div, this.host.embed)
+    div.onmousedown = (e) => {
+      const target = e.target as HTMLElement
+      if (target.closest('.embed-widget')) return // an embedded base or canvas handles its own clicks
+      const link = target.closest<HTMLElement>('a.internal-link')
+      if (link) return void (e.preventDefault(), this.host.open(link.dataset.target!))
+      if (target.closest('a, summary')) return
+      e.preventDefault()
+      view.dispatch({ selection: { anchor: view.posAtDOM(div) } })
+      view.focus()
+    }
+    return div
+  }
+  ignoreEvent() {
+    return true
+  }
+}
+
+/** Right-click on a rendered table: edits the table's Markdown (row 0 is the header). */
+function tableMenu(view: EditorView, from: number, length: number, table: T.Table, row: number, col: number): MenuItem[] {
+  const put = (next: T.Table | null) => view.dispatch({ changes: { from, to: from + length, insert: next ? T.formatTable(next) : '' } })
+  const body = row > 0
+  const last = table.rows.length - 1
+  const cols = table.align.length
+  const align = (a: T.Align, label: string): MenuItem => ({ label: table.align[col] === a ? `${label} ✓` : label, run: () => put(T.alignColumn(table, col, a)) })
+  return [
+    { label: tx('Добавить строку выше'), disabled: !body, run: () => put(T.insertRow(table, row)) },
+    { label: tx('Добавить строку ниже'), run: () => put(T.insertRow(table, row + 1)) },
+    { label: tx('Переместить строку вверх'), disabled: row < 2, run: () => put(T.moveRow(table, row, -1)) },
+    { label: tx('Переместить строку вниз'), disabled: !body || row === last, run: () => put(T.moveRow(table, row, 1)) },
+    { label: tx('Удалить строку'), disabled: !body, run: () => put(T.deleteRow(table, row)) },
+    { separator: true },
+    { label: tx('Добавить столбец слева'), run: () => put(T.insertColumn(table, col)) },
+    { label: tx('Добавить столбец справа'), run: () => put(T.insertColumn(table, col + 1)) },
+    { label: tx('Переместить столбец влево'), disabled: col === 0, run: () => put(T.moveColumn(table, col, -1)) },
+    { label: tx('Переместить столбец вправо'), disabled: col === cols - 1, run: () => put(T.moveColumn(table, col, 1)) },
+    { label: tx('Удалить столбец'), disabled: cols < 2, run: () => put(T.deleteColumn(table, col)) },
+    { separator: true },
+    { label: tx('Сортировать по возрастанию'), run: () => put(T.sortRows(table, col, 'asc')) },
+    { label: tx('Сортировать по убыванию'), run: () => put(T.sortRows(table, col, 'desc')) },
+    { label: tx('Выравнивание столбца'), submenu: [align('left', tx('По левому краю')), align('center', tx('По центру')), align('right', tx('По правому краю')), { separator: true }, align(null, tx('Сбросить выравнивание'))] },
+    { separator: true },
+    { label: tx('Удалить таблицу'), danger: true, run: () => put(null) },
+  ]
+}
+
+const CALLOUT_LINE = /^((?:>\s*)+)\[!([\w-]+)\]/
+
+/** Right-click on a rendered callout: change its type (the `index`-th callout of the block, nested ones counted). */
+function calloutMenu(view: EditorView, from: number, source: string, index: number): MenuItem[] {
+  let at = from
+  const heads: { pos: number; prefix: number; type: string }[] = []
+  for (const line of source.split('\n')) {
+    const m = CALLOUT_LINE.exec(line)
+    if (m) heads.push({ pos: at, prefix: m[1].length, type: m[2] })
+    at += line.length + 1
+  }
+  const head = heads[index]
+  if (!head) return []
+  const start = head.pos + head.prefix + 2 // after "[!"
+  return [...CALLOUT_TYPES].map((type) => ({
+    label: type === head.type.toLowerCase() ? `${type} ✓` : type,
+    run: () => view.dispatch({ changes: { from: start, to: start + head.type.length, insert: type } }),
+  }))
+}
+
+let propertiesNonce = 0
+
+class PropertiesWidget extends WidgetType {
+  constructor(readonly yaml: string, readonly nonce: number, readonly host: LinkHost) {
+    super()
+  }
+  eq(other: PropertiesWidget) {
+    return other.yaml === this.yaml && other.nonce === this.nonce
+  }
+  toDOM(view: EditorView) {
+    const panel = renderProperties(
+      this.yaml,
+      (yaml) => {
+        const text = view.state.doc.toString()
+        view.dispatch({ changes: diffRange(text, withFrontmatter(text, yaml)) }) // minimal change: keeps colleagues' edits
+      },
+      {
+        openDate: this.host.openDate,
+        leave: () => {
+          view.dispatch({ selection: { anchor: readFrontmatter(view.state.doc.toString())?.end ?? 0 } })
+          view.focus()
+        },
+      },
+    )
+    return panel ?? document.createElement('div')
+  }
+  ignoreEvent() {
+    return true
+  }
+}
+
+// --- decorations ---
+
+const refresh = StateEffect.define<null>()
+const hide = Decoration.replace({})
+const mark = (className: string) => Decoration.mark({ class: className })
+const lineClass = (className: string) => Decoration.line({ class: className })
+
+function build(state: EditorState, host: LinkHost): DecorationSet {
+  const doc = state.doc
+  const out: Range<Decoration>[] = []
+  const touched = (from: number, to: number) => state.selection.ranges.some((r) => r.from <= to && r.to >= from)
+  const lineTouched = (pos: number) => {
+    const l = doc.lineAt(pos)
+    return touched(l.from, l.to)
+  }
+  const wholeLines = (from: number, to: number) => doc.lineAt(from).from === from && doc.lineAt(to).to === to
+  const add = (deco: Decoration, from: number, to: number) => {
+    if (to > from) out.push(deco.range(from, to)) // empty mark ranges are not allowed
+  }
+  const hideWithSpace = (from: number, to: number) => out.push(hide.range(from, doc.sliceString(to, to + 1) === ' ' ? to + 1 : to))
+
+  const fm = readFrontmatter(doc.sliceString(0, Math.min(doc.length, 50_000)))
+  const fmEnd = fm?.end ?? 0
+  const propertiesMode = renderSettings().propertiesMode
+  if (fm && propertiesMode !== 'source' && !touched(0, fmEnd - 1) && isValidFrontmatter(fm.yaml)) { // fmEnd is already the next line
+    const to = doc.sliceString(fmEnd - 1, fmEnd) === '\n' ? fmEnd - 1 : fmEnd
+    const widget = propertiesMode === 'hidden' ? undefined : new PropertiesWidget(fm.yaml, propertiesNonce, host)
+    out.push(Decoration.replace({ widget, block: true }).range(0, to))
+  }
+  // Footnotes: numbered in order of first appearance (as reading view does); definitions read when first needed.
+  const footnoteNumbers = new Map<string, number>()
+  let footnoteDefs: Map<string, string> | null = null
+  const footnoteText = (id: string) => {
+    footnoteDefs ??= new Map([...doc.toString().matchAll(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/gm)].map((m) => [m[1], m[2]]))
+    return footnoteDefs.get(id) ?? tx('Сноска не найдена')
+  }
+
+  syntaxTree(state).iterate({
+    enter(node) {
+      const { from, to, name } = node
+      if (from < fmEnd) return to > fmEnd // frontmatter is the properties panel
+      switch (name) {
+        case 'ATXHeading1': case 'ATXHeading2': case 'ATXHeading3':
+        case 'ATXHeading4': case 'ATXHeading5': case 'ATXHeading6':
+          out.push(lineClass(`cm-h cm-h${name.slice(-1)}`).range(doc.lineAt(from).from))
+          break
+        case 'SetextHeading1': case 'SetextHeading2':
+          out.push(lineClass(`cm-h cm-h${name.slice(-1)}`).range(doc.lineAt(from).from))
+          break
+        case 'HeaderMark': {
+          const heading = node.node.parent!
+          if (heading.name.startsWith('ATX') && !touched(heading.from, heading.to)) hideWithSpace(from, to)
+          break
+        }
+        case 'Emphasis': add(mark('cm-em'), from, to); break
+        case 'StrongEmphasis': add(mark('cm-strong'), from, to); break
+        case 'Strikethrough': add(mark('cm-strike'), from, to); break
+        case 'Highlight': {
+          const color = highlightColor(doc.sliceString(from + 2, from + 4))
+          add(mark(color ? `cm-highlight hl-${color.color}` : 'cm-highlight'), from, to)
+          if (!color) break
+          const emojiEnd = from + 2 + color.emoji.length
+          if (touched(from, to)) out.push(Decoration.replace({ widget: new SwatchWidget(color.color) }).range(from + 2, emojiEnd))
+          else out.push(hide.range(from + 2, doc.sliceString(emojiEnd, emojiEnd + 1) === ' ' ? emojiEnd + 1 : emojiEnd))
+          break
+        }
+        case 'FootnoteRef': {
+          const id = doc.sliceString(from + 2, to - 1)
+          const line = doc.lineAt(from)
+          if (from === line.from && doc.sliceString(to, to + 1) === ':') {
+            add(mark('cm-footnote-label'), from, to) // the definition [^1]: text
+            break
+          }
+          if (!footnoteNumbers.has(id)) footnoteNumbers.set(id, footnoteNumbers.size + 1)
+          if (!touched(from, to)) out.push(Decoration.replace({ widget: new FootnoteWidget(footnoteNumbers.get(id)!, footnoteText(id)) }).range(from, to))
+          break
+        }
+        case 'InlineFootnote': {
+          const n = footnoteNumbers.size + 1
+          footnoteNumbers.set(`^inline${from}`, n)
+          if (!touched(from, to)) out.push(Decoration.replace({ widget: new FootnoteWidget(n, doc.sliceString(from + 2, to - 1)) }).range(from, to))
+          return false
+        }
+        case 'InlineCode': add(mark('cm-inline-code'), from, to); break
+        case 'ObsTag': add(mark('cm-tag'), from, to); break
+        case 'ObsComment': add(mark('cm-comment'), from, to); return false
+        case 'EmphasisMark': case 'StrikethroughMark': case 'HighlightMark': {
+          const parent = node.node.parent!
+          if (!touched(parent.from, parent.to)) out.push(hide.range(from, to))
+          break
+        }
+        case 'CodeMark': {
+          const parent = node.node.parent!
+          if (parent.name === 'InlineCode' && !touched(parent.from, parent.to)) out.push(hide.range(from, to))
+          break
+        }
+        case 'WikiLink': {
+          const isEmbed = doc.sliceString(from, from + 1) === '!'
+          const open = from + (isEmbed ? 3 : 2)
+          const close = to - 2
+          const inner = doc.sliceString(open, close)
+          if (isEmbed && !touched(from, to)) {
+            const [full, size = ''] = inner.split('|').map((p) => p.trim())
+            const source = host.embed(full)
+            const markdown = source && 'markdown' in source ? source.markdown : null
+            out.push(Decoration.replace({ widget: new EmbedWidget(full, size, markdown, host) }).range(from, to))
+            return false
+          }
+          const target = stripTarget(inner)
+          const pipe = inner.indexOf('|')
+          const link = Decoration.mark({
+            class: host.exists(target) ? 'cm-wikilink' : 'cm-wikilink is-unresolved',
+            attributes: { 'data-target': inner.split('|')[0].trim() }, // with #heading / #^block: the hover preview shows that part
+          })
+          if (touched(from, to)) {
+            add(link, open, close)
+          } else {
+            const shown = pipe >= 0 ? open + pipe + 1 : open
+            out.push(hide.range(from, shown))
+            add(link, shown, close)
+            out.push(hide.range(close, to))
+          }
+          return false
+        }
+        case 'Link': {
+          const marks = node.node.getChildren('LinkMark')
+          const url = node.node.getChild('URL')
+          if (marks.length < 2) break
+          const textFrom = marks[0].to
+          const textTo = marks[1].from
+          add(Decoration.mark({ class: 'cm-link', attributes: { 'data-href': url ? doc.sliceString(url.from, url.to) : '' } }), textFrom, textTo)
+          if (url && !touched(from, to)) {
+            out.push(hide.range(from, textFrom))
+            out.push(hide.range(textTo, to))
+          }
+          return false
+        }
+        case 'Image': {
+          const url = node.node.getChild('URL')
+          const src = url ? doc.sliceString(url.from, url.to) : ''
+          const marks = node.node.getChildren('LinkMark')
+          const alt = marks.length >= 2 ? doc.sliceString(marks[0].to, marks[1].from) : ''
+          if (touched(from, to)) return false
+          const frame = embedFrameUrl(src)
+          if (frame) {
+            out.push(Decoration.replace({ widget: new FrameWidget(frame.url, frame.kind) }).range(from, to))
+            return false
+          }
+          let local: string | null = null
+          if (!/^[a-z][a-z0-9+.-]*:/i.test(src)) {
+            const source = host.embed(safeDecode(src)) // ![alt](image.png) in the vault
+            local = source && 'url' in source && source.media === 'image' ? source.url : null
+            if (local && /#invert$/.test(src)) local += '#invert' // ImageWidget inverts it
+          }
+          const shown = local ?? (/^(https?:|data:image\/)/.test(src) ? src : null)
+          if (shown) out.push(Decoration.replace({ widget: new ImageWidget(shown, alt) }).range(from, to))
+          return false
+        }
+        case 'Blockquote': {
+          if (/^>\s*\[![\w-]+\]/.test(doc.sliceString(from, from + 40)) && !touched(from, to) && wholeLines(from, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+            return false
+          }
+          for (let l = doc.lineAt(from); ; l = doc.line(l.number + 1)) {
+            out.push(lineClass('cm-quote').range(l.from))
+            if (l.to >= to || l.number === doc.lines) break
+          }
+          break
+        }
+        case 'QuoteMark':
+          if (!lineTouched(from)) hideWithSpace(from, to)
+          break
+        case 'ListMark': {
+          if (lineTouched(from)) break
+          if (node.node.nextSibling?.name === 'Task') hideWithSpace(from, to)
+          else if (node.node.parent?.parent?.name === 'BulletList') out.push(Decoration.replace({ widget: new TextWidget('•', 'cm-bullet') }).range(from, to))
+          break
+        }
+        case 'TaskMarker': {
+          const checked = doc.sliceString(from + 1, from + 2) !== ' '
+          if (!touched(from, to)) out.push(Decoration.replace({ widget: new CheckboxWidget(checked) }).range(from, to))
+          const end = doc.lineAt(from).to
+          if (checked && end > to + 1) add(mark('cm-task-done'), to + 1, end)
+          break
+        }
+        case 'HorizontalRule':
+          if (!lineTouched(from)) out.push(Decoration.replace({ widget: new TextWidget('', 'cm-hr') }).range(from, to))
+          break
+        case 'InlineMath': {
+          const m = touched(from, to) ? null : findInlineMath(doc.sliceString(from, to), 0)
+          if (m) out.push(Decoration.replace({ widget: new MathWidget(m.tex, m.display) }).range(from, to))
+          return false
+        }
+        case 'BlockMath': {
+          if (touched(from, to) || !wholeLines(from, to)) return false
+          const src = doc.sliceString(from, to).trim()
+          const tex = src.length >= 4 && src.endsWith('$$') ? src.slice(2, -2) : src.slice(2)
+          out.push(Decoration.replace({ widget: new MathWidget(tex, true), block: true }).range(from, to))
+          return false
+        }
+        case 'FencedCode': {
+          const info = node.node.getChild('CodeInfo')
+          const lang = info ? doc.sliceString(info.from, info.to).trim() : ''
+          if (hasCodeBlock(lang.split(/\s/)[0]) && !touched(from, to) && wholeLines(from, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+            return false
+          }
+          const first = doc.lineAt(from).number
+          const last = doc.lineAt(to).number
+          for (let n = first; n <= last; n++) {
+            const edge = n === first ? ' cm-codeblock-begin' : n === last ? ' cm-codeblock-end' : ''
+            out.push(lineClass(`cm-codeblock${edge}`).range(doc.line(n).from))
+          }
+          return false
+        }
+        case 'Table':
+          if (!touched(from, to) && wholeLines(from, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+          }
+          return false
+        case 'HTMLTag': {
+          if (doc.sliceString(from, to).toLowerCase() !== '<u>') break // <u>underline</u>
+          const close = doc.sliceString(to, doc.lineAt(to).to).toLowerCase().indexOf('</u>')
+          if (close < 0) break
+          add(mark('cm-underline'), to, to + close)
+          if (!touched(from, to + close + 4)) {
+            out.push(hide.range(from, to))
+            out.push(hide.range(to + close, to + close + 4))
+          }
+          break
+        }
+      }
+    },
+  })
+  return Decoration.set(out, true)
+}
+
+function livePreviewField(host: LinkHost) {
+  return StateField.define<DecorationSet>({
+    create: (state) => safeBuild(state, host),
+    update(decorations, tr) {
+      const stale = tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refresh)) || syntaxTree(tr.state) !== syntaxTree(tr.startState)
+      return stale ? safeBuild(tr.state, host) : decorations
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  })
+}
+
+// shortcut: rebuilds decorations for the whole note on every change; fine for notes up to a few thousand lines,
+// restrict to the viewport if long notes start to lag.
+function safeBuild(state: EditorState, host: LinkHost): DecorationSet {
+  try {
+    return build(state, host)
+  } catch (e) {
+    console.error('Live Preview failed; showing source', e)
+    return Decoration.none
+  }
+}
+
+/** Re-render links (resolved/unresolved) after the note list changed. */
+export const refreshPreview = (view: EditorView) => view.dispatch({ effects: refresh.of(null) })
+
+/** Settings (properties mode, line breaks) or the vault's property types changed: redraw, properties panel included. */
+const followRenderSettings = ViewPlugin.define((view) => {
+  let alive = true
+  const off = onRenderChange(() =>
+    queueMicrotask(() => {
+      if (!alive) return
+      propertiesNonce++
+      view.dispatch({ effects: refresh.of(null) })
+    }),
+  )
+  return { destroy: () => ((alive = false), off()) }
+})
+
+export function livePreview(host: LinkHost) {
+  return [livePreviewField(host), followRenderSettings, EditorView.editorAttributes.of({ class: 'is-live-preview' })]
+}
+
+/** The note's `cssclasses` on the editor root (Live Preview and Source), so a snippet can style that note. */
+export const noteCssClasses = EditorView.editorAttributes.compute(['doc'], (state) => {
+  const fm = readFrontmatter(state.sliceDoc(0, Math.min(state.doc.length, 20_000)))
+  return { class: fm ? cssClasses(state.sliceDoc(0, fm.end)).join(' ') : '' }
+})
+
+// --- links: click to follow ---
+
+const LINK_AT = /!?\[\[([^\]\n]+?)\]\]|\[[^\]\n]*\]\(([^)\s]+)\)|https?:\/\/[^\s)>\]]+/g
+
+function linkAt(state: EditorState, pos: number): { target?: string; href?: string } | null {
+  const line = state.doc.lineAt(pos)
+  const at = pos - line.from
+  for (const m of line.text.matchAll(LINK_AT)) {
+    if (at < m.index || at > m.index + m[0].length) continue
+    if (m[1]) return { target: stripTarget(m[1]) }
+    const href = m[2] ?? m[0]
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return { href }
+    try {
+      return { target: decodeURIComponent(href).replace(/\.md$/, '') }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/** Pasting or dropping images, PDF, audio or video stores them in the vault and inserts ![[name]] (as Obsidian). */
+export function attachmentDrop(host: LinkHost) {
+  const insert = async (view: EditorView, files: File[], at: number) => {
+    const links: string[] = []
+    for (const file of files) {
+      const pasted = !file.name || /^image\.\w+$/.test(file.name) // a screenshot from the clipboard
+      const name = pasted ? `Pasted image ${stamp()}.${file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'}` : file.name
+      const link = await host.saveAttachment(name, new Uint8Array(await file.arrayBuffer()))
+      if (link) links.push(`![[${link}]]`)
+    }
+    const text = links.join('\n')
+    if (text) view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length } })
+  }
+  return EditorView.domEventHandlers({
+    paste(e, view) {
+      const files = [...(e.clipboardData?.files ?? [])]
+      if (!files.length) return false
+      e.preventDefault()
+      void insert(view, files, view.state.selection.main.head)
+      return true
+    },
+    drop(e, view) {
+      const dragged = e.dataTransfer?.getData('application/x-bedrock-note') // a file from the tree (Panels.tsx DRAG): its id
+      const name = dragged && host.fileLink?.(dragged)
+      if (name) {
+        e.preventDefault()
+        const at = view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.selection.main.head
+        const link = `[[${name}]]`
+        view.dispatch({ changes: { from: at, insert: link }, selection: { anchor: at + link.length } })
+        view.focus()
+        return true
+      }
+      const files = [...(e.dataTransfer?.files ?? [])]
+      if (!files.length) return false
+      e.preventDefault()
+      void insert(view, files, view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.selection.main.head)
+      return true
+    },
+  })
+}
+
+const stamp = () => {
+  const d = new Date()
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`
+}
+
+/** Live Preview: a click on a rendered link follows it. Both modes: Ctrl/Cmd+click on any link. */
+export function followLinks(host: LinkHost, livePreviewMode: boolean) {
+  return EditorView.domEventHandlers({
+    mousedown(e, view) {
+      if (e.button !== 0) return false
+      const rendered = livePreviewMode && (e.target as HTMLElement).closest('.cm-wikilink, .cm-link')
+      if (!rendered && !(e.ctrlKey || e.metaKey)) return false
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY })
+      const link = pos === null ? null : linkAt(view.state, pos)
+      if (!link) return false
+      e.preventDefault()
+      if (link.target) host.open(link.target)
+      else if (link.href && /^(https?|mailto):/i.test(link.href)) window.open(link.href)
+      return true
+    },
+  })
+}
+
+// --- [[ autocomplete ---
+
+/** Replaces from..to with the link text and closes the link; `extra` is a change elsewhere in the same step (a new ^id). */
+function insertLink(view: EditorView, from: number, to: number, text: string, extra?: ChangeSpec) {
+  const closed = view.state.sliceDoc(to, to + 2) === ']]' // closeBrackets may have added them already
+  const changes = view.state.changes([{ from, to, insert: closed ? text : `${text}]]` }, ...(extra ? [extra] : [])])
+  view.dispatch({ changes, selection: { anchor: changes.mapPos(to, 1) + (closed ? 2 : 0) } })
+}
+
+/** [[name, [[alias (-> [[Note|alias]]), [[Note#heading, [[Note#^block, [[#heading, [[## vault headings, [[^^ vault blocks. */
+export function linkCompletion(host: LinkHost) {
+  return (cx: CompletionContext): CompletionResult | null => {
+    const typed = cx.matchBefore(/\[\[[^\]|\n]*$/)
+    if (!typed) return null
+    const start = typed.from + 2
+    const q = parseLinkQuery(typed.text.slice(2))
+    const current = cx.state.doc.toString()
+    let all: LinkNote[] | undefined
+    const notes = () => (all ??= host.notes?.() ?? []) // read once per keystroke
+    const noteNamed = (name: string): LinkNote | undefined => {
+      const n = name.toLowerCase().replace(/\.md$/, '')
+      return notes().find((x) => x.name.toLowerCase() === n) ?? notes().find((x) => x.name.split('/').pop()!.toLowerCase() === n.split('/').pop())
+    }
+    /** A block's id, created (in its note) when it has none; returns the change for the current note, if that's where. */
+    const blockId = (note: LinkNote | null, block: ReturnType<typeof noteBlocks>[number]): { id: string; extra?: ChangeSpec } => {
+      if (block.id) return { id: block.id }
+      const id = newBlockId()
+      if (!note || note.text === current) {
+        const line = cx.state.doc.line(block.line + 1)
+        const keep = line.text.trimEnd().length // only the end changes: the link may be typed on this very line
+        return { id, extra: { from: line.from + keep, to: line.to, insert: withBlockId(line.text, block, id).slice(keep) } }
+      }
+      host.editLine?.(note.id, block.line, (l) => withBlockId(l, block, id))
+      return { id }
+    }
+
+    if (q.kind === 'notes') {
+      const options: Completion[] = host.names().map((label) => ({ label, type: 'text', apply: (view, _c, from, to) => insertLink(view, from, to, label) }))
+      for (const note of notes()) {
+        for (const alias of note.aliases) {
+          options.push({ label: alias, detail: `→ ${note.name}`, type: 'text', apply: (view, _c, from, to) => insertLink(view, from, to, `${note.name}|${alias}`) })
+        }
+      }
+      return { from: start, options, validFor: /^[^\]|#\n]*$/ }
+    }
+    if (q.kind === 'headings' || q.kind === 'blocks') {
+      const note = q.note ? (noteNamed(q.note) ?? null) : null
+      if (q.note && !note) return null
+      const text = note?.text ?? current
+      if (q.kind === 'headings') {
+        const options: Completion[] = headings(text).map((h) => ({
+          label: h.text,
+          detail: `H${h.level}`,
+          type: 'text',
+          apply: (view, _c, from, to) => insertLink(view, from, to, h.text),
+        }))
+        return { from: start + q.offset, options, validFor: /^[^\]|#^\n]*$/ }
+      }
+      const options: Completion[] = noteBlocks(text).map((block) => ({
+        label: block.text.length > 80 ? `${block.text.slice(0, 80)}…` : block.text,
+        detail: block.id ? `^${block.id}` : undefined,
+        type: 'text',
+        apply: (view, _c, from, to) => {
+          const { id, extra } = blockId(note, block)
+          insertLink(view, from, to, id, extra)
+        },
+      }))
+      return { from: start + q.offset, options }
+    }
+    if (q.kind === 'vaultHeadings') {
+      const options: Completion[] = searchHeadings(notes(), q.query).map(({ note, heading }) => ({
+        label: heading.text,
+        detail: note.name,
+        type: 'text',
+        apply: (view, _c, from, to) => insertLink(view, from, to, `${note.name}#${heading.text}`),
+      }))
+      return { from: start, options, filter: false }
+    }
+    const options: Completion[] = searchBlocks(notes(), q.query).map(({ note, block }) => ({
+      label: block.text.length > 80 ? `${block.text.slice(0, 80)}…` : block.text,
+      detail: note.name,
+      type: 'text',
+      apply: (view, _c, from, to) => {
+        const { id, extra } = blockId(note, block)
+        insertLink(view, from, to, `${note.name}#^${id}`, extra)
+      },
+    }))
+    return { from: start, options, filter: false }
+  }
+}
+
+/** After an opening ==, offers the highlight colours (==🔴text==). */
+export function highlightCompletion(cx: CompletionContext): CompletionResult | null {
+  const line = cx.state.doc.lineAt(cx.pos)
+  if (!isOpeningHighlight(line.text.slice(0, cx.pos - line.from))) return null
+  return { from: cx.pos, options: HIGHLIGHT_COLORS.map((c) => ({ label: c.emoji, detail: c.label, type: 'text' })), filter: false }
+}
+
+/** Every completion source of this module, for autocompletion({ override }). */
+export const markdownCompletions = (host: LinkHost): CompletionSource[] => [linkCompletion(host), highlightCompletion]
+
+// --- formatting hotkeys ---
+
+function toggleWrap(before: string, after = before) {
+  return (view: EditorView) => {
+    view.dispatch(
+      view.state.changeByRange((range) => {
+        const outer = view.state.sliceDoc(range.from - before.length, range.from) === before && view.state.sliceDoc(range.to, range.to + after.length) === after
+        if (outer) {
+          return {
+            changes: [{ from: range.from - before.length, to: range.from }, { from: range.to, to: range.to + after.length }],
+            range: EditorSelection.range(range.from - before.length, range.to - before.length),
+          }
+        }
+        return {
+          changes: [{ from: range.from, insert: before }, { from: range.to, insert: after }],
+          range: EditorSelection.range(range.from + before.length, range.to + before.length),
+        }
+      }),
+    )
+    return true
+  }
+}
+
+function addProperty(view: EditorView) {
+  const text = view.state.doc.toString()
+  if (!readFrontmatter(text)) view.dispatch({ changes: { from: 0, insert: '---\n---\n' } })
+  focusNewProperty()
+  propertiesNonce++
+  const fm = readFrontmatter(view.state.doc.toString())!
+  view.dispatch({ selection: { anchor: fm.end }, effects: refresh.of(null) }) // cursor out of the frontmatter so the panel shows
+  return true
+}
+
+export const formattingKeymap: KeyBinding[] = [
+  { key: 'Mod-b', run: toggleWrap('**') },
+  { key: 'Mod-i', run: toggleWrap('*') },
+  { key: 'Mod-u', run: toggleWrap('<u>', '</u>') },
+  { key: 'Mod-Shift-h', run: toggleWrap('==') },
+  { key: 'Mod-Shift-s', run: toggleWrap('~~') },
+  { key: 'Mod-;', run: addProperty },
+]
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}

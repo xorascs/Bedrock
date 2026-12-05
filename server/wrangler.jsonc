@@ -1,0 +1,22 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bedrock-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "VAULT", "class_name": "Vault" }]
+  },
+  // Free plan: only SQLite-backed Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vault"] }],
+  "vars": {
+    // Fill both to require Cloudflare Access (e.g. "myteam.cloudflareaccess.com" and the application's AUD tag).
+    // While empty, a deployed Worker refuses every connection.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // OAuth client ID of the Bedrock app ("Desktop app" client in Google Cloud). Allowed accounts: npm run google:add.
+    // Empty: no Google sign-in, only personal keys.
+    "GOOGLE_CLIENT_ID": "537243570186-rcav5boodji1pmad07bq8r303fec0kl4.apps.googleusercontent.com",
+    // Time zone of "today" for daily notes written through the REST API / MCP.
+    "TIMEZONE": "Europe/Moscow"
+  }
+}

@@ -1,0 +1,333 @@
+// Frontmatter (YAML between --- lines at the top of a note) shown and edited as a properties table.
+import { Calendar, CalendarArrowUp, Clock, createElement, Hash, type IconNode, List, SquareCheck, Tags, Text } from 'lucide'
+import { isMap, isScalar, parseDocument, Scalar } from 'yaml'
+import { convertValue, kindFor, PROPERTY_KINDS, type PropertyKind, propertyType, setPropertyType } from './propertyTypes.ts'
+import { tx } from './i18n.ts'
+
+const FRONTMATTER = /^---\r?\n([\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/
+
+/** `end` is right after the closing --- line (its newline included). */
+/** Write YAML as Obsidian does: `[a, b]`, not the library's `[ a, b ]`. */
+export const YAML_STYLE = { flowCollectionPadding: false, nullStr: '' } // an empty value is `key:`, as in Obsidian
+
+export function readFrontmatter(text: string): { yaml: string; end: number } | null {
+  const m = FRONTMATTER.exec(text)
+  return m ? { yaml: m[1] ?? '', end: m[0].length } : null
+}
+
+/** The note text with its frontmatter replaced (removed when no property is left). */
+export function withFrontmatter(text: string, yaml: string): string {
+  const body = text.slice(readFrontmatter(text)?.end ?? 0)
+  return yaml.trim() ? `---\n${yaml.endsWith('\n') ? yaml : yaml + '\n'}---\n${body}` : body
+}
+
+/** The note's text with one property set (or removed when `value` is null or ''). Invalid frontmatter: unchanged. */
+export function setProperty(text: string, key: string, value: unknown): string {
+  const doc = parseDocument(readFrontmatter(text)?.yaml ?? '')
+  if (doc.errors.length || (doc.contents && !isMap(doc.contents))) return text
+  if (value === null || value === '') doc.delete(key)
+  else doc.set(key, value)
+  return withFrontmatter(text, isMap(doc.contents) && doc.contents.items.length ? doc.toString(YAML_STYLE) : '')
+}
+
+export function isValidFrontmatter(yaml: string): boolean {
+  const doc = parseDocument(yaml)
+  return !doc.errors.length && (!doc.contents || isMap(doc.contents))
+}
+
+/** Tags from the frontmatter `tags` property (list or single value), without '#'. */
+export function frontmatterTags(text: string): string[] {
+  const fm = readFrontmatter(text)
+  let tags: unknown = null
+  try {
+    tags = fm ? parseDocument(fm.yaml).toJSON()?.tags : null
+  } catch {
+    return [] // e.g. a YAML alias bomb from someone's note
+  }
+  return (Array.isArray(tags) ? tags : tags ? [tags] : []).map((t) => String(t).replace(/^#/, ''))
+}
+
+/**
+ * Applies a filled template to a note, as Obsidian does: the template's properties join the note's (new keys added,
+ * lists merged, existing values kept). Returns the note's text with merged properties and the body to insert.
+ */
+export function applyTemplateProperties(noteText: string, template: string): { noteText: string; body: string } {
+  const tfm = readFrontmatter(template)
+  const body = template.slice(tfm?.end ?? 0)
+  if (!tfm) return { noteText, body }
+  const from = parseDocument(tfm.yaml).toJSON()
+  if (!from || typeof from !== 'object') return { noteText, body }
+  const doc = parseDocument(readFrontmatter(noteText)?.yaml ?? '')
+  const current = (doc.toJSON() ?? {}) as Record<string, unknown>
+  for (const [key, value] of Object.entries(from as Record<string, unknown>)) {
+    const existing = current[key]
+    if (!(key in current) || existing === null || existing === '') doc.set(key, value)
+    else if (Array.isArray(value) || Array.isArray(existing)) {
+      const list = (v: unknown) => (Array.isArray(v) ? v : v == null || v === '' ? [] : [v])
+      doc.set(key, [...new Set([...list(existing), ...list(value)])])
+    }
+  }
+  return { noteText: withFrontmatter(noteText, doc.toString(YAML_STYLE)), body }
+}
+
+/** All properties as plain values (for search). */
+export function frontmatterProps(text: string): Record<string, unknown> {
+  const fm = readFrontmatter(text)
+  try {
+    const value = fm ? parseDocument(fm.yaml).toJSON() : null
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+export function propertyCount(text: string): number {
+  const fm = readFrontmatter(text)
+  if (!fm) return 0
+  const doc = parseDocument(fm.yaml)
+  return isMap(doc.contents) ? doc.contents.items.length : 0
+}
+
+/** A list property as strings ("a" and [a, b] both work). */
+function listProperty(text: string, ...keys: string[]): string[] {
+  const props = frontmatterProps(text)
+  return keys.flatMap((k) => {
+    const v = props[k]
+    return (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map(String)
+  })
+}
+
+/** The note's `aliases`: other names for it in [[ completion and unlinked mentions. */
+export const noteAliases = (text: string): string[] => listProperty(text, 'aliases', 'alias').map((a) => a.trim()).filter(Boolean)
+
+/** The note's `cssclasses` (and the older `cssclass`), safe to put on an element. */
+export const cssClasses = (text: string): string[] =>
+  listProperty(text, 'cssclasses', 'cssclass').flatMap((c) => c.split(/\s+/)).filter((c) => /^[\w-]+$/.test(c))
+
+const ICON: Record<PropertyKind, IconNode> = { tags: Tags, list: List, checkbox: SquareCheck, number: Hash, date: Calendar, datetime: Clock, text: Text }
+const icon = (kind: PropertyKind) => {
+  const button = el('button', 'property-icon') as HTMLButtonElement
+  button.tabIndex = -1 // Tab goes from field to field
+  button.title = tx('Тип свойства')
+  button.append(createElement(ICON[kind], { width: 15, height: 15, 'stroke-width': 1.75 }))
+  return button
+}
+
+let focusNewOnce = false
+/** The next rendered panel opens with an empty property ready to type (Ctrl+; on a note without one). */
+export function focusNewProperty() {
+  focusNewOnce = true
+}
+
+// A commit re-renders the panel: the field that had focus (Tab moved it, or Enter kept it) gets it back in the new one.
+let refocus: { yaml: string; index: number } | null = null
+
+export type PropertiesOptions = {
+  /** A date value's link was clicked: open the daily note of that day ("YYYY-MM-DD"). */
+  openDate?: (date: string) => void
+  /** Alt+Down on the last property: move to the note's text. */
+  leave?: () => void
+}
+
+/** Properties table. `commit` receives the new YAML; it is called on change/Enter/blur, never per keystroke. */
+export function renderProperties(yaml: string, commit: (yaml: string) => void, opts: PropertiesOptions = {}): HTMLElement | null {
+  const doc = parseDocument(yaml)
+  if (doc.errors.length || (doc.contents && !isMap(doc.contents))) return null // invalid YAML: leave the source visible
+  const map = isMap(doc.contents) ? doc.contents : null
+  const panel = el('div', 'properties')
+  const fields = () => [...panel.querySelectorAll('input')]
+  let stay: number | null = null // Enter: keep focus on this field
+  const save = () => {
+    const next = doc.toString(YAML_STYLE)
+    setTimeout(() => { // after the change event, Tab has moved focus: remember where it went
+      const index = stay ?? fields().indexOf(document.activeElement as HTMLInputElement)
+      stay = null
+      refocus = index >= 0 ? { yaml: next, index } : null
+      commit(next)
+    })
+  }
+  const enter = (input: HTMLInputElement) => {
+    stay = fields().indexOf(input)
+    input.blur()
+  }
+
+  panel.append(el('div', 'properties-heading', tx('Свойства')))
+
+  for (const pair of map?.items ?? []) {
+    const key = String(isScalar(pair.key) ? pair.key.value : pair.key)
+    const value = isScalar(pair.value) ? pair.value.value : (pair.value as { toJSON?: () => unknown })?.toJSON?.() ?? null
+    const kind = kindFor(key, value)
+    const row = el('div', 'property')
+
+    const name = el('input', 'property-key') as HTMLInputElement
+    name.value = key
+    name.title = tx('Имя свойства')
+    name.onchange = () => {
+      const next = name.value.trim()
+      if (!next || next === key || doc.has(next)) return void (name.value = key)
+      ;(pair as { key: unknown }).key = new Scalar(next)
+      save()
+    }
+    name.onkeydown = (e) => e.key === 'Enter' && enter(name)
+    const typeButton = icon(kind)
+    typeButton.onclick = (e) => void pickType(e, key, kind, value)
+    const set = (v: unknown) => (doc.set(key, v), save())
+    row.append(typeButton, name, valueEditor(kind, value, set, enter, opts.openDate))
+
+    const remove = el('button', 'property-remove', '×') as HTMLButtonElement
+    remove.title = tx('Удалить свойство')
+    remove.tabIndex = -1
+    remove.onclick = () => (doc.delete(key), save())
+    row.append(remove)
+    panel.append(row)
+  }
+
+  const add = el('button', 'property-add', tx('+ Добавить свойство')) as HTMLButtonElement
+  add.onclick = () => panel.insertBefore(newRow(), add)
+  panel.append(add)
+  panel.addEventListener('keydown', navigate)
+  if (focusNewOnce) {
+    focusNewOnce = false
+    queueMicrotask(() => add.click())
+  } else if (refocus?.yaml === doc.toString(YAML_STYLE)) {
+    const { index } = refocus
+    refocus = null
+    setTimeout(() => panel.isConnected && fields()[index]?.focus())
+  }
+  return panel
+
+  async function pickType(e: MouseEvent, key: string, kind: PropertyKind, value: unknown) {
+    const { showContextMenu } = await import('./ContextMenu') // lazy: vault.ts (and tests) import this module
+    showContextMenu(e, PROPERTY_KINDS.filter((k) => k.kind !== 'tags' || key === 'tags').map((k) => ({
+      label: k.kind === kind ? `${k.label} ✓` : k.label,
+      icon: ICON[k.kind],
+      run: () => {
+        setPropertyType(key, k.kind)
+        doc.set(key, convertValue(value, k.kind))
+        save()
+      },
+    })))
+  }
+
+  /** Arrows move between rows, Alt+Down leaves the panel for the text. */
+  function navigate(e: KeyboardEvent) {
+    const input = e.target as HTMLInputElement
+    const row = input.closest('.property')
+    if (!row || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+    const rows = [...panel.querySelectorAll('.property')]
+    const i = rows.indexOf(row)
+    if (e.altKey) {
+      if (e.key === 'ArrowDown' && i === rows.length - 1 && opts.leave) {
+        e.preventDefault()
+        opts.leave()
+      }
+      return
+    }
+    if (input.type === 'number' || input.type.startsWith('date')) return // arrows change these values
+    const target = rows[i + (e.key === 'ArrowDown' ? 1 : -1)]
+    if (!target) return
+    e.preventDefault()
+    const col = [...row.querySelectorAll('input')].indexOf(input)
+    const inputs = target.querySelectorAll('input')
+    inputs[Math.min(col, inputs.length - 1)]?.focus()
+  }
+
+  function newRow() {
+    const row = el('div', 'property')
+    const name = el('input', 'property-key') as HTMLInputElement
+    name.placeholder = tx('имя')
+    const value = el('input', 'property-value') as HTMLInputElement
+    value.placeholder = tx('значение')
+    const done = () => {
+      const key = name.value.trim()
+      if (!key || doc.has(key)) return
+      const type = propertyType(key)
+      doc.set(key, type ? convertValue(parseValue(value.value), type) : parseValue(value.value))
+      save()
+    }
+    name.onkeydown = value.onkeydown = (e) => {
+      if (e.key === 'Enter') name.value.trim() ? done() : row.remove()
+      if (e.key === 'Escape') row.remove()
+    }
+    value.onchange = done
+    row.append(icon('text'), name, value)
+    setTimeout(() => name.focus())
+    return row
+  }
+}
+
+function valueEditor(
+  kind: PropertyKind,
+  value: unknown,
+  set: (v: unknown) => void,
+  enter: (input: HTMLInputElement) => void,
+  openDate?: (date: string) => void,
+): HTMLElement {
+  if (kind === 'tags' || kind === 'list') {
+    const items = (Array.isArray(value) ? value : value == null || value === '' ? [] : [value]).map(String)
+    const box = el('div', 'property-value chips')
+    items.forEach((item, i) => {
+      const chip = el('span', kind === 'tags' ? 'chip tag' : 'chip', kind === 'tags' ? item.replace(/^#/, '') : item)
+      const x = el('button', 'chip-remove', '×') as HTMLButtonElement
+      x.tabIndex = -1
+      x.onclick = () => set(items.filter((_, j) => j !== i))
+      chip.append(x)
+      box.append(chip)
+    })
+    const input = el('input', 'chip-input') as HTMLInputElement
+    input.placeholder = items.length ? '' : tx('добавить…')
+    input.onkeydown = (e) => {
+      const v = input.value.trim()
+      if (e.key === 'Enter' && v) set([...items, kind === 'tags' ? v.replace(/^#/, '') : v])
+    }
+    box.append(input)
+    return box
+  }
+  const input = el('input', 'property-value') as HTMLInputElement
+  input.onkeydown = (e) => e.key === 'Enter' && enter(input)
+  if (kind === 'checkbox') {
+    input.type = 'checkbox'
+    input.checked = value === true
+    input.onchange = () => set(input.checked)
+  } else if (kind === 'number') {
+    input.type = 'number'
+    input.value = value == null ? '' : String(value)
+    input.onchange = () => set(input.value === '' ? null : Number(input.value))
+  } else if (kind === 'date' || kind === 'datetime') {
+    input.type = kind === 'date' ? 'date' : 'datetime-local'
+    input.value = value == null ? '' : String(value)
+    input.onchange = () => set(input.value || null)
+    if (openDate && value) {
+      const box = el('div', 'property-value property-date')
+      const go = el('button', 'property-date-link') as HTMLButtonElement
+      go.tabIndex = -1
+      go.title = tx('Открыть ежедневную заметку этого дня')
+      go.append(createElement(CalendarArrowUp, { width: 14, height: 14, 'stroke-width': 1.75 }))
+      go.onclick = () => openDate(String(value).slice(0, 10))
+      box.append(input, go)
+      return box
+    }
+  } else {
+    input.value = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    input.readOnly = typeof value === 'object' && value !== null // nested YAML: edit it in Source mode
+    input.onchange = () => set(parseValue(input.value))
+  }
+  return input
+}
+
+/** "12" -> 12, "true" -> true, "a, b" stays text. */
+function parseValue(raw: string): unknown {
+  const v = raw.trim()
+  if (v === '') return null
+  if (v === 'true' || v === 'false') return v === 'true'
+  if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v)
+  return v
+}
+
+function el(tag: string, className: string, text?: string): HTMLElement {
+  const node = document.createElement(tag)
+  node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+

@@ -1,0 +1,32 @@
+/* Comments, mentions, following */
+.cm-comment { background: color-mix(in srgb, var(--highlight) 70%, transparent); border-bottom: 2px solid var(--comment-color, var(--accent)); cursor: pointer; }
+.cm-tooltip .cm-comment-button { display: block; border: none; background: var(--surface); color: var(--accent-text); font: inherit; font-size: 12px; padding: 3px 8px; cursor: pointer; }
+.cm-tooltip .cm-comment-button:hover { background: var(--accent-soft); }
+
+.comments { display: flex; flex-direction: column; gap: 8px; }
+.comment { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px; background: var(--surface); cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.comment.focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.comment.resolved { opacity: 0.6; }
+.comment-quote { border-left: 3px solid var(--highlight); padding-left: 6px; color: var(--muted); font-size: 12px; white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
+.comment-quote.gone { text-decoration: line-through; border-left-color: var(--border-strong); }
+.comment-head { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+.comment-author { font-weight: 600; }
+.comment-delete { margin-left: auto; border: none; background: none; color: var(--muted); cursor: pointer; font: inherit; }
+.comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-actions { display: flex; flex-wrap: wrap; gap: 6px; cursor: default; }
+.comment-actions button { border: 1px solid var(--border); background: var(--bg); border-radius: var(--r-sm); padding: 2px 8px; font: inherit; font-size: 12px; color: var(--text); cursor: pointer; }
+.mention-input { position: relative; width: 100%; }
+.mention-input textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg); color: var(--text); }
+.mention-options { position: absolute; z-index: 10; left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); box-shadow: var(--shadow); }
+.mention-options > div { padding: 4px 8px; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+.mention-options > div:hover { background: var(--accent-soft); }
+
+.mention.unread .result-title { font-weight: 700; }
+.mention.unread .result-title::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
+.mentions-read-all { margin-bottom: 6px; border: none; background: none; color: var(--accent-text); cursor: pointer; font: inherit; font-size: 12px; padding: 0; }
+
+.follow-indicator { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); background: none; border: none; font: inherit; padding: 0; }
+.follow-dot { width: 8px; height: 8px; border-radius: 50%; }
+.avatar.is-following { outline: 2px solid var(--accent); outline-offset: 1px; }
+.avatar.clickable { cursor: pointer; }
+.avatar.following { outline: 2px solid var(--text); outline-offset: 1px; }

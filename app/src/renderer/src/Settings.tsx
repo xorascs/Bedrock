@@ -1,0 +1,400 @@
+// Settings sections shown in the settings dialog (Appearance.tsx): snippets, hotkeys, core plugins, files and browser, updates.
+import { Plus, RotateCcw, Trash2, X } from 'lucide'
+import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react'
+import type { AccountInfo, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
+import type { Command } from './appContext'
+import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
+import { conflicts, displayHotkey, getOverrides, hotkeyFromEvent, hotkeysOf, normalizeHotkey, setHotkeys, subscribeHotkeys } from './hotkeys'
+import { Icon } from './Icon'
+import { renameSnippet, setSnippetEnabled, snippetMap, useEnabledSnippets, useSnippetMap } from './snippets'
+import type { Vault } from './vault'
+import './settings.css'
+import { tx } from './i18n.ts'
+
+/** Small label: who a setting applies to. */
+export function Scope({ shared }: { shared?: boolean }) {
+  return <span className={`scope${shared ? ' shared' : ''}`}>{shared ? tx('общая для хранилища') : tx('личная')}</span>
+}
+
+type PrefsState = Prefs & { languages: string[] }
+/** Personal settings kept by the main process. */
+export function usePrefs(): [PrefsState | null, (patch: Partial<Prefs>) => void] {
+  const [prefs, setPrefs] = useState<PrefsState | null>(null)
+  useEffect(() => void window.bedrock.getPrefs().then(setPrefs), [])
+  return [prefs, (patch) => void window.bedrock.setPrefs(patch).then(setPrefs)]
+}
+
+// ---------- CSS snippets ----------
+
+export function SnippetsSection({ vault }: { vault: Vault }) {
+  const snippets = useSnippetMap(vault)
+  const enabled = useEnabledSnippets()
+  const names = Object.keys(snippets).sort((a, b) => a.localeCompare(b))
+  const [selected, setSelected] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const current = selected !== null && selected in snippets ? selected : null
+
+  useEffect(() => setDraft(current ? snippets[current] : ''), [current]) // not on every colleague's keystroke: that would reset the cursor
+
+  const create = () => {
+    let name = tx('Сниппет')
+    for (let i = 2; name in snippets; i++) name = tx("Сниппет {0}", i)
+    snippetMap(vault).set(name, tx('/* CSS, например: */\n.markdown-body h1 { color: var(--accent-text); }\n'))
+    setSnippetEnabled(name, true)
+    setSelected(name)
+  }
+  const save = () => current && draft !== snippets[current] && snippetMap(vault).set(current, draft)
+
+  return (
+    <>
+      <p className="muted modal-note">{tx("Сниппеты общие: их видят и правят все участники. Включает каждый для себя.")}</p>
+      {names.map((name) => (
+        <div key={name} className={`setting snippet-row${name === current ? ' selected' : ''}`}>
+          <span>
+            <input
+              className="snippet-name"
+              key={name}
+              defaultValue={name}
+              aria-label={tx("Имя сниппета")}
+              onFocus={() => setSelected(name)}
+              onBlur={(e) => {
+                if (e.target.value.trim() !== name && !renameSnippet(vault, name, e.target.value)) e.target.value = name
+                else setSelected(e.target.value.trim())
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+            />
+            <Scope shared />
+          </span>
+          <span className="row-actions">
+            <button className="icon-btn" title={tx("Править")} onClick={() => setSelected(name === current ? null : name)}>CSS</button>
+            <button
+              className="icon-btn"
+              title={tx("Удалить для всех")}
+              aria-label={tx("Удалить")}
+              onClick={() => confirm(tx("Удалить сниппет «{0}» у всех участников?", name)) && snippetMap(vault).delete(name)}
+            >
+              <Icon icon={Trash2} />
+            </button>
+            <label title={tx("Включить для себя (личная)")}>
+              <input type="checkbox" checked={enabled.includes(name)} onChange={(e) => setSnippetEnabled(name, e.target.checked)} />
+            </label>
+          </span>
+        </div>
+      ))}
+      {current && (
+        <textarea className="snippet-css" spellCheck={false} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={save} aria-label={tx("CSS сниппета {0}", current)} />
+      )}
+      <button className="secondary" onClick={create}>
+        <Icon icon={Plus} />{tx(" Новый сниппет")}
+      </button>
+    </>
+  )
+}
+
+// ---------- hotkeys ----------
+
+export function HotkeysSettings({ commands }: { commands: Command[] }) {
+  const overrides = useSyncExternalStore(subscribeHotkeys, getOverrides)
+  const [filter, setFilter] = useState('')
+  const [recording, setRecording] = useState<string | null>(null)
+  const clash = conflicts(commands, overrides)
+  const mac = window.bedrock.platform === 'darwin'
+
+  useEffect(() => {
+    if (!recording) return
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.code === 'Escape') return setRecording(null)
+      const key = hotkeyFromEvent(e)
+      if (!key) return // a modifier alone: wait for the key
+      const cmd = commands.find((c) => c.id === recording)
+      if (cmd) setHotkeys(cmd.id, [...hotkeysOf(cmd, getOverrides()), key])
+      setRecording(null)
+    }
+    window.addEventListener('keydown', onKey, true) // before the app's own shortcuts
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [recording, commands])
+
+  const q = filter.trim().toLowerCase()
+  const shown = commands.filter((c) => !q || c.label.toLowerCase().includes(q) || hotkeysOf(c, overrides).some((k) => displayHotkey(k, mac).toLowerCase().includes(q)))
+  return (
+    <>
+      <input className="hotkey-filter" placeholder={tx("Найти команду или сочетание")} value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus />
+      <div className="hotkey-list">
+        {shown.map((c) => {
+          const keys = hotkeysOf(c, overrides)
+          const changed = !!overrides[c.id]
+          return (
+            <div key={c.id} className="setting hotkey-row">
+              <span>{c.label}</span>
+              <span className="row-actions">
+                {keys.map((k) => {
+                  const others = (clash.get(k) ?? []).filter((id) => id !== c.id).map((id) => commands.find((x) => x.id === id)?.label)
+                  return (
+                    <span key={k} className={`hotkey-chip${others.length ? ' conflict' : ''}`} title={others.length ? tx("Также у: {0}", others.join(', ')) : undefined}>
+                      {displayHotkey(k, mac)}
+                      <button aria-label={tx("Убрать {0}", displayHotkey(k, mac))} onClick={() => setHotkeys(c.id, keys.filter((x) => x !== k))}>
+                        <Icon icon={X} size={12} />
+                      </button>
+                    </span>
+                  )
+                })}
+                {recording === c.id ? (
+                  <span className="hotkey-chip recording">{tx("Нажмите сочетание… (Esc — отмена)")}</span>
+                ) : (
+                  <button className="icon-btn" title={tx("Добавить сочетание")} aria-label={tx("Добавить сочетание")} onClick={() => setRecording(c.id)}>
+                    <Icon icon={Plus} />
+                  </button>
+                )}
+                {changed && (
+                  <button className="icon-btn" title={tx("Вернуть по умолчанию")} aria-label={tx("Вернуть по умолчанию")} onClick={() => setHotkeys(c.id, null)}>
+                    <Icon icon={RotateCcw} />
+                  </button>
+                )}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+// ---------- core plugins ----------
+
+export function CorePluginsSection({ vault }: { vault: Vault }) {
+  const on = useCorePlugins(vault)
+  return (
+    <>
+      <p className="muted modal-note">{tx("Выключенная функция скрывается у всех участников хранилища.")}</p>
+      {CORE_PLUGINS.map((p) => (
+        <label key={p.id} className="setting">
+          <span>
+            {p.label} <Scope shared />
+          </span>
+          <input type="checkbox" checked={on(p.id)} onChange={(e) => setPluginOn(vault, p.id, e.target.checked)} />
+        </label>
+      ))}
+    </>
+  )
+}
+
+// ---------- spellcheck, files, browser ----------
+
+const LANGUAGE_NAMES: Record<string, string> = { ru: tx('Русский'), 'en-US': 'English (US)', 'en-GB': 'English (UK)', de: 'Deutsch', 'de-DE': 'Deutsch', fr: 'Français', 'fr-FR': 'Français', uk: tx('Українська'), es: 'Español', 'es-ES': 'Español', it: 'Italiano', 'it-IT': 'Italiano', pl: 'Polski' }
+const OFFERED = ['ru', 'en-US', 'en-GB', 'de', 'de-DE', 'fr', 'fr-FR', 'uk', 'es', 'es-ES', 'it', 'it-IT', 'pl']
+
+export function SpellcheckSection() {
+  const [prefs, setPrefs] = usePrefs()
+  if (!prefs) return null
+  const langs = OFFERED.filter((l) => prefs.languages.includes(l))
+  if (window.bedrock.platform === 'darwin') return <p className="muted modal-note">{tx("Языки проверки орфографии macOS выбирает сама.")}</p>
+  return (
+    <div className="setting setting-top">
+      <span>
+        {tx("Проверка орфографии ")}<Scope />
+        <small className="muted">{tx("Подсказки — правой кнопкой по подчёркнутому слову")}</small>
+      </span>
+      <span className="lang-list">
+        {langs.map((l) => (
+          <label key={l}>
+            <input
+              type="checkbox"
+              checked={prefs.spellcheck.includes(l)}
+              onChange={(e) => setPrefs({ spellcheck: e.target.checked ? [...prefs.spellcheck, l] : prefs.spellcheck.filter((x) => x !== l) })}
+            />
+            {LANGUAGE_NAMES[l] ?? l}
+          </label>
+        ))}
+      </span>
+    </div>
+  )
+}
+
+export function BrowserSection() {
+  const [prefs, setPrefs] = usePrefs()
+  if (!prefs) return null
+  return (
+    <>
+      <label className="setting">
+        <span>
+          {tx("Открывать внешние ссылки во встроенном браузере ")}<Scope />
+        </span>
+        <input type="checkbox" checked={prefs.linksInViewer} onChange={(e) => setPrefs({ linksInViewer: e.target.checked })} />
+      </label>
+    </>
+  )
+}
+
+// ---------- updates ----------
+
+export function updateText(s: UpdateStatus): string {
+  switch (s.state) {
+    case 'off':
+      return tx('Обновления выключены: адрес не задан')
+    case 'checking':
+      return tx('Проверка…')
+    case 'latest':
+      return tx('Установлена последняя версия')
+    case 'downloading':
+      return tx("Загрузка версии {0}: {1}%", s.version ?? '', s.percent)
+    case 'ready':
+      return tx("Версия {0} загружена", s.version)
+    case 'error':
+      return tx("Ошибка: {0}", s.message)
+  }
+}
+
+export function useUpdateStatus(): UpdateStatus | null {
+  const [status, setStatus] = useState<UpdateStatus | null>(null)
+  useEffect(() => {
+    void window.bedrock.getUpdateStatus().then(setStatus)
+    return window.bedrock.onUpdate(setStatus)
+  }, [])
+  return status
+}
+
+export function UpdatesSection() {
+  const [prefs, setPrefs] = usePrefs()
+  const status = useUpdateStatus()
+  if (!prefs) return null
+  return (
+    <>
+      <label className="setting">
+        <span>
+          {tx("Адрес обновлений ")}<Scope />
+          <small className="muted">{tx("https-папка с latest.yml и установщиком")}</small>
+        </span>
+        <input
+          key={prefs.updateUrl}
+          defaultValue={prefs.updateUrl}
+          placeholder="https://…/bedrock/"
+          onBlur={(e) => e.target.value.trim() !== prefs.updateUrl && setPrefs({ updateUrl: e.target.value })}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+      </label>
+      <div className="setting">
+        <span className="muted">{status ? updateText(status) : ''}</span>
+        {status?.state === 'ready' ? (
+          <button className="btn-primary" onClick={() => void window.bedrock.installUpdate()}>{tx("Перезапустить и обновить")}</button>
+        ) : (
+          <button className="secondary" disabled={!prefs.updateUrl || status?.state === 'checking'} onClick={() => void window.bedrock.checkUpdates()}>
+            {tx("Проверить сейчас")}
+          </button>
+        )}
+      </div>
+    </>
+  )
+}
+
+/** A strip for the status bar or above the workspace when an update is downloaded. */
+export function UpdateBanner() {
+  const status = useUpdateStatus()
+  if (status?.state !== 'ready') return null
+  return (
+    <div className="update-banner">
+      {tx("Загружена версия ")}{status.version}.
+      <button className="btn-primary" onClick={() => void window.bedrock.installUpdate()}>{tx("Перезапустить и обновить")}</button>
+    </div>
+  )
+}
+
+export const updateCommands = (): Command[] => [
+  { id: 'check-updates', label: tx('Проверить обновления'), run: () => void window.bedrock.checkUpdates() },
+  { id: 'install-update', label: tx('Перезапустить и обновить'), run: () => void window.bedrock.installUpdate() },
+]
+
+// ---------- Server: connection, Google account, idle sign-out ----------
+
+const IDLE_DAYS: [number, string][] = [[1, tx('1 день')], [7, tx('7 дней')], [14, tx('14 дней')], [30, tx('30 дней')], [0, tx('Никогда')]]
+
+/** Where this vault syncs and as whom. Any server running Bedrock's server/ works: the team's or your own. */
+export function ServerSection() {
+  const [prefs, setPrefs] = usePrefs()
+  const [account, setAccount] = useState<AccountInfo | null>(null)
+  const [form, setForm] = useState<Config | null>(null)
+  const [forgetKey, setForgetKey] = useState(false)
+  const [status, setStatus] = useState('')
+  useEffect(() => {
+    void window.bedrock.getAccount().then(setAccount)
+    void window.bedrock.getConfig().then((c) => setForm(c && { ...c, accessKey: '' }))
+  }, [])
+  const field = (key: 'serverUrl' | 'vaultId' | 'userName' | 'accessKey') => ({
+    value: form?.[key] ?? '',
+    onChange: (e: { target: { value: string } }) => form && setForm({ ...form, [key]: e.target.value }),
+  })
+  async function check() {
+    setStatus(tx('Проверка…'))
+    const who = await window.bedrock.checkServer()
+    setStatus(typeof who === 'string' ? tx(who) : `${tx('Подключено как ')}${who.name}${who.readOnly ? tx(' (только чтение)') : ''}`)
+  }
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    if (!form) return
+    const problem = await window.bedrock.setConfig({ ...form, forgetKey })
+    if (problem) setStatus(tx(problem))
+    else void window.bedrock.reload()
+  }
+  async function signIn() {
+    setStatus(tx('Продолжите в браузере…'))
+    const problem = await window.bedrock.signIn()
+    if (problem) setStatus(tx(problem)) // on success the main process reloads the window
+  }
+  if (!prefs || !account) return null
+  return (
+    <>
+      <h3>{tx('Аккаунт')} <Scope /></h3>
+      {account.account ? (
+        <div className="setting">
+          <span>{tx('Вход через Google: ')}{account.account.email}</span>
+          <button className="secondary" onClick={() => void window.bedrock.signOut()}>{tx('Выйти')}</button>
+        </div>
+      ) : account.available ? (
+        <div className="setting">
+          <span className="muted">{tx('Не выполнен вход через Google')}</span>
+          <button className="secondary" onClick={signIn}>{tx('Войти через Google')}</button>
+        </div>
+      ) : null}
+      {account.available && (
+        <label className="setting">
+          <span>{tx('Выходить из аккаунта, если приложением не пользовались')}</span>
+          <select value={prefs.idleDays} onChange={(e) => setPrefs({ idleDays: Number(e.target.value) })}>
+            {IDLE_DAYS.map(([days, label]) => <option key={days} value={days}>{label}</option>)}
+          </select>
+        </label>
+      )}
+      {form && (
+        <form onSubmit={save}>
+          <h3>{tx('Подключение')} <Scope /></h3>
+          <label className="setting">
+            <span>{tx('Адрес сервера')}<small className="muted">{tx('свой сервер: разверните папку server/ из репозитория Bedrock (README → «Свой сервер»)')}</small></span>
+            <input {...field('serverUrl')} required />
+          </label>
+          <label className="setting"><span>{tx('Хранилище на сервере')}</span><input {...field('vaultId')} required /></label>
+          <label className="setting"><span>{tx('Ваше имя')}<small className="muted">{tx('видят соавторы рядом с курсором')}</small></span><input {...field('userName')} required /></label>
+          <label className="setting">
+            <span>
+              {tx('Ключ доступа')}
+              <small className="muted">{form.hasAccessKey ? tx('сохранён; пустое поле не меняет его') : tx('не нужен при входе через Google')}</small>
+            </span>
+            <input {...field('accessKey')} type="password" autoComplete="off" />
+          </label>
+          {form.hasAccessKey && account.available && (
+            <label className="setting">
+              <span>{tx('Забыть ключ и входить через Google')}</span>
+              <input type="checkbox" checked={forgetKey} onChange={(e) => setForgetKey(e.target.checked)} />
+            </label>
+          )}
+          <div className="setting">
+            <span className="muted">{status}</span>
+            <span>
+              <button type="button" className="secondary" onClick={check}>{tx('Проверить')}</button>{' '}
+              <button type="submit" className="btn-primary">{tx('Сохранить и переподключиться')}</button>
+            </span>
+          </div>
+        </form>
+      )}
+    </>
+  )
+}

@@ -1,0 +1,24 @@
+{
+  "name": "bedrock",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "app"
+  ],
+  "scripts": {
+    "server": "npm run dev -w server",
+    "app": "npm run dev -w app",
+    "test": "npm test -w shared && npm test -w app && npm test -w server",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w app"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261201.1": true,
+    "electron-winstaller": false
+  }
+}

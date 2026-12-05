@@ -1,0 +1,38 @@
+/* Bases: groups, filter builder, kanban, map */
+.base-fold { padding: 2px; margin-right: 2px; vertical-align: -2px; }
+.base-hide { padding: 2px; margin-left: 6px; opacity: 0; vertical-align: -2px; }
+.base-group:hover .base-hide, .base-group-title:hover .base-hide { opacity: 1; }
+.base-group-title { display: flex; align-items: center; gap: 4px; }
+.base-hidden-note { padding: 6px 16px; font-size: 12.5px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; }
+.base-group-order { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.base-column.is-off { opacity: 0.55; text-decoration: line-through; }
+
+.bf-group { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-side); }
+.bf-group .bf-group { background: var(--surface); }
+.bf-head { display: flex; align-items: center; gap: 6px; }
+.bf-item { display: flex; align-items: flex-start; gap: 4px; border-top: 2px solid transparent; }
+.bf-item.bf-over { border-top-color: var(--accent); }
+.bf-item > .bf-group { flex: 1; min-width: 0; }
+.bf-grip { cursor: grab; color: var(--faint); padding: 5px 0; display: inline-flex; }
+.bf-cond { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.bf-cond .base-expr { min-width: 200px; }
+.bf-value { flex: 1; min-width: 120px; }
+.bf-add { display: flex; gap: 14px; }
+
+.bk-board { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; min-height: 100%; overflow-x: auto; }
+.bk-column { flex: 0 0 260px; display: flex; flex-direction: column; max-height: 100%; border-radius: var(--r-md); background: var(--bg-side); border: 1px solid var(--border); }
+.bk-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; font-size: 13px; font-weight: 600; }
+.bk-head .icon-btn { padding: 3px; opacity: 0; }
+.bk-column:hover .bk-head .icon-btn { opacity: 1; }
+.bk-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 10px; min-height: 48px; overflow-y: auto; }
+.bk-card { cursor: grab; border-top: 2px solid transparent; }
+.bk-card:hover { transform: none; }
+.bk-card.bk-drop-before { box-shadow: 0 -3px 0 var(--accent), var(--shadow); }
+.bk-drop-end { height: 3px; border-radius: 2px; background: var(--accent); }
+.bk-new { background: transparent; border-style: dashed; padding: 6px; }
+.bk-new input { width: 100%; font-size: 13px; padding: 5px 8px; }
+
+.base-map { height: 100%; min-height: 360px; background: var(--bg-soft); }
+.base-map .leaflet-popup-content a { cursor: pointer; font-weight: 600; }
+.base-map-note { padding: 6px 16px; font-size: 12.5px; }
+.base.embedded .base-map { min-height: 320px; }

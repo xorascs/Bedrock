@@ -1,0 +1,10 @@
+/* Gutters (line numbers, folding), fold placeholders and indentation guides. */
+.editor .cm-gutters { background: transparent; border: none; color: var(--faint); }
+.editor .cm-lineNumbers .cm-gutterElement { font-family: var(--font-mono); font-size: 0.8em; padding: 0 8px 0 6px; }
+.editor .cm-foldGutter .cm-gutterElement { cursor: pointer; padding: 0 4px; }
+.editor .cm-fold-marker { display: inline-block; color: var(--faint); opacity: 0; transform: rotate(90deg); transition: opacity 0.15s var(--ease), transform 0.15s var(--ease); }
+.editor .cm-editor:hover .cm-fold-marker { opacity: 1; }
+.editor .cm-fold-marker.folded { opacity: 1; transform: none; color: var(--accent); }
+.editor .cm-foldPlaceholder { background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--muted); padding: 0 6px; margin: 0 4px; }
+/* vertical padding paints the guide across the whole line height without changing the layout */
+.editor .cm-indent-guide { box-shadow: inset 1px 0 0 var(--border); padding: 0.35em 0; }

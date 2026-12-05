@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+.wrangler/
+server/worker-configuration.d.ts
+*.tsbuildinfo
+.env
+.env.*
+.dev.vars*
+.taste-skill/

@@ -1,0 +1,123 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { Prefs } from '../main/config.ts'
+
+export type { Prefs }
+/** `accessKey` is only sent when changing it; reading the config gives `hasAccessKey` instead. */
+export type Config = { vaultPath: string; serverUrl: string; vaultId: string; userName: string; accessKey?: string; hasAccessKey?: boolean; needsSignIn?: boolean; forgetKey?: boolean }
+/** The Google account of this computer; `available`: this build can sign in with Google. */
+export type AccountInfo = { available: boolean; account: { email: string; name: string } | null }
+/** A vault this computer knows (Manage vaults). `label` is the name shown in the switcher. */
+export type VaultInfo = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; hasAccessKey: boolean; active: boolean }
+export type UpdateStatus =
+  | { state: 'off' | 'checking' | 'latest' }
+  | { state: 'downloading'; version?: string; percent: number }
+  | { state: 'ready'; version: string }
+  | { state: 'error'; message: string }
+export type PdfOptions = { pageSize?: 'A3' | 'A4' | 'A5' | 'Legal' | 'Letter' | 'Tabloid'; landscape?: boolean; margins?: 'default' | 'small' | 'none'; scale?: number; showTitle?: boolean }
+export type PdfRequest = { html: string; css: string; title: string; options?: PdfOptions }
+
+/** Subscribes to an event from the main process; returns the unsubscribe function. */
+function on<T extends unknown[]>(channel: string, callback: (...args: T) => void) {
+  const listener = (_event: unknown, ...args: unknown[]) => callback(...(args as T))
+  ipcRenderer.on(channel, listener)
+  return () => void ipcRenderer.off(channel, listener)
+}
+
+/** Everything the window may do with the disk. Paths are vault-relative with '/' separators; notes and attachments only. */
+const api = {
+  /** Call first in every window: vault IPC works only for the vault the window loaded. */
+  getConfig: (): Promise<Config | null> => ipcRenderer.invoke('config:get'),
+  /** Resolves to an error message, or null when saved. */
+  setConfig: (config: Config): Promise<string | null> => ipcRenderer.invoke('config:set', config),
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder'),
+
+  getAccount: (): Promise<AccountInfo> => ipcRenderer.invoke('account:get'),
+  /** Opens Google in the system browser; resolves to an error message, or null when signed in. */
+  signIn: (): Promise<string | null> => ipcRenderer.invoke('account:sign-in'),
+  /** Signs out of Google and reloads every window. */
+  signOut: (): Promise<void> => ipcRenderer.invoke('account:sign-out'),
+  /** Who the server says we are on the active vault, or an error message. */
+  checkServer: (): Promise<{ name: string; readOnly: boolean } | string> => ipcRenderer.invoke('server:check'),
+
+  /** Several vaults: add (and switch to it), rename the label, remove from the list (files stay), switch (reloads the window). */
+  listVaults: (): Promise<VaultInfo[]> => ipcRenderer.invoke('vaults:list'),
+  addVault: (config: Config & { label?: string }): Promise<string | null> => ipcRenderer.invoke('vaults:add', config),
+  renameVault: (id: string, label: string): Promise<void> => ipcRenderer.invoke('vaults:rename', id, label),
+  removeVault: (id: string): Promise<void> => ipcRenderer.invoke('vaults:remove', id),
+  switchVault: (id: string): Promise<void> => ipcRenderer.invoke('vaults:switch', id),
+
+  list: (): Promise<string[]> => ipcRenderer.invoke('vault:list'),
+  /** The vault's shared "show all file types": then any non-hidden file except programs and scripts is listed and synced. */
+  setAllFileTypes: (on: boolean): Promise<void> => ipcRenderer.invoke('vault:set-all-types', on),
+  read: (path: string): Promise<string | null> => ipcRenderer.invoke('vault:read', path),
+  write: (path: string, text: string): Promise<void> => ipcRenderer.invoke('vault:write', path, text),
+  readBytes: (path: string): Promise<Uint8Array | null> => ipcRenderer.invoke('vault:read-bytes', path),
+  writeBytes: (path: string, bytes: Uint8Array): Promise<void> => ipcRenderer.invoke('vault:write-bytes', path, bytes),
+  stats: (): Promise<Record<string, { ctime: number; mtime: number; size: number }>> => ipcRenderer.invoke('vault:stats'),
+  fileInfo: (path: string): Promise<{ hash: string; size: number } | null> => ipcRenderer.invoke('vault:file-info', path),
+  /** Attachment transfer with the server (main process). */
+  uploadBlob: (path: string, hash: string): Promise<string> => ipcRenderer.invoke('blob:upload', path, hash),
+  createOnce: (id: string, path: string): Promise<{ id: string; created: boolean }> => ipcRenderer.invoke('server:create-once', id, path),
+  history: (docId: string): Promise<{ author: string; started: number; ended: number; before: string; after: string }[]> => ipcRenderer.invoke('history:get', docId),
+  downloadBlob: (path: string, hash: string): Promise<string> => ipcRenderer.invoke('blob:download', path, hash),
+  rename: (from: string, to: string): Promise<void> => ipcRenderer.invoke('vault:rename', from, to),
+  trash: (path: string): Promise<void> => ipcRenderer.invoke('vault:trash', path),
+  reveal: (path: string): Promise<void> => ipcRenderer.invoke('vault:reveal', path),
+  openExternal: (path: string): Promise<void> => ipcRenderer.invoke('vault:open-external', path),
+  onChanged: (callback: (path: string) => void) => on('vault:changed', callback),
+
+  /** Local Yjs state per document, kept outside the vault folder. */
+  readState: (id: string): Promise<Uint8Array | null> => ipcRenderer.invoke('state:read', id),
+  writeState: (id: string, state: Uint8Array): Promise<void> => ipcRenderer.invoke('state:write', id, state),
+  deleteState: (id: string): Promise<void> => ipcRenderer.invoke('state:delete', id),
+
+  /** The window waits for `closeNow` (or 2 s) before closing or switching vault, so pending saves can finish. */
+  onClosing: (callback: () => void) => on('app:closing', callback),
+  closeNow: () => ipcRenderer.send('app:closed'),
+
+  /** Personal settings of this computer (spellcheck languages, update address…); `languages`: what the spellchecker offers. */
+  /** Reloads this window from scratch (no cache). */
+  reload: (): Promise<void> => ipcRenderer.invoke('app:reload'),
+  getPrefs: (): Promise<Prefs & { languages: string[] }> => ipcRenderer.invoke('prefs:get'),
+  setPrefs: (patch: Partial<Prefs>): Promise<Prefs & { languages: string[] }> => ipcRenderer.invoke('prefs:set', patch),
+
+  getUpdateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:status'),
+  checkUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:check'),
+  /** Saves, quits and runs the downloaded installer. */
+  installUpdate: (): Promise<void> => ipcRenderer.invoke('update:install'),
+  onUpdate: (callback: (status: UpdateStatus) => void) => on('update:status', callback),
+
+  /** Saves the HTML as PDF (asks where); resolves to the saved path, or null when cancelled. */
+  exportPdf: (request: PdfRequest): Promise<string | null> => ipcRenderer.invoke('pdf:export', request),
+
+  /** Opens a view in a new window (it loads with `#popout=<view JSON>`). */
+  openWindow: (view: unknown): Promise<void> => ipcRenderer.invoke('window:open', JSON.stringify(view)),
+  /** File windows (`#file=<path>`): the one file outside the vault this window edits. */
+  readOutside: (): Promise<string | null> => ipcRenderer.invoke('outside:read'),
+  writeOutside: (text: string): Promise<void> => ipcRenderer.invoke('outside:write', text),
+
+  /** bedrock:// links (main window only), including ones that arrived before this call. */
+  onOpenUri: (callback: (url: string) => void) => {
+    const pull = () => void ipcRenderer.invoke('uri:take').then((urls: string[]) => urls.forEach(callback))
+    pull()
+    return on('uri:pending', pull)
+  },
+  /** A web link to show in the built-in browser (when that setting is on). */
+  onOpenWebLink: (callback: (url: string) => void) => on('webviewer:open', callback),
+  /** Opens an http(s) address in the system browser. */
+  openInBrowser: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-url', url),
+
+  /** Custom title bar. */
+  platform: process.platform,
+  /** Repaints the Windows caption buttons in the theme's colours ('#rrggbb'). */
+  setTheme: (theme: 'light' | 'dark', colors?: { color: string; symbolColor: string }) => ipcRenderer.send('window:theme', theme, colors),
+  minimize: () => ipcRenderer.send('window:minimize'),
+  toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
+  close: () => ipcRenderer.send('window:close'),
+  isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
+  onMaximized: (callback: (maximized: boolean) => void) => on('window:maximized', callback),
+}
+
+contextBridge.exposeInMainWorld('bedrock', api)
+
+export type Api = typeof api

@@ -1,0 +1,37 @@
+/* Markdown extras: coloured highlights, footnotes in Live Preview, video/tweet frames, #invert, property types. */
+
+/* ==🔴text== — translucent so both themes keep the text readable */
+.hl-red { --hl: 232 72 72; }
+.hl-orange { --hl: 236 132 32; }
+.hl-yellow { --hl: 230 190 30; }
+.hl-green { --hl: 60 170 90; }
+.hl-blue { --hl: 50 120 220; }
+.hl-purple { --hl: 150 90 210; }
+.markdown-body mark[class^='hl-'], mark[class^='hl-'], .cm-highlight[class*='hl-'] { background: rgb(var(--hl) / 0.28); }
+.cm-swatch { display: inline-block; width: 0.7em; height: 0.7em; border-radius: 50%; margin: 0 3px; vertical-align: 0.05em; background: rgb(var(--hl)); }
+
+/* [^1] in Live Preview */
+.cm-footnote { color: var(--accent-text); font-size: 0.75em; cursor: help; padding: 0 1px; }
+.cm-footnote-label { color: var(--muted); }
+.markdown-body .footnote-ref a { text-decoration: none; }
+
+/* ![](youtube…), ![](x.com/…/status/…), raw <iframe> */
+.embed-frame { display: block; width: 100%; max-width: 640px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-soft); }
+.embed-video { aspect-ratio: 16 / 9; height: auto; }
+.embed-tweet { max-width: 550px; height: 520px; }
+.markdown-body iframe:not(.embed-frame):not(.attachment-pdf) { max-width: 100%; border: 1px solid var(--border); border-radius: var(--r-sm); }
+
+/* ![[img.png#invert]]: diagrams drawn black on white stay readable in the dark theme */
+:root[data-theme='dark'] img.invert { filter: invert(1) hue-rotate(180deg); }
+
+.code-block-rendered { margin: 0 0 0.85em; }
+.code-block-rendered.is-error { color: var(--muted); font-family: var(--font-mono); font-size: 0.86em; white-space: pre-wrap; }
+
+/* properties: the type icon is a button that opens the type menu */
+button.property-icon { border: none; background: none; padding: 2px; border-radius: var(--r-sm); cursor: pointer; }
+button.property-icon:hover { background: var(--bg-soft); color: var(--text); }
+.property-date { display: flex; align-items: center; gap: 4px; padding: 0; }
+.property-date > .property-value { flex: 1; min-width: 0; }
+.property-date-link { border: none; background: none; color: var(--faint); padding: 3px; display: flex; border-radius: var(--r-sm); }
+.property-date-link:hover { color: var(--accent-text); background: var(--bg-soft); }
+.reader > .frontmatter-source { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 10px 14px; font: 13px/1.5 var(--font-mono); color: var(--muted); overflow: auto; }

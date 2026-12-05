@@ -1,0 +1,676 @@
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ClipboardCopy, Download, Eye, EyeOff, FilePlus, LayoutGrid, List, Map as MapIcon, Plus, Settings2, SquareKanban, Table, Trash2, X } from 'lucide'
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import './bases/bases-extra.css'
+import { type Document, parseDocument } from 'yaml'
+import type * as Y from 'yjs'
+import { applyTextDiff } from '../../../../shared/diff.ts'
+import { type BaseConfig, type BaseView as View, columnLabel, groupId, normalize, parseBase, parseCoords, placeCard, type Row, runView, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
+import { BaseMap } from './bases/BaseMap'
+import { DateValue, display, FileRef, Link } from './bases/expr'
+import { FilterEditor } from './bases/FilterEditor'
+import { Kanban } from './bases/Kanban'
+import { showContextMenu } from './ContextMenu'
+import { downloadBlob } from './download'
+import { Icon } from './Icon'
+import { YAML_STYLE } from './properties'
+import { useDocVersion } from './useDoc'
+import { fileUrl, mediaKind, type Vault } from './vault'
+import { tx } from './i18n.ts'
+
+type Props = {
+  vault: Vault
+  /** The base's YAML (a .base file or a ```base block). */
+  text: string
+  /** Writes new YAML; without it the view settings are read-only (code blocks). */
+  setText?: (next: string) => void
+  /** `this` in formulas: the base file, or the note embedding it. */
+  selfPath?: string
+  /** Embeds: show only this view (by name), compact. */
+  fixedView?: string
+  embedded?: boolean
+  open: (target: string) => void
+  openFile: (id: string) => void
+}
+
+const VIEW_ICONS = { table: Table, cards: LayoutGrid, list: List, kanban: SquareKanban, map: MapIcon }
+const VIEW_NAMES: Record<ViewType, string> = { table: tx('Таблица'), cards: tx('Карточки'), list: tx('Список'), kanban: tx('Канбан'), map: tx('Карта') }
+const FILE_COLUMNS = ['file.name', 'file.basename', 'file.path', 'file.folder', 'file.ext', 'file.size', 'file.ctime', 'file.mtime', 'file.tags', 'file.links', 'file.backlinks']
+
+let lastStats: Record<string, { ctime: number; mtime: number; size: number }> = {}
+
+/** File times and sizes from disk, refreshed shortly after the vault changes. */
+function useStats(vault: Vault) {
+  const [stats, setStats] = useState(lastStats)
+  useEffect(() => {
+    const t = setTimeout(() => void window.bedrock.stats().then((s) => setStats((lastStats = s))), 400)
+    return () => clearTimeout(t)
+  }, [vault, vault.version])
+  return stats
+}
+
+/** A .base file opened in a tab. */
+export function BaseFile({ doc, ...rest }: Omit<Props, 'text' | 'setText'> & { doc: Y.Doc }) {
+  useDocVersion(doc)
+  const ytext = doc.getText('text')
+  return <BaseView {...rest} text={ytext.toString()} setText={(next) => applyTextDiff(ytext, next)} />
+}
+
+/** Obsidian Bases: the vault's files as a table, cards or a list, filtered and computed by the base's YAML. */
+export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, open, openFile }: Props) {
+  // shortcut: settings of an embedded base are changed in its own tab, not inline (keeps note embeds compact)
+  if (embedded) setText = undefined
+  const version = useSyncExternalStore(vault.subscribe, () => vault.version)
+  const stats = useStats(vault)
+  const { config, error } = useMemo(() => parseBase(text), [text])
+  const [chosen, setChosen] = useState(0)
+  const index = fixedView ? Math.max(0, config.views.findIndex((v) => v.name === fixedView)) : Math.min(chosen, config.views.length - 1)
+  const view = config.views[index]
+  const [query, setQuery] = useState('')
+  const [settings, setSettings] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  const files = useMemo(() => vault.baseFiles(stats), [vault, version, stats]) // eslint-disable-line react-hooks/exhaustive-deps
+  const result = useMemo(() => {
+    const resolve = (t: string) => {
+      const id = vault.resolve(t)
+      return id ? (vault.entry(id)?.path ?? null) : null
+    }
+    return runView(config, view, { files, self: files.find((f) => f.path === selfPath), resolve })
+  }, [config, view, files, selfPath, vault])
+
+  /** Edits the YAML through its syntax tree, so comments and the rest of the file stay as written. */
+  const edit = setText
+    ? (mutate: (d: Document) => void) => {
+        const d = parseDocument(text)
+        if (d.errors.length) return alert(tx('Сначала исправьте ошибку в YAML базы'))
+        if (!d.has('views')) d.set('views', d.createNode(config.views))
+        mutate(d)
+        setText(d.toString(YAML_STYLE))
+      }
+    : undefined
+  const viewPath = (...rest: (string | number)[]) => ['views', index, ...rest]
+
+  const rawColumns = view.order?.length ? view.order : ['file.name']
+  const columns = result.columns
+  const q = query.trim().toLowerCase()
+  const groups = q
+    ? result.groups
+        .map((g) => ({ ...g, rows: g.rows.filter((r) => r.file.path.toLowerCase().includes(q) || Object.values(r.values).some((v) => display(v).toLowerCase().includes(q))) }))
+        .filter((g) => g.rows.length)
+    : result.groups
+  const grouped = !!view.groupBy?.property
+  const hidden = new Set(grouped ? (view.hiddenGroups ?? []).map(String) : [])
+  const visible = groups.filter((g) => !hidden.has(groupId(g.key)))
+  const shown = visible.reduce((n, g) => n + g.rows.length, 0)
+  const [collapsed, toggleCollapsed] = useCollapsed(`bedrock.base.collapsed:${selfPath ?? ''}:${view.name}`)
+  const allGroupIds = result.groups.map((g) => groupId(g.key))
+  const isFolded = (key: unknown) => grouped && collapsed.has(groupId(key))
+
+  const setHidden = (next: string[]) => edit?.((d) => (next.length ? d.setIn(viewPath('hiddenGroups'), d.createNode(next)) : d.deleteIn(viewPath('hiddenGroups'))))
+  const showHidden = (e: React.MouseEvent) =>
+    showContextMenu(e, [
+      ...[...hidden].map((h) => ({ label: h || tx('(пусто)'), icon: Eye, run: () => setHidden([...hidden].filter((x) => x !== h)) })),
+      { separator: true as const },
+      { label: tx('Показать все'), run: () => setHidden([]) },
+    ])
+
+  const groupHead = (key: unknown, count: number, withLabel: boolean) => {
+    const id = groupId(key)
+    return (
+      <>
+        <button className="icon-btn base-fold" title={collapsed.has(id) ? tx('Развернуть') : tx('Свернуть')} aria-label={collapsed.has(id) ? tx('Развернуть') : tx('Свернуть')} onClick={() => toggleCollapsed(id)}>
+          <Icon icon={collapsed.has(id) ? ChevronRight : ChevronDown} size={13} />
+        </button>
+        {withLabel && <><span className="muted">{columnLabel(config, normalize(view.groupBy!.property))}:</span> </>}
+        <Value value={key} open={open} openPath={openPath} empty={tx("(пусто)")} /> <span className="base-count muted">{count}</span>
+        {edit && <button className="icon-btn base-hide" title={tx("Скрыть группу")} aria-label={tx("Скрыть группу")} onClick={() => setHidden([...hidden, id])}><Icon icon={EyeOff} size={12} /></button>}
+      </>
+    )
+  }
+
+  const moveCard = (path: string, from: string, to: string, index: number, shownTo: string[], sample?: Row) => {
+    const prop = normalize(view.groupBy!.property)
+    if (from !== to) {
+      if (!prop.startsWith('note.')) return alert(tx('Колонки по этому свойству нельзя менять перетаскиванием'))
+      const id = vault.idByPath(path)
+      if (!id || !path.endsWith('.md')) return
+      const key = prop.slice('note.'.length)
+      // a card from that column carries the exact value (a [[link]], a list); an empty column only has its name
+      vault.setProperty(id, key, to === '' ? null : sample ? sample.file.props[key] : parseInput(to, false))
+    }
+    edit?.((d) => {
+      d.setIn(viewPath('cardOrder', to), d.createNode(placeCard(shownTo, path, index)))
+      if (from === to) return
+      const rest = (view.cardOrder?.[from] ?? []).filter((p) => p !== path)
+      if (rest.length) d.setIn(viewPath('cardOrder', from), d.createNode(rest))
+      else d.deleteIn(viewPath('cardOrder', from))
+    })
+  }
+
+  const mapPoints = view.type === 'map' && view.coordinates
+    ? visible.flatMap((g) => g.rows).flatMap((r) => {
+        // shortcut: coordinates come from a note property, not a formula
+        const at = parseCoords(r.file.props[normalize(view.coordinates!).slice('note.'.length)])
+        return at ? [{ path: r.file.path, title: display(new FileRef(r.file)), at }] : []
+      })
+    : []
+
+  const openPath = (path: string) => {
+    const id = vault.idByPath(path)
+    if (id) openFile(id)
+  }
+
+  const cycleSort = (i: number) => {
+    const current = view.sort?.[0]
+    const raw = rawColumns[i]
+    edit?.((d) => {
+      if (current && normalize(current.property) === columns[i]) {
+        if (current.direction === 'DESC') d.deleteIn(viewPath('sort'))
+        else d.setIn(viewPath('sort'), d.createNode([{ property: raw, direction: 'DESC' }]))
+      } else d.setIn(viewPath('sort'), d.createNode([{ property: raw, direction: 'ASC' }]))
+    })
+  }
+
+  const setSummary = (i: number, name: string) =>
+    edit?.((d) => {
+      const existing = Object.keys(view.summaries ?? {}).find((k) => normalize(k) === columns[i])
+      if (existing) d.deleteIn(viewPath('summaries', existing))
+      if (name) d.setIn(viewPath('summaries', rawColumns[i]), name)
+      const left = d.getIn(viewPath('summaries')) as { items?: unknown[] } | undefined
+      if (left && !left.items?.length) d.deleteIn(viewPath('summaries'))
+    })
+
+  const commitCell = (row: Row, column: string, input: string) => {
+    setEditing(null)
+    const id = vault.idByPath(row.file.path)
+    if (!id) return
+    const key = column.slice('note.'.length)
+    const before = row.file.props[key]
+    vault.setProperty(id, key, parseInput(input, Array.isArray(before)))
+  }
+
+  const addView = (type: ViewType) => {
+    setAdding(false)
+    const taken = new Set(config.views.map((v) => v.name))
+    let name = VIEW_NAMES[type]
+    for (let n = 2; taken.has(name); n++) name = `${VIEW_NAMES[type]} ${n}`
+    edit?.((d) => d.addIn(['views'], d.createNode({ type, name, order: rawColumns })))
+    setChosen(config.views.length)
+  }
+
+  const newNote = () => {
+    const folder = /file\.inFolder\(\s*["']([^"']+)["']\s*\)/.exec(JSON.stringify([config.filters, view.filters]) ?? '')?.[1]
+    openFile(vault.newNote(folder ? `${folder.replace(/\/+$/, '')}/` : ''))
+  }
+
+  const csv = () => {
+    const cell = (s: string) => (/[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+    return [columns.map((c) => cell(columnLabel(config, c))).join(','), ...visible.flatMap((g) => g.rows.map((r) => columns.map((c) => cell(display(r.values[c]))).join(',')))].join('\n')
+  }
+  // BOM: Excel otherwise reads UTF-8 Cyrillic as mojibake
+  const saveCsv = () => downloadBlob(new Blob(['﻿', csv()], { type: 'text/csv;charset=utf-8' }), `${view.name}.csv`)
+  const copyCsv = () => {
+    void navigator.clipboard.writeText(csv()).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+
+  const cellOf = (row: Row, column: string) => {
+    const key = `${row.file.path}\u0000${column}`
+    const editable = column.startsWith('note.') && row.file.path.endsWith('.md')
+    if (editing === key) {
+      const raw = row.file.props[column.slice(5)]
+      return (
+        <input
+          className="base-cell-input"
+          autoFocus
+          defaultValue={Array.isArray(raw) ? raw.join(', ') : raw == null ? '' : String(raw)}
+          onBlur={(e) => commitCell(row, column, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+            if (e.key === 'Escape') setEditing(null)
+          }}
+        />
+      )
+    }
+    const value = row.values[column]
+    if (column === 'file.name' || column === 'file.basename') {
+      return <a className="internal-link base-file" onClick={() => openPath(row.file.path)}>{column === 'file.name' ? display(new FileRef(row.file)) : display(value)}</a>
+    }
+    if (typeof value === 'boolean' && editable) {
+      const id = vault.idByPath(row.file.path)
+      return <input type="checkbox" checked={value} onChange={(e) => id && vault.setProperty(id, column.slice(5), e.target.checked)} />
+    }
+    return (
+      <span className={editable ? 'base-editable' : undefined} onDoubleClick={editable ? () => setEditing(key) : undefined} title={editable ? tx('Двойной щелчок — изменить') : undefined}>
+        <Value value={value} open={open} openPath={openPath} />
+      </span>
+    )
+  }
+
+  const cardBody = (r: Row) => (
+    <>
+      <a className="internal-link base-card-title" onClick={() => openPath(r.file.path)} dir="auto">{display(new FileRef(r.file))}</a>
+      {columns.filter((c) => c !== 'file.name' && c !== 'file.basename').map((c) => (
+        <div key={c} className="base-card-prop" dir="auto">
+          <span className="muted">{columnLabel(config, c)}</span>
+          {cellOf(r, c)}
+        </div>
+      ))}
+    </>
+  )
+
+  const props = useMemo(() => [...new Set(files.flatMap((f) => Object.keys(f.props)))].sort((a, b) => a.localeCompare(b, 'ru')), [files])
+  const available = [...FILE_COLUMNS, ...props, ...Object.keys(config.formulas ?? {}).map((f) => `formula.${f}`)]
+  const label = (c: string) => columnLabel(config, normalize(c))
+  const summaryKey = (i: number) => Object.entries(view.summaries ?? {}).find(([k]) => normalize(k) === columns[i])?.[1] ?? ''
+
+  return (
+    <div className={`base${embedded ? ' embedded' : ''}`}>
+      <div className="base-bar">
+        {!fixedView &&
+          config.views.map((v, i) => (
+            <button key={i} className={`base-tab${i === index ? ' active' : ''}`} onClick={() => setChosen(i)}>
+              <Icon icon={VIEW_ICONS[v.type]} size={14} /> {v.name}
+            </button>
+          ))}
+        {fixedView && <span className="base-title"><Icon icon={VIEW_ICONS[view.type]} size={14} /> {view.name}</span>}
+        {edit && !fixedView && (
+          <span className="base-add">
+            <button className="icon-btn" title={tx("Добавить вид")} aria-label={tx("Добавить вид")} onClick={() => setAdding(!adding)}><Icon icon={Plus} size={14} /></button>
+            {adding && (
+              <span className="base-menu">
+                {(Object.keys(VIEW_NAMES) as ViewType[]).map((t) => (
+                  <button key={t} onClick={() => addView(t)}><Icon icon={VIEW_ICONS[t]} size={14} /> {VIEW_NAMES[t]}</button>
+                ))}
+              </span>
+            )}
+          </span>
+        )}
+        <span className="spacer" />
+        <span className="base-count muted">{q ? tx("{0} из {1}", shown, result.total) : result.total} {plural(result.total)}</span>
+        <input className="base-search" placeholder={tx("Найти…")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <button className="icon-btn" title={copied ? tx('Скопировано') : tx('Скопировать как CSV')} aria-label={tx("Скопировать как CSV")} onClick={copyCsv}><Icon icon={ClipboardCopy} size={15} /></button>
+        <button className="icon-btn" title={tx("Сохранить как CSV")} aria-label={tx("Сохранить как CSV")} onClick={saveCsv}><Icon icon={Download} size={15} /></button>
+        <button className="icon-btn" title={tx("Новая заметка")} aria-label={tx("Новая заметка")} onClick={newNote}><Icon icon={FilePlus} size={15} /></button>
+        {edit && (
+          <button className={`icon-btn${settings ? ' is-on' : ''}`} title={tx("Настроить вид")} aria-label={tx("Настроить вид")} onClick={() => setSettings(!settings)}><Icon icon={Settings2} size={15} /></button>
+        )}
+      </div>
+
+      {(error || result.errors.length > 0) && (
+        <div className="base-errors">
+          {error && <div>{error}</div>}
+          {result.errors.slice(0, 3).map((e) => <div key={e}>{e}</div>)}
+        </div>
+      )}
+
+      {settings && edit && (
+        <ViewSettings
+          key={index}
+          config={config}
+          view={view}
+          available={available}
+          label={label}
+          canDelete={config.views.length > 1}
+          edit={edit}
+          index={index}
+          groupIds={allGroupIds}
+          remove={() => {
+            edit((d) => d.deleteIn(['views', index]))
+            setChosen(0)
+            setSettings(false)
+          }}
+        />
+      )}
+
+      {hidden.size > 0 && (
+        <div className="base-hidden-note muted">
+         {tx("Скрыто групп: ")}{hidden.size} {edit && <button className="base-link-btn" onClick={showHidden}>{tx("показать…")}</button>}
+        </div>
+      )}
+
+      <div className="base-body">
+        {view.type === 'table' && (
+          <table className="base-table">
+            <thead>
+              <tr>
+                {columns.map((c, i) => {
+                  const s = view.sort?.[0]
+                  const dir = s && normalize(s.property) === c ? s.direction ?? 'ASC' : null
+                  return (
+                    <th key={c} onClick={() => cycleSort(i)} title={edit ? tx('Сортировать') : undefined}>
+                      {columnLabel(config, c)}
+                      {dir && <Icon icon={dir === 'DESC' ? ArrowDown : ArrowUp} size={12} />}
+                    </th>
+                  )
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((g) => (
+                <Fragment key={groupId(g.key)}>
+                  {grouped && (
+                    <tr className="base-group">
+                      <td colSpan={columns.length}>{groupHead(g.key, g.rows.length, true)}</td>
+                    </tr>
+                  )}
+                  {!isFolded(g.key) &&
+                    g.rows.map((r) => (
+                      <tr key={r.file.path}>
+                        {columns.map((c) => <td key={c} dir="auto">{cellOf(r, c)}</td>)}
+                      </tr>
+                    ))}
+                </Fragment>
+              ))}
+            </tbody>
+            {(edit || view.summaries) && (
+              <tfoot>
+                <tr>
+                  {columns.map((c, i) => (
+                    <td key={c}>
+                      {edit ? (
+                        <select className="base-summary" data-empty={!summaryKey(i) || undefined} value={summaryKey(i)} onChange={(e) => setSummary(i, e.target.value)} title={tx("Сводка по колонке")}>
+                          <option value="">—</option>
+                          {[...SUMMARIES, ...Object.keys(config.summaries ?? {})].map((s) => <option key={s} value={s}>{SUMMARY_LABELS[s] ?? s}</option>)}
+                        </select>
+                      ) : summaryKey(i) ? <span className="muted">{SUMMARY_LABELS[summaryKey(i)] ?? summaryKey(i)}</span> : null}
+                      {c in result.summaries && <span className="base-summary-value"> {display(result.summaries[c])}</span>}
+                    </td>
+                  ))}
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        )}
+
+        {view.type === 'cards' &&
+          visible.map((g) => (
+            <Fragment key={groupId(g.key)}>
+              {grouped && <h4 className="base-group-title">{groupHead(g.key, g.rows.length, false)}</h4>}
+              {!isFolded(g.key) && (
+                <div className="base-cards">
+                  {g.rows.map((r) => {
+                    const cover = view.image ? imageUrl(r, view.image, vault) : null
+                    return (
+                      <div key={r.file.path} className="base-card">
+                        {view.image && <div className="base-card-cover" style={cover ? { backgroundImage: `url("${cover}")` } : undefined} />}
+                        {cardBody(r)}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </Fragment>
+          ))}
+
+        {view.type === 'list' &&
+          visible.map((g) => (
+            <Fragment key={groupId(g.key)}>
+              {grouped && <h4 className="base-group-title">{groupHead(g.key, g.rows.length, false)}</h4>}
+              {!isFolded(g.key) && (
+                <ul className="base-list">
+                  {g.rows.map((r) => (
+                    <li key={r.file.path} dir="auto">
+                      <a className="internal-link" onClick={() => openPath(r.file.path)}>{display(new FileRef(r.file))}</a>
+                      {columns.filter((c) => c !== 'file.name' && c !== 'file.basename').map((c) => (
+                        <span key={c} className="base-list-prop" title={columnLabel(config, c)} dir="auto">{cellOf(r, c)}</span>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Fragment>
+          ))}
+
+        {view.type === 'kanban' &&
+          (grouped ? (
+            <Kanban
+              columns={visible}
+              cardOrder={view.cardOrder}
+              head={(key) => <Value value={key} open={open} openPath={openPath} empty={tx("(пусто)")} />}
+              card={cardBody}
+              onMove={moveCard}
+              onHide={edit ? (id) => setHidden([...hidden, id]) : undefined}
+              onAddColumn={edit ? (name) => edit((d) => d.setIn(viewPath('groupOrder'), d.createNode([...new Set([...allGroupIds, name])]))) : undefined}
+            />
+          ) : (
+            <div className="base-empty muted">{tx("Выберите свойство для колонок: «Настроить вид» → «Группировка».")}</div>
+          ))}
+
+        {view.type === 'map' &&
+          (view.coordinates ? (
+            <>
+              <BaseMap points={mapPoints} openPath={openPath} />
+              {shown > 0 && mapPoints.length < shown && <div className="base-map-note muted">{tx("Без координат: ")}{shown - mapPoints.length}</div>}
+            </>
+          ) : (
+            <div className="base-empty muted">{tx("Выберите свойство с координатами: «Настроить вид» → «Координаты».")}</div>
+          ))}
+
+        {shown === 0 && <div className="base-empty muted">{result.total ? tx('Ничего не найдено') : tx('Нет файлов, подходящих под фильтры')}</div>}
+      </div>
+    </div>
+  )
+}
+
+function Value({ value, open, openPath, empty = '' }: { value: unknown; open: (t: string) => void; openPath: (p: string) => void; empty?: string }) {
+  if (value == null || value === '' || (Array.isArray(value) && !value.length)) return <span className="muted">{empty}</span>
+  if (Array.isArray(value)) {
+    return (
+      <span className="base-chips">
+        {value.map((v, i) => <span key={i} className="base-chip"><Value value={v} open={open} openPath={openPath} /></span>)}
+      </span>
+    )
+  }
+  if (value instanceof Link) return <a className="internal-link" onClick={() => open(value.path.replace(/\.md$/, ''))}>{display(value)}</a>
+  if (value instanceof FileRef) return <a className="internal-link" onClick={() => openPath(value.info.path)}>{display(value)}</a>
+  if (typeof value === 'boolean') return <input type="checkbox" checked={value} readOnly disabled />
+  if (typeof value === 'string' && /^#[^\s#]+$/.test(value)) return <span className="tag">{value}</span>
+  if (typeof value === 'string' && /^https?:\/\//.test(value)) return <a href={value} onClick={(e) => (e.preventDefault(), window.open(value))}>{value}</a>
+  if (value instanceof DateValue || typeof value === 'number') return <span className="base-num">{display(value)}</span>
+  return <>{display(value)}</>
+}
+
+/** Cards' cover: a property holding an image link, a vault path or a web address. */
+function imageUrl(row: Row, property: string, vault: Vault): string | null {
+  const raw = row.file.props[normalize(property).slice(5)]
+  let v = Array.isArray(raw) ? raw[0] : raw
+  if (typeof v !== 'string') return null
+  v = v.trim().replace(/^!?\[\[([^\]|#]+).*\]\]$/, '$1')
+  if (/^https?:\/\//.test(v)) return v
+  const id = vault.resolve(v)
+  const path = id ? vault.entry(id)?.path : undefined
+  return path && mediaKind(path) === 'image' ? fileUrl(path) : null
+}
+
+function parseInput(s: string, asList: boolean): unknown {
+  const t = s.trim()
+  if (asList) return t ? t.split(',').map((x) => x.trim()).filter(Boolean) : null
+  if (!t) return null
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t)
+  if (t === 'true' || t === 'false') return t === 'true'
+  return t
+}
+
+/** Folded groups: personal, kept per base and view on this computer. */
+function useCollapsed(key: string): [Set<string>, (id: string) => void] {
+  const [all, setAll] = useState<Record<string, string[]>>(() => JSON.parse(localStorage.getItem('bedrock.base.collapsed') ?? '{}'))
+  const set = new Set(all[key] ?? [])
+  const toggle = (id: string) => {
+    if (!set.delete(id)) set.add(id)
+    const next = { ...all, [key]: [...set] }
+    if (!set.size) delete next[key]
+    localStorage.setItem('bedrock.base.collapsed', JSON.stringify(next))
+    setAll(next)
+  }
+  return [set, toggle]
+}
+
+const plural = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? tx('файл') : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? tx('файла') : tx('файлов'))
+
+type SettingsProps = {
+  config: BaseConfig
+  view: View
+  available: string[]
+  label: (column: string) => string
+  canDelete: boolean
+  edit: (mutate: (d: Document) => void) => void
+  index: number
+  /** The view's groups as shown (kanban columns), for ordering and hiding. */
+  groupIds: string[]
+  remove: () => void
+}
+
+/** The view's options, written back to the YAML. */
+function ViewSettings({ config, view, available, label, canDelete, edit, index, groupIds, remove }: SettingsProps) {
+  const put = (d: Document, path: (string | number)[], value: unknown) =>
+    value === undefined || value === '' ? d.deleteIn(['views', index, ...path]) : d.setIn(['views', index, ...path], d.createNode(value))
+  const set = (path: (string | number)[], value: unknown) => edit((d) => put(d, path, value))
+  const setFormula = (name: string, src: string | undefined) => edit((d) => (src === undefined ? d.deleteIn(['formulas', name]) : d.setIn(['formulas', name], src)))
+  const order = view.order?.length ? view.order : ['file.name']
+  const unused = available.filter((c) => !order.some((o) => normalize(o) === normalize(c)))
+  const hiddenGroups = (view.hiddenGroups ?? []).map(String)
+  const moveGroup = (i: number, to: number) => {
+    const next = [...groupIds]
+    ;[next[i], next[to]] = [next[to], next[i]]
+    set(['groupOrder'], next)
+  }
+  const [newFormula, setNewFormula] = useState('')
+  const options = (current?: string) => (
+    <>
+      {current && !available.some((a) => normalize(a) === normalize(current)) && <option value={current}>{current}</option>}
+      {available.map((c) => <option key={c} value={c}>{label(c)}</option>)}
+    </>
+  )
+  const move = (i: number, to: number) => {
+    const next = [...order]
+    ;[next[i], next[to]] = [next[to], next[i]]
+    set(['order'], next)
+  }
+
+  return (
+    <div className="base-settings">
+      <div className="base-settings-row">
+        <label>{tx("Название ")}<input defaultValue={view.name} onBlur={(e) => e.target.value.trim() && set(['name'], e.target.value.trim())} /></label>
+        <label>{tx("Вид")}
+          <select value={view.type} onChange={(e) => set(['type'], e.target.value)}>
+            {(Object.keys(VIEW_NAMES) as ViewType[]).map((t) => <option key={t} value={t}>{VIEW_NAMES[t]}</option>)}
+          </select>
+        </label>
+        <label>{tx("Не больше ")}<input type="number" min={1} placeholder={tx("все")} defaultValue={view.limit ?? ''} onBlur={(e) => set(['limit'], e.target.value ? Number(e.target.value) : undefined)} /></label>
+        {view.type === 'cards' && (
+          <label>{tx("Обложка")}
+            <select value={view.image ?? ''} onChange={(e) => set(['image'], e.target.value || undefined)}>
+              <option value="">{tx("нет")}</option>
+              {available.filter((c) => !c.startsWith('file.')).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+
+      <h4>{tx("Колонки")}</h4>
+      <div className="base-columns">
+        {order.map((c, i) => (
+          <span key={c} className="base-column">
+            {label(c)}
+            <button className="icon-btn" disabled={i === 0} title={tx("Левее")} aria-label={tx("Левее")} onClick={() => move(i, i - 1)}><Icon icon={ArrowUp} size={12} /></button>
+            <button className="icon-btn" disabled={order.length < 2} title={tx("Убрать")} aria-label={tx("Убрать")} onClick={() => set(['order'], order.filter((_, j) => j !== i))}><Icon icon={X} size={12} /></button>
+          </span>
+        ))}
+        <select value="" onChange={(e) => e.target.value && set(['order'], [...order, e.target.value])}>
+          <option value="">{tx("+ колонка")}</option>
+          {unused.map((c) => <option key={c} value={c}>{label(c)}</option>)}
+        </select>
+      </div>
+
+      <h4>{tx("Сортировка")}</h4>
+      {(view.sort ?? []).map((s, i) => (
+        <div key={i} className="base-settings-row">
+          <select value={s.property} onChange={(e) => set(['sort', i, 'property'], e.target.value)}>{options(s.property)}</select>
+          <select value={s.direction ?? 'ASC'} onChange={(e) => set(['sort', i, 'direction'], e.target.value)}>
+            <option value="ASC">{tx("по возрастанию")}</option>
+            <option value="DESC">{tx("по убыванию")}</option>
+          </select>
+          <button className="icon-btn" title={tx("Убрать")} aria-label={tx("Убрать")} onClick={() => set(['sort'], (view.sort ?? []).filter((_, j) => j !== i))}><Icon icon={X} size={13} /></button>
+        </div>
+      ))}
+      <button className="base-link-btn" onClick={() => set(['sort'], [...(view.sort ?? []), { property: 'file.name', direction: 'ASC' }])}>{tx("+ Добавить сортировку")}</button>
+
+      <h4>{tx("Группировка")}</h4>
+      <div className="base-settings-row">
+        <select value={view.groupBy?.property ?? ''} onChange={(e) => set(['groupBy'], e.target.value ? { property: e.target.value, direction: view.groupBy?.direction ?? 'ASC' } : undefined)}>
+          <option value="">{tx("без группировки")}</option>
+          {options(view.groupBy?.property)}
+        </select>
+        {view.groupBy?.property && (
+          <select value={view.groupBy.direction ?? 'ASC'} onChange={(e) => set(['groupBy', 'direction'], e.target.value)}>
+            <option value="ASC">{tx("по возрастанию")}</option>
+            <option value="DESC">{tx("по убыванию")}</option>
+          </select>
+        )}
+      </div>
+
+      {view.groupBy?.property && groupIds.length > 0 && (
+        <div className="base-group-order">
+          {groupIds.map((g, i) => {
+            const off = hiddenGroups.includes(g)
+            return (
+              <span key={g} className={`base-column${off ? ' is-off' : ''}`}>
+                <span dir="auto">{g || tx('(пусто)')}</span>
+                <button className="icon-btn" disabled={i === 0} title={tx("Раньше")} aria-label={tx("Раньше")} onClick={() => moveGroup(i, i - 1)}><Icon icon={ArrowUp} size={12} /></button>
+                <button className="icon-btn" title={off ? tx('Показать группу') : tx('Скрыть группу')} aria-label={off ? tx('Показать группу') : tx('Скрыть группу')} onClick={() => set(['hiddenGroups'], off ? hiddenGroups.filter((h) => h !== g) : [...hiddenGroups, g])}>
+                  <Icon icon={off ? EyeOff : Eye} size={12} />
+                </button>
+              </span>
+            )
+          })}
+          {view.groupOrder?.length ? <button className="base-link-btn" onClick={() => set(['groupOrder'], undefined)}>{tx("Сбросить порядок")}</button> : null}
+        </div>
+      )}
+
+      {view.type === 'map' && (
+        <>
+          <h4>{tx("Координаты")}</h4>
+          <div className="base-settings-row">
+            <select value={view.coordinates ?? ''} onChange={(e) => set(['coordinates'], e.target.value || undefined)}>
+              <option value="">{tx("выберите свойство")}</option>
+              {available.filter((c) => !/^(file|formula)\./.test(c)).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+            </select>
+            <span className="muted">{tx("[широта, долгота] или «55.75, 37.62»")}</span>
+          </div>
+        </>
+      )}
+
+      <h4>{tx("Фильтры вида")}</h4>
+      <FilterEditor value={view.filters} onChange={(f) => set(['filters'], f)} available={available} label={label} />
+
+      <h4>{tx("Фильтры (общие для всех видов)")}</h4>
+      <FilterEditor value={config.filters} onChange={(f) => edit((d) => (f === undefined ? d.deleteIn(['filters']) : d.setIn(['filters'], d.createNode(f))))} available={available} label={label} />
+
+      <h4>{tx("Формулы (общие для всех видов)")}</h4>
+      {Object.entries(config.formulas ?? {}).map(([name, src]) => (
+        <div key={`${name}-${src}`} className="base-settings-row">
+          <code>formula.{name}</code>
+          <input className="base-expr" defaultValue={String(src)} onBlur={(e) => e.target.value.trim() && setFormula(name, e.target.value.trim())} />
+          <button className="icon-btn" title={tx("Удалить формулу")} aria-label={tx("Удалить формулу")} onClick={() => setFormula(name, undefined)}><Icon icon={X} size={13} /></button>
+        </div>
+      ))}
+      <div className="base-settings-row">
+        <input placeholder={tx("имя_формулы")} value={newFormula} onChange={(e) => setNewFormula(e.target.value.replace(/[^\p{L}\p{N}_]/gu, ''))} />
+        <button className="base-link-btn" disabled={!newFormula} onClick={() => {
+          edit((d) => {
+            d.setIn(['formulas', newFormula], '""')
+            put(d, ['order'], [...order, `formula.${newFormula}`])
+          })
+          setNewFormula('')
+        }}>{tx("+ Добавить формулу")}</button>
+      </div>
+
+      {canDelete && <button className="base-delete" onClick={() => confirm(tx("Удалить вид «{0}»?", view.name)) && remove()}><Icon icon={Trash2} size={14} />{tx(" Удалить вид")}</button>}
+    </div>
+  )
+}

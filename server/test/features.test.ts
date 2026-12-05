@@ -1,0 +1,183 @@
+// End to end against `wrangler dev`: read-only users, settings history, REST API, MCP and the public site.
+import assert from 'node:assert/strict'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import * as Y from 'yjs'
+import { SyncClient } from '../../shared/sync-client.ts'
+
+const PORT = 8793
+const BASE = `http://127.0.0.1:${PORT}`
+const serverDir = fileURLToPath(new URL('..', import.meta.url))
+const wrangler = fileURLToPath(new URL('../../node_modules/wrangler/bin/wrangler.js', import.meta.url))
+const sha = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex')
+const BOT = 'b'.repeat(40)
+const READER = 'r'.repeat(40)
+
+async function startServer(): Promise<ChildProcess> {
+  const vars = [`TOKEN_bot:${sha(BOT)}`, `TOKEN_reader:ro:${sha(READER)}`, 'TIMEZONE:Europe/Moscow'].flatMap((v) => ['--var', v])
+  const proc = spawn(process.execPath, [wrangler, 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', mkdtempSync(join(tmpdir(), 'bedrock-feat-')), ...vars], {
+    cwd: serverDir,
+    env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
+    stdio: 'ignore',
+  })
+  for (let i = 0; i < 120; i++) {
+    try {
+      if ((await fetch(`${BASE}/`)).status === 404) return proc
+    } catch {}
+    await sleep(500)
+  }
+  await stopServer(proc)
+  throw new Error('wrangler dev did not start')
+}
+
+async function stopServer(proc: ChildProcess) {
+  if (proc.exitCode !== null) return
+  const exited = new Promise((resolve) => proc.once('exit', resolve))
+  if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' })
+  else proc.kill('SIGTERM')
+  await exited
+}
+
+async function until(what: string, check: () => boolean) {
+  for (let i = 0; i < 200 && !check(); i++) await sleep(50)
+  assert.ok(check(), `timed out waiting for: ${what}`)
+}
+
+const clients: SyncClient[] = []
+function connect(query: string) {
+  const meta = new Y.Doc()
+  const client = new SyncClient(`ws://127.0.0.1:${PORT}/v/feat?${query}`, meta)
+  clients.push(client) // stopped in `finally`, so a failed assertion doesn't leave the test process hanging
+  client.connect()
+  return { client, meta, files: meta.getMap<{ path: string; hash?: string }>('files') }
+}
+
+const api = (path: string, init: RequestInit = {}, token = BOT) => fetch(`${BASE}/api/feat/${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init.headers } })
+const mcp = async (method: string, params: unknown, token = BOT) =>
+  (await (await fetch(`${BASE}/mcp/feat`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()) as {
+    result: { content?: { text: string }[]; isError?: boolean; tools?: { name: string }[]; serverInfo?: unknown }
+  }
+const history = async (id: string) => (await (await fetch(`${BASE}/v/feat/history/${id}?user=carol`)).json()) as { author: string; before: string; after: string }[]
+
+test('read-only users, settings history, REST API, MCP and the public site', { timeout: 180_000 }, async () => {
+  const server = await startServer()
+  try {
+    // --- read-only users ---
+    const alice = connect('user=alice')
+    const bob = connect('user=bob&ro=1')
+    await until('both online', () => alice.client.status === 'online' && bob.client.user === 'bob')
+    assert.equal(bob.client.readOnly, true)
+    assert.equal(alice.client.readOnly, false)
+    const aliceNote = new Y.Doc()
+    alice.client.addDoc('note-1', aliceNote)
+    alice.files.set('note-1', { path: 'Hello.md' })
+    aliceNote.getText('text').insert(0, 'hello')
+    const bobNote = new Y.Doc()
+    bob.client.addDoc('note-1', bobNote)
+    await until('bob reads the note', () => bobNote.getText('text').toString() === 'hello')
+    bob.client.readOnly = false // a modified client sends anyway: the server must drop it
+    bobNote.getText('text').insert(0, 'HACK ')
+    bob.files.set('evil', { path: 'Evil.md' })
+    await sleep(1500)
+    assert.equal(aliceNote.getText('text').toString(), 'hello')
+    assert.equal(alice.files.has('evil'), false)
+    assert.equal((await fetch(`${BASE}/v/feat/create?user=bob&ro=1`, { method: 'POST', body: '{"id":"x","path":"x.md"}' })).status, 403)
+    assert.equal((await fetch(`${BASE}/v/feat/blob/${sha('x')}?user=bob&ro=1`, { method: 'PUT', body: 'x' })).status, 403)
+    bob.client.stop()
+
+    // --- settings history ---
+    alice.meta.getMap('settings').set('dailyFolder', 'Daily')
+    await sleep(800)
+    const settingsHistory = await history('meta:settings')
+    assert.equal(settingsHistory[0]?.author, 'alice')
+    assert.match(settingsHistory[0].after, /"dailyFolder": "Daily"/)
+
+    // --- REST API ---
+    assert.equal((await fetch(`${BASE}/api/feat/files`)).status, 401)
+    assert.equal((await api('files', {}, 'x'.repeat(40))).status, 401)
+    const put = (await (await api('file?path=Inbox/Idea.md', { method: 'PUT', body: 'first line' })).json()) as { id: string; created: boolean }
+    assert.equal(put.created, true)
+    await until('alice sees the new file', () => alice.files.get(put.id)?.path === 'Inbox/Idea.md')
+    const idea = new Y.Doc()
+    alice.client.addDoc(put.id, idea)
+    await until('alice gets its text', () => idea.getText('text').toString() === 'first line')
+    assert.equal((await api('append?path=Inbox/Idea.md', { method: 'POST', body: '#work more' })).status, 200)
+    await until('alice sees the append live', () => idea.getText('text').toString() === 'first line\n#work more')
+    assert.equal(await (await api('file?path=Inbox/Idea.md')).text(), 'first line\n#work more')
+    assert.equal((await history(put.id))[0].author, 'bot')
+    await api('file?path=Links.md', { method: 'PUT', body: '---\nstatus: done\n---\nsee [[Idea]]' })
+    assert.deepEqual(await (await api('backlinks?path=Inbox/Idea.md')).json(), ['Links.md'])
+    assert.deepEqual(await (await api('search?q=MORE')).json(), [{ path: 'Inbox/Idea.md', lines: ['#work more'] }])
+    assert.deepEqual(await (await api('tags')).json(), { work: 1 })
+    assert.deepEqual(await (await api('properties?path=Links.md')).json(), { status: 'done' })
+    const daily = (await (await api('daily/append', { method: 'POST', body: 'from bot' })).json()) as { path: string }
+    assert.match(daily.path, /^Daily\/\d{4}-\d{2}-\d{2}\.md$/)
+    const list = (await (await api('files')).json()) as { path: string }[]
+    assert.deepEqual(list.map((f) => f.path), [daily.path, 'Hello.md', 'Inbox/Idea.md', 'Links.md'])
+    assert.equal((await api('file?path=Links.md', { method: 'PUT', body: 'x' }, READER)).status, 403)
+    assert.equal((await api('file?path=Links.md', {}, READER)).status, 200)
+    assert.equal((await api('file?path=../x.md', { method: 'PUT', body: 'x' })).status, 400)
+    assert.equal((await api('file?path=Links.md', { method: 'DELETE' })).status, 200)
+    const trash = alice.meta.getMap<{ path: string; by: string }>('trash')
+    await until('the deleted file is in the shared trash', () => [...trash.values()].some((t) => t.path === 'Links.md' && t.by === 'bot'))
+    assert.equal((await api('file?path=Links.md')).status, 404)
+
+    // --- MCP ---
+    const init = await mcp('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+    assert.deepEqual(init.result.serverInfo, { name: 'bedrock', version: '1.0.0' })
+    const tools = (await mcp('tools/list', {})).result.tools!.map((t) => t.name)
+    assert.deepEqual(tools, ['list_files', 'read_file', 'write_file', 'append_to_file', 'search', 'get_backlinks', 'daily_append', 'delete_file'])
+    assert.equal((await mcp('tools/call', { name: 'write_file', arguments: { path: 'Blog/Post.md', content: 'Пост: [[Secret]] и ![[pic.png]]' } })).result.isError, undefined)
+    assert.equal((await mcp('tools/call', { name: 'read_file', arguments: { path: 'Blog/Post.md' } })).result.content![0].text, 'Пост: [[Secret]] и ![[pic.png]]')
+    assert.equal((await mcp('tools/call', { name: 'write_file', arguments: { path: 'x.md', content: 'x' } }, READER)).result.isError, true)
+    assert.equal((await fetch(`${BASE}/mcp/feat`, { method: 'POST', body: '{}' })).status, 401)
+
+    // --- public site ---
+    await mcp('tools/call', { name: 'write_file', arguments: { path: 'Secret.md', content: 'тайна' } })
+    const pic = new Uint8Array([137, 80, 78, 71, 1, 2, 3])
+    const other = new Uint8Array([9, 9, 9])
+    for (const bytes of [pic, other]) assert.equal((await fetch(`${BASE}/v/feat/blob/${sha(bytes)}?user=alice`, { method: 'PUT', body: bytes })).status, 201)
+    alice.files.set('pic', { path: 'pic.png', hash: sha(pic) })
+    alice.files.set('other', { path: 'other.png', hash: sha(other) })
+    assert.equal((await fetch(`${BASE}/site/feat/`)).status, 404) // publishing is off
+    const publish = alice.meta.getMap('publish')
+    alice.meta.transact(() => {
+      publish.set('enabled', true)
+      publish.set('title', 'Наш сайт')
+      publish.set('includeFolders', ['Blog'])
+    })
+    await sleep(800)
+    const page = await fetch(`${BASE}/site/feat/Blog/Post`)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /Пост: Secret и <img src="\/site\/feat\/file\/[0-9a-f]{64}"/)
+    assert.equal((await fetch(`${BASE}/site/feat/Secret`)).status, 404)
+    assert.equal((await fetch(`${BASE}/site/feat/file/${sha(pic)}`)).status, 200)
+    assert.equal((await fetch(`${BASE}/site/feat/file/${sha(other)}`)).status, 404) // not used by a published note
+    assert.doesNotMatch(await (await fetch(`${BASE}/site/feat/search.json`)).text(), /тайна/)
+    assert.match(await (await fetch(`${BASE}/site/feat/`)).text(), /Наш сайт/)
+
+    publish.set('password', sha('secret'))
+    await sleep(800)
+    // pages that were public stay in the edge cache for their max-age (60 s); a new URL shows the object's answer
+    assert.equal((await fetch(`${BASE}/site/feat/Blog/Post?after-password`)).status, 401)
+    const login = (password: string) =>
+      fetch(`${BASE}/site/feat/login`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ password, next: '/site/feat/Blog/Post' }) })
+    assert.equal((await login('wrong')).status, 401)
+    const ok = await login('secret')
+    assert.equal(ok.status, 303)
+    const cookie = ok.headers.get('Set-Cookie')!.split(';')[0]
+    assert.equal((await fetch(`${BASE}/site/feat/Blog/Post`, { headers: { Cookie: cookie } })).status, 200)
+    assert.equal((await fetch(`${BASE}/site/feat/Blog/Post`, { headers: { Cookie: `${cookie}0` } })).status, 401)
+    alice.client.stop()
+  } finally {
+    for (const c of clients) c.stop()
+    await stopServer(server)
+  }
+})

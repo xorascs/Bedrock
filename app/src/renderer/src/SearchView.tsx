@@ -1,0 +1,263 @@
+// The search panel (Ctrl+Shift+F): Obsidian's query syntax over notes and canvas cards, with recent queries, sorting,
+// an explanation of the query, collapsing, more context and copying results. Also ```query blocks and "search selection".
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowUpDown, Bookmark, CaseSensitive, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleHelp, Copy, TextQuote, X } from 'lucide'
+import { canvasNodes } from '../../../../shared/canvas.ts'
+import type { AppCtx, Command } from './appContext'
+import { showContextMenu } from './ContextMenu'
+import { Icon } from './Icon'
+import { displayName, inlineTags } from './links'
+import { parseQuery, SORT_LABELS, sortResults, type SearchNote, type SortMode } from './search'
+import { docKind, type Vault } from './vault'
+import './views.css'
+import { tx } from './i18n.ts'
+
+const RECENT_KEY = 'bedrock.search.recent'
+const SORT_KEY = 'bedrock.search.sort'
+const CASE_KEY = 'bedrock.search.matchCase'
+const MAX_SNIPPETS = 5
+
+/** Everything search looks at: notes and canvases (the text of their cards and group labels), minus excluded files. */
+export function searchDocs(vault: Vault): SearchNote[] {
+  const canvases = vault.allFiles().flatMap((f) => {
+    const doc = docKind(f.path) === 'canvas' ? vault.doc(f.id) : undefined
+    if (!doc) return []
+    const text = [...canvasNodes(doc).values()].map((n) => (n.type === 'group' ? n.label : n.text) ?? '').filter(Boolean).join('\n\n')
+    return [{ id: f.id, path: f.path, text, tags: inlineTags(text), props: {} }]
+  })
+  return [...vault.notesWithText(), ...canvases].filter((n) => !vault.isExcluded(n.path))
+}
+
+type Result = SearchNote & { score: number; hits: number[] }
+
+export function runSearch(vault: Vault, query: string, matchCase = false): Result[] {
+  const q = parseQuery(query, matchCase)
+  if (!q) return []
+  return searchDocs(vault)
+    .filter(q.test)
+    .map((n) => ({ ...n, score: q.score(n), hits: n.text.split('\n').flatMap((l, i) => (q.hit(l) ? [i] : [])) }))
+}
+
+/** Line ranges [from, to] around the first hits, overlapping ones merged. */
+function snippets(hits: number[], context: number, total: number): [number, number][] {
+  const out: [number, number][] = []
+  for (const i of hits.slice(0, MAX_SNIPPETS)) {
+    const from = Math.max(0, i - context)
+    const to = Math.min(total - 1, i + context)
+    const last = out.at(-1)
+    if (last && from <= last[1] + 1) last[1] = to
+    else out.push([from, to])
+  }
+  return out
+}
+
+const linkName = (path: string) => (path.endsWith('.md') ? displayName(path) : path.split('/').pop()!)
+
+function loadRecent(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]')
+  } catch {
+    return []
+  }
+}
+
+type Props = { vault: Vault; query: string; setQuery: (q: string) => void; onOpen: (id: string, line?: number, inNewTab?: boolean) => void }
+
+/** Drop-in replacement for Panels.tsx's SearchPanel (same props; `onOpen` also gets inNewTab on Ctrl-click). */
+export function SearchView({ vault, query, setQuery, onOpen }: Props) {
+  const [matchCase, setMatchCase] = useState(() => localStorage.getItem(CASE_KEY) === '1')
+  const [sort, setSort] = useState<SortMode>(() => (localStorage.getItem(SORT_KEY) as SortMode) in SORT_LABELS ? (localStorage.getItem(SORT_KEY) as SortMode) : 'relevance')
+  const [explain, setExplain] = useState(false)
+  const [moreContext, setMoreContext] = useState(false)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [allCollapsed, setAllCollapsed] = useState(false)
+  const [recent, setRecent] = useState(loadRecent)
+  const [stats, setStats] = useState<Record<string, { ctime: number; mtime: number }>>({})
+  const timeSort = sort !== 'relevance' && !sort.startsWith('name')
+
+  useEffect(() => {
+    localStorage.setItem(CASE_KEY, matchCase ? '1' : '0')
+    localStorage.setItem(SORT_KEY, sort)
+  }, [matchCase, sort])
+  useEffect(() => {
+    if (timeSort) void window.bedrock.stats().then(setStats)
+  }, [timeSort, vault.version])
+
+  const parsed = useMemo(() => parseQuery(query, matchCase), [query, matchCase])
+  const results = useMemo(
+    () => sortResults(runSearch(vault, query, matchCase), sort, stats),
+    [vault, vault.version, query, matchCase, sort, stats], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+
+  const remember = () => {
+    const q = query.trim()
+    if (!q) return
+    const next = [q, ...recent.filter((r) => r !== q)].slice(0, 10)
+    setRecent(next)
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+  }
+  const forget = (q: string | null) => {
+    const next = q === null ? [] : recent.filter((r) => r !== q)
+    setRecent(next)
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+  }
+  const open = (e: React.MouseEvent, id: string, line?: number) => {
+    remember()
+    onOpen(id, line, e.ctrlKey || e.metaKey)
+  }
+  const isCollapsed = (id: string) => allCollapsed !== collapsed.has(id) // a click flips one result against the global state
+  const toggle = (id: string) => {
+    const next = new Set(collapsed)
+    if (!next.delete(id)) next.add(id)
+    setCollapsed(next)
+  }
+  const context = moreContext ? 2 : 0
+
+  const copy = () => {
+    const md = results.map((r) => {
+      const lines = r.text.split('\n')
+      const items = r.path.endsWith('.md') ? snippets(r.hits, context, lines.length).map(([a, b]) => `  - ${lines.slice(a, b + 1).join(' ').trim()}`) : []
+      return [`- [[${linkName(r.path)}]]`, ...items].join('\n')
+    })
+    void navigator.clipboard.writeText(md.join('\n'))
+  }
+
+  const bookmarked = vault.isBookmarked({ kind: 'search', query })
+  return (
+    <div className="panel">
+      <input
+        className="panel-search"
+        autoFocus
+        placeholder={tx('Поиск: слова, "фраза", -исключить, OR, ( ), tag:, path:, file:, line:, block:, section:, task-todo:, [свойство:<5], /regex/')}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && remember()}
+      />
+      <div className="search-tools">
+        <button className={`icon-btn${matchCase ? ' is-on' : ''}`} title={tx("Учитывать регистр")} aria-label={tx("Учитывать регистр")} aria-pressed={matchCase} onClick={() => setMatchCase(!matchCase)}>
+          <Icon icon={CaseSensitive} size={15} />
+        </button>
+        <button className={`icon-btn${explain ? ' is-on' : ''}`} title={tx("Объяснить запрос")} aria-label={tx("Объяснить запрос")} aria-pressed={explain} onClick={() => setExplain(!explain)}>
+          <Icon icon={CircleHelp} size={15} />
+        </button>
+        <button
+          className="icon-btn"
+          title={tx("Сортировка: {0}", SORT_LABELS[sort])}
+          aria-label={tx("Сортировка")}
+          onClick={(e) => showContextMenu(e, (Object.keys(SORT_LABELS) as SortMode[]).map((m) => ({ label: (m === sort ? '✓ ' : '') + SORT_LABELS[m], run: () => setSort(m) })))}
+        >
+          <Icon icon={ArrowUpDown} size={15} />
+        </button>
+        <button
+          className={`icon-btn${allCollapsed ? ' is-on' : ''}`}
+          title={allCollapsed ? tx('Развернуть результаты') : tx('Свернуть результаты')}
+          aria-label={tx("Свернуть результаты")}
+          onClick={() => (setAllCollapsed(!allCollapsed), setCollapsed(new Set()))}
+        >
+          <Icon icon={allCollapsed ? ChevronsUpDown : ChevronsDownUp} size={15} />
+        </button>
+        <button className={`icon-btn${moreContext ? ' is-on' : ''}`} title={tx("Больше контекста")} aria-label={tx("Больше контекста")} aria-pressed={moreContext} onClick={() => setMoreContext(!moreContext)}>
+          <Icon icon={TextQuote} size={15} />
+        </button>
+        <span className="spacer" />
+        {query.trim() && (
+          <>
+            <button className="icon-btn" title={tx("Копировать результаты (Markdown)")} aria-label={tx("Копировать результаты")} onClick={copy}>
+              <Icon icon={Copy} size={15} />
+            </button>
+            <button
+              className={`icon-btn${bookmarked ? ' is-on' : ''}`}
+              title={bookmarked ? tx('Убрать поиск из закладок') : tx('Сохранить поиск в закладки')}
+              aria-label={tx("Закладка на поиск")}
+              onClick={() => vault.toggleBookmark({ kind: 'search', query })}
+            >
+              <Icon icon={Bookmark} size={15} />
+            </button>
+          </>
+        )}
+      </div>
+      {explain && parsed && <div className="search-explain">{parsed.explain.join('\n')}</div>}
+
+      {!query.trim() && recent.length > 0 && (
+        <>
+          <div className="search-recent-head">
+            <span>{tx("Недавние запросы")}</span>
+            <button onClick={() => forget(null)}>{tx("Очистить")}</button>
+          </div>
+          {recent.map((r) => (
+            <div key={r} className="tree-row" onClick={() => setQuery(r)}>
+              <span className="name">{r}</span>
+              <button className="row-action" title={tx("Убрать")} aria-label={tx("Убрать из недавних")} onClick={(e) => (e.stopPropagation(), forget(r))}>
+                <Icon icon={X} size={14} />
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
+      {query.trim() && <div className="panel-count">{tx("Найдено: ")}{results.length}</div>}
+      {results.map((r) => {
+        const closed = isCollapsed(r.id)
+        const lines = r.text.split('\n')
+        const isNote = r.path.endsWith('.md')
+        return (
+          <div key={r.id} className="result">
+            <div className="result-head">
+              <span className={`result-toggle${closed ? '' : ' open'}`} onClick={() => toggle(r.id)} aria-label={closed ? tx('Развернуть') : tx('Свернуть')}>
+                <Icon icon={ChevronRight} size={14} />
+              </span>
+              <div className="result-title" title={r.path} onClick={(e) => open(e, r.id)}>{r.path.replace(/\.md$/, '')}</div>
+              {r.hits.length > 0 && <span className="count">{r.hits.length}</span>}
+            </div>
+            {!closed &&
+              snippets(r.hits, context, lines.length).map(([a, b]) => (
+                <div key={a} className={`result-line${context ? ' context' : ''}`} onClick={(e) => open(e, r.id, isNote ? r.hits.find((h) => h >= a) : undefined)}>
+                  {context ? lines.slice(a, b + 1).join('\n').trim() || ' ' : lines[a].trim() || ' '}
+                </div>
+              ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Renders the results of a ```query block into `el` (a snapshot: the note re-renders it when it changes). */
+export function renderQueryBlock(el: HTMLElement, query: string, deps: { vault: Vault; openNote: (id: string, line?: number) => void }) {
+  el.replaceChildren()
+  el.classList.add('query-block')
+  const div = (cls: string, text: string, onClick?: () => void) => {
+    const d = document.createElement('div')
+    d.className = cls
+    d.textContent = text
+    if (onClick) d.addEventListener('click', onClick)
+    return d
+  }
+  if (!parseQuery(query)) return el.append(div('muted', tx('Пустой запрос')))
+  const results = sortResults(runSearch(deps.vault, query), 'relevance')
+  el.append(div('panel-count', tx("Найдено: {0}", results.length)))
+  for (const r of results) {
+    const box = div('result', '')
+    const lines = r.text.split('\n')
+    box.append(div('result-title', r.path.replace(/\.md$/, ''), () => deps.openNote(r.id)))
+    for (const i of r.hits.slice(0, 3)) box.append(div('result-line', lines[i].trim() || ' ', () => deps.openNote(r.id, r.path.endsWith('.md') ? i : undefined)))
+    el.append(box)
+  }
+}
+
+/** Commands: search for the editor's selection. */
+export function searchCommands(ctx: AppCtx): Command[] {
+  return [
+    {
+      id: 'search-selection',
+      label: tx('Искать выделенный текст'),
+      run: () => {
+        const view = ctx.activeEditor()
+        const sel = view?.state.selection.main
+        const text = view && sel && !sel.empty ? view.state.sliceDoc(sel.from, sel.to).trim() : ''
+        if (!text) return ctx.showLeft('search')
+        ctx.search(/[\s()"]/.test(text) || text.startsWith('-') ? `"${text.replace(/"/g, '\\"')}"` : text)
+      },
+    },
+  ]
+}
