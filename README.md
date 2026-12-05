@@ -1,112 +1,150 @@
 # Bedrock
 
-Аналог Obsidian для небольшой команды: заметки — обычные `.md` в папке на диске, правки синхронизируются в реальном времени через Cloudflare (бесплатный тариф). Полный список функций и архитектура — в [FEATURES.md](FEATURES.md).
+**English** · [Русский](README.ru.md)
 
-## Установка для участников (Windows)
+**[⬇ Download the Windows installer](https://github.com/xorascs/Bedrock/releases/latest)**
 
-1. Получите у владельца хранилища установщик `Bedrock-Setup-<версия>.exe` и запустите его. Установщик не подписан, поэтому Windows покажет SmartScreen: «Подробнее» → «Выполнить в любом случае».
-2. Нажмите **«Войти через Google»** и войдите почтой, которую владелец разрешил на сервере. Если Google пишет «доступ заблокирован», владелец должен добавить вашу почту в тестовые пользователи (Google Cloud → Audience → Test users).
-3. Выберите папку на компьютере: пустую или существующую папку Obsidian. Заметки и настройки хранятся только там и на сервере хранилища.
-4. Проверьте подключение: Настройки → Сервер → **«Проверить»**. Должно появиться «Подключено как …».
+Bedrock is an Obsidian-style note app for a small team. Notes are ordinary `.md` files in a folder on your disk; edits sync in real time through Cloudflare (free plan). The full feature list and architecture are in [FEATURES.md](FEATURES.md) (in Russian).
 
-Чтобы подключиться к своему серверу или войти по ключу доступа, на первом экране нажмите «Свой сервер и ключ доступа». Адрес сервера и хранилище меняются в Настройки → Сервер.
+## Install (team members, Windows)
 
-Обновление: запустите новый установщик поверх старого, заметки и настройки сохранятся.
+1. Download `Bedrock-Setup-<version>.exe` from the [latest release](https://github.com/xorascs/Bedrock/releases/latest) (or get it from your vault owner) and run it. The installer is not code-signed, so Windows SmartScreen will warn you: click **More info** → **Run anyway**.
+2. Click **Sign in with Google** and sign in with the address the server owner has allowed. If Google says "access blocked", the owner must add your address as a test user (Google Cloud → Audience → Test users).
+3. Choose a folder on your computer: an empty one or an existing Obsidian vault. Notes and settings stay in that folder and on the vault's server.
+4. Check the connection: Settings → Server → **Check**. You should see "Connected as …".
 
-## Запуск на своём компьютере
+To connect to your own server or sign in with an access key, click **Own server and access key** on the first screen. You can change the server address and vault later in Settings → Server.
 
-Нужен Node.js 22.12 или новее и Windows (сборка установщика). Сначала `npm install` в корне.
+To update, run the new installer over the old one. Notes and settings are kept.
+
+## Run from source
+
+You need Node.js 22.12 or newer and Windows (for building the installer). Run `npm install` in the root first.
 
 ```powershell
 npm install
 ```
 
-В одном терминале — сервер синхронизации (локальный Cloudflare, http://localhost:8787):
+In one terminal, start the sync server (local Cloudflare, http://localhost:8787):
 
 ```powershell
 npm run server
 ```
 
-В другом — приложение. Без настроенного Google (см. «Сборка установщика») первый экран спросит адрес сервера (`http://localhost:8787`), хранилище и имя; затем выберите папку хранилища (можно существующую папку Obsidian):
+In another, start the app. Without Google configured (see [Build the installer](#build-the-installer)), the first screen asks for the server address (`http://localhost:8787`), the vault and your name. Then choose the vault folder (an existing Obsidian vault works):
 
 ```powershell
 npm run app
 ```
 
-Второй «пользователь» на том же компьютере (отдельные настройки и своя папка):
+A second "user" on the same computer (separate settings and its own folder):
 
 ```powershell
 $env:BEDROCK_PROFILE='bob'; npm run app
 ```
 
-Проверки: `npm test` (протокол и сквозной тест сервера), `npm run typecheck`.
+Checks: `npm test` (protocol and end-to-end server test) and `npm run typecheck`.
 
-## Сборка установщика
+## Build the installer
 
-Для входа через Google нужны два значения от OAuth-клиента типа «Desktop app» (Google Cloud → APIs & Services / Google Auth Platform → Clients):
+Google sign-in needs two values from an OAuth client of type **Desktop app** (Google Cloud → APIs & Services / Google Auth Platform → Clients):
 
-1. ID клиента укажите в `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` (сервер принимает только токены этого клиента) и затем задеплойте сервер.
-2. ID и секрет положите в файл `app/.env.local` (он не попадает в git):
+1. Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` (the server accepts only tokens from this client), then deploy the server.
+2. Put the ID and the secret in `app/.env.local` (git ignores this file):
 
    ```
    MAIN_VITE_GOOGLE_CLIENT_ID=…apps.googleusercontent.com
    MAIN_VITE_GOOGLE_CLIENT_SECRET=GOCSPX-…
    ```
 
-3. Соберите установщик:
+3. Build the installer:
 
    ```powershell
    npm run dist -w app
    ```
 
-Получится `app/dist/Bedrock-Setup-<версия>.exe` (~120 МБ): Node.js и проект коллегам не нужны, адрес сервера по умолчанию уже подставлен. Перед новой сборкой поднимите `version` в `app/package.json`. Автообновления пока нет: новую версию ставят поверх старой.
+You get `app/dist/Bedrock-Setup-<version>.exe` (about 120 MB). Colleagues need neither Node.js nor the project, and the default server address is already set. Raise `version` in `app/package.json` before each new build. There is no auto-update yet: a new version is installed over the old one.
 
-Без `app/.env.local` сборка тоже работает, но вход через Google отключён, остаются ключи доступа.
+Without `app/.env.local` the build still works, but Google sign-in is disabled and only access keys remain.
 
-**Секрет клиента попадает в установщик** (внутри приложения). Google считает секрет desktop-клиента не таким уж секретным, но не публикуйте `app/.env.local` и не выкладывайте установщики публично. Если секрет утёк, сбросьте его в Google Cloud: старые установщики перестанут входить, поэтому раздайте новую сборку.
+**The client secret ends up inside the installer.** Google does not treat a desktop client secret as strictly confidential, but do not publish `app/.env.local`, and think before publishing installers. If the secret leaks, reset it in Google Cloud. Old installers will then stop signing in, so distribute a new build.
 
-## Сервер в Cloudflare
+## Make your own version
 
-Развёрнут: **https://bedrock-server.bedrock-server.workers.dev** (бесплатный тариф, Worker + Durable Object).
+Everything below is needed for your own copy: your own server, your own Google sign-in and your own installer.
 
-Обновить сервер после изменений в `server/` (нужен `npx wrangler login` в папке `server`):
+1. **Prerequisites:** Windows, Node.js 22.12 or newer, a free Cloudflare account and, for Google sign-in, a Google account.
+2. **Clone and install:** `git clone <this repository>`, then `npm install` in the root.
+3. **Deploy your server.** In `server/wrangler.jsonc` set `name` to a name of your own (it becomes part of the address, so it must be unique) and `TIMEZONE` to your time zone. Then:
+
+   ```powershell
+   cd server
+   npx wrangler login
+   npm run deploy -w server
+   ```
+
+   Note the address that is printed (`https://<name>.<subdomain>.workers.dev`).
+
+4. **Point the app at your server.** Replace `https://bedrock-server.bedrock-server.workers.dev` with your address in two places: `app/src/renderer/src/App.tsx` (`DEFAULT_SERVER`) and `app/src/renderer/src/VaultSwitcher.tsx` (`serverUrl`). If you skip this, your installer connects to the original server.
+5. **Let people in** (access keys, Google, or both):
+   - Keys: `npm run user:add -w server -- alice`, which prints a key once.
+   - Google: follow step 6 first, then `npm run google:add -w server -- alice alice@example.com`.
+6. **Google sign-in (optional).** In Google Cloud Console create a project, then open **Google Auth Platform**:
+   - fill in the app name and support email, choose **External** as the audience, add a contact email and accept the policy;
+   - under **Clients**, create a client of type **Desktop app** and copy its client ID and secret;
+   - under **Audience → Test users**, add the addresses of your team.
+
+   Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` and deploy the server again. Put the ID and the secret in `app/.env.local` (see [Build the installer](#build-the-installer)). Without Google, leave `GOOGLE_CLIENT_ID` empty and skip this step.
+7. **Build:** `npm run dist -w app`, which produces `app/dist/Bedrock-Setup-<version>.exe`.
+
+Notes:
+- Only a Windows installer is configured (NSIS). macOS and Linux builds are not set up.
+- `appId` in `app/electron-builder.yml` is `notes.bedrock.app`. Change it if your build must install next to the original. The `bedrock://` link is registered by whichever build started last.
+- Automatic updates need an https folder with `latest.yml`: set `BEDROCK_UPDATE_URL` at build time and the address in Settings → Updates.
+- Do not commit `app/.env.local`, `server/.dev.vars` or `app/dist`.
+
+## Cloud server (Cloudflare)
+
+Deployed at **https://bedrock-server.bedrock-server.workers.dev** (free plan, Worker + Durable Object).
+
+After changing `server/`, redeploy (run `npx wrangler login` in the `server` folder first):
 
 ```powershell
 npm run deploy -w server
 ```
 
-### Вход через Google
+### Google sign-in
 
-Первый запуск: «Войти через Google» → вход в браузере → выбор папки хранилища. Сессия сохраняется (токен Google зашифрован средствами ОС). После 14 дней без использования приложение выходит из аккаунта; срок меняется в Настройки → Сервер (1, 7, 14, 30 дней или никогда).
+On first launch: **Sign in with Google** → sign in in the browser → choose the vault folder. The session is kept, and the Google token is encrypted by the OS. After 14 days without use the app signs out. You can change this in Settings → Server (1, 7, 14, 30 days, or never).
 
-Сервер пускает только перечисленные аккаунты (секрет `GOOGLE_<имя>`, в нём адрес почты):
+The server accepts only listed accounts (secret `GOOGLE_<name>`, which holds the address):
 
 ```powershell
 npm run google:add -w server -- alice alice@gmail.com
 ```
 
-Только чтение и отдельные хранилища: `--read-only`, `--vaults main,docs`. Убрать и посмотреть список: `npm run google:remove -w server -- alice`, `npm run google:list -w server`.
+Read-only and per-vault access: `--read-only`, `--vaults main,docs`. To remove an account or list them: `npm run google:remove -w server -- alice`, `npm run google:list -w server`.
 
-OAuth-клиент Google (тип «Desktop app», проект Bedrock в Google Cloud) задаётся при сборке в `app/.env.local` (в git не попадает):
+The Google OAuth client (type "Desktop app", project Bedrock in Google Cloud) is set at build time in `app/.env.local` (not in git):
 
 ```
 MAIN_VITE_GOOGLE_CLIENT_ID=…apps.googleusercontent.com
 MAIN_VITE_GOOGLE_CLIENT_SECRET=GOCSPX-…
 ```
 
-Его ID же указан в `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID`: сервер принимает только токены этого клиента. Пока приложение в Google в режиме «Testing», войти могут только тестовые пользователи (Google Cloud → Google Auth Platform → Audience → Test users), а вход приходится повторять раз в 7 дней. Для всех: на странице Branding укажите домашнюю страницу и политику конфиденциальности, затем Audience → «Publish app».
+The same ID is in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID`: the server accepts only tokens from this client. While the app is in Google's **Testing** mode, only test users can sign in, and they must sign in again every 7 days. To open it to everyone, fill in a home page and a privacy policy link on the Branding page, then go to Audience and click **Publish app**.
 
-### Ключи доступа
+### Access keys
 
-Без Google — по личным ключам. На сервере хранится только SHA-256 ключа (секрет `USER_<имя>`). Без ключа и с чужим ключом сервер отвечает 401.
+Without Google, use personal keys. The server stores only the SHA-256 of each key (secret `USER_<name>`). Without a key, or with someone else's, the server answers 401.
 
-Выдать ключ участнику (имя — латиница, цифры, `_`; ключ показывается один раз, передайте его лично):
+Issue a key to a member (name: Latin letters, digits and `_`; the key is shown once, so pass it on privately):
 
 ```powershell
 npm run user:add -w server -- alice
 ```
 
-Отозвать доступ и посмотреть список:
+Revoke access and list members:
 
 ```powershell
 npm run user:remove -w server -- alice
@@ -116,86 +154,86 @@ npm run user:remove -w server -- alice
 npm run user:list -w server
 ```
 
-Участник в приложении: на первом экране «Свой сервер и ключ доступа» (или позже Настройки → Сервер) указывает сервер, хранилище (например `main`) и свой ключ. Ключ хранится зашифрованным средствами ОС и уходит только на этот сервер, в заголовке подключения.
+In the app, on the first screen choose **Own server and access key** (or later Settings → Server), then enter the server, the vault (for example `main`) and your key. The key is encrypted by the OS and sent only to that server, in the connection header.
 
-### Свой сервер
+### Your own server
 
-Любой может поднять свой сервер на бесплатном тарифе Cloudflare и подключить к нему приложение:
+Anyone can run their own server on Cloudflare's free plan and connect the app to it:
 
-1. Склонируйте репозиторий, `npm install`, затем в папке `server`: `npx wrangler login`.
-2. В `server/wrangler.jsonc` поменяйте `name` (адрес будет `https://<name>.<ваш-поддомен>.workers.dev`). `GOOGLE_CLIENT_ID` оставьте как есть, чтобы входить через Google из готового приложения.
-3. `npm run deploy -w server`, затем `npm run google:add -w server -- <имя> <почта>` (или `user:add` для ключей).
-4. В приложении: Настройки → Сервер → «Адрес сервера» → «Проверить» → «Сохранить и переподключиться».
+1. Clone the repository, run `npm install`, then in the `server` folder run `npx wrangler login`.
+2. In `server/wrangler.jsonc`, change `name` (the address becomes `https://<name>.<your-subdomain>.workers.dev`). Leave `GOOGLE_CLIENT_ID` as it is if you want Google sign-in with the ready-made app.
+3. Run `npm run deploy -w server`, then `npm run google:add -w server -- <name> <email>` (or `user:add` for keys).
+4. In the app: Settings → Server → **Server address** → **Check** → **Save and reconnect**.
 
-## Что уже работает
+## What works now
 
-- Совместное редактирование заметки в реальном времени, курсоры коллег с именами.
-- Кто онлайн и в какой заметке (аватары в списке и в строке состояния).
-- Папка на диске: правки коллег записываются в `.md`; файлы, изменённые другой программой (Obsidian, git, редактор), подхватываются и рассылаются.
-- Работа без сети: правки сохраняются локально и сливаются без конфликтов при подключении.
-- Создание, переименование, удаление заметок; первая загрузка существующей папки.
-- **Live Preview**: заголовки, **жирный**, *курсив*, ~~зачёркнутый~~, ==выделение==, `<u>подчёркивание</u>`, `код`, цитаты, списки, задачи с чекбоксами, линии, таблицы, callout-блоки, теги, `%%комментарии%%`, блоки кода с подсветкой, картинки по ссылке. Разметка видна только там, где стоит курсор. Есть режим исходника и режим чтения (Ctrl+E).
-- **Свойства** (frontmatter) — панель как в Obsidian: текст, числа, даты с календарём, чекбоксы, списки и теги-чипы; добавление (Ctrl+;), переименование, удаление.
-- **Ссылки** `[[заметка]]`, `[[заметка|текст]]`, `[[заметка#заголовок]]`: автодополнение после `[[`, переход по клику (в исходнике — Ctrl+клик), несуществующая заметка создаётся по клику; число обратных ссылок в строке состояния.
-- **Граф** общий и локальный (вокруг заметки, с глубиной): фильтры (поиск, теги, только существующие, сироты), группы с цветами, стрелки, размер узлов, толщина связей, силы.
-- **Переименование** заметки или папки обновляет ссылки на неё во всех заметках (с сохранением `#заголовка` и `|алиаса`).
-- **Дерево папок**: перетаскивание заметки в папку, переименование папки двойным кликом, новая заметка в папке; опустевшие папки удаляются с диска.
-- **Поиск** (Ctrl+Shift+F) с синтаксисом Obsidian: слова, `"фраза"`, `-исключить`, `OR`, `file:`, `path:`, `content:`, `tag:`, `line:`, `section:`, `task:`, `task-todo:`, `task-done:`, `match-case:`, `[свойство]`, `[свойство:значение]`, `/regex/`; под каждым результатом — строки с совпадениями.
-- **Быстрый переход** (Ctrl+O, Shift+Enter создаёт заметку) и **палитра команд** (Ctrl+P).
-- Панели: **теги** со счётчиками, **обратные ссылки** и **упоминания без ссылки** (кнопка «Связать»), **исходящие ссылки**, **оглавление** с переходом к заголовку.
-- **Шаблоны** (Alt+T): заметки из папки шаблонов, переменные `{{title}}`, `{{date}}`, `{{time}}`, `{{date:D MMMM YYYY}}`; свойства шаблона объединяются со свойствами заметки. Вставка текущей даты и времени.
-- **Ежедневные заметки** (Alt+D, значок календаря; если двое открывают «сегодня» одновременно, сервер создаёт одну заметку на всех) и **уникальные заметки** (`YYYYMMDDHHmm`) — папка, формат и шаблон в «Настройках хранилища» (общие для команды).
-- **Закладки** (общие): заметки и сохранённые поиски.
-- **Встраивание** `![[Заметка]]`, `![[Заметка#Раздел]]`, `![[Заметка#^блок]]` — в Live Preview и чтении, обновляется при правках источника.
-- **Предпросмотр при наведении** на ссылку (в редакторе — с Ctrl).
-- **Вложения**: картинки, PDF, аудио и видео в папке хранилища синхронизируются у всех (до 50 МБ на файл). Вставка из буфера и перетаскивание в заметку, `![[картинка.png|240]]`, `![[файл.pdf#page=2]]`, `![](картинка.png)`; файл открывается из дерева. На сервере хранятся по SHA-256 в Durable Object (R2 в аккаунте выключен); после скачивания хэш сверяется.
-- **Вкладки**: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1…9; Ctrl+клик или средняя кнопка — в новой вкладке; у каждой вкладки история (Alt+← / Alt+→); вкладки перетаскиваются и сохраняются.
-- **Холсты** (`.canvas`, формат Obsidian / JSON Canvas): текстовые карточки с Markdown, заметки и файлы из хранилища (перетаскивание из дерева или с компьютера), группы, стрелки с подписями, 6 цветов; двойной щелчок по холсту — новая карточка, тянуть от точки на краю — связь (на пустое место — сразу с новой карточкой); Shift+перетаскивание — выделение рамкой, колесо — прокрутка, Ctrl+колесо — масштаб, Shift+1 — показать всё, Delete, Ctrl+Z / Ctrl+Shift+Z. Вместе: каждая карточка — отдельная запись, поэтому одновременные правки разных карточек не мешают друг другу; видны курсоры коллег с именами.
-- **Базы** (`.base`, формат Obsidian Bases): таблица, карточки (с обложкой) и список; фильтры `and`/`or`/`not`, формулы, сортировка (в том числе щелчком по заголовку), группировка, ограничение, сводки (сумма, среднее, медиана, уникальные…); поиск по виду, копирование в CSV, новая заметка в папке базы. Двойной щелчок по ячейке меняет свойство заметки. Настройки вида записываются в YAML базы; кнопка «YAML» открывает его целиком. Язык формул Obsidian: `file.*`, `note.*`, `formula.*`, `this`, `if()`, `now()`, `today()`, `date()`, даты ± `"1 week"`, методы строк, чисел, списков (`filter`/`map`/`reduce`), `file.hasTag()`, `file.inFolder()`, `file.hasLink()`, `/regex/.matches()`.
-- Встраивание баз и холстов в заметки: `![[Книги.base]]`, `![[Книги.base#Вид]]`, блок ```` ```base ````, `![[Доска.canvas]]` — в Live Preview и в чтении.
-- **Разделение окна**: кнопки «Разделить вправо / вниз» над вкладками (и команды в Ctrl+P); у каждой панели свои вкладки и история, границу между панелями можно тянуть мышью; панель закрывается крестиком или вместе с последней вкладкой. Файл открывается в той панели, где вы щёлкнули последней; правая панель (ссылки, оглавление) и строка состояния — про неё же. Раскладка сохраняется.
-- **Формулы** `$…$` и `$$…$$` (LaTeX, через KaTeX) и **диаграммы Mermaid** в блоке ```` ```mermaid ```` — в Live Preview и в чтении. «$5 и $10» остаются текстом, ошибка в формуле подсвечивается красным.
-- **История версий** (значок часов в шапке файла или Ctrl+P → «История версий файла»): последние 5 изменений файла с автором и временем; изменение — это правки одного человека подряд (до паузы в 2 минуты или пока файл не тронет другой). По щелчку — разница как в GitHub: удалённые строки красным, добавленные зелёным, вокруг по 3 строки. Можно вернуть файл к состоянию до любого из изменений. Хранится на сервере, нужен сервер с этой версией кода.
-- **Общая корзина** (значок корзины слева): удалённые файлы — заметки, холсты, базы и вложения — с тем, кто и когда удалил; восстановление возвращает файл всем вместе с содержимым. Туда же попадают файлы, удалённые другой программой. Записи старше 30 дней убираются сами.
-- Своя строка заголовка; на Windows системные кнопки окна в цветах темы (с меню Snap Layouts).
-- Горячие клавиши: Ctrl+N, Ctrl+O, Ctrl+P, Ctrl+Shift+F, Ctrl+F / Ctrl+H (поиск и замена в заметке), Ctrl+Shift+K (удалить строку), Ctrl+G (граф), Ctrl+E, F2 (переименовать), Alt+D, Alt+T, Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H (выделение), Ctrl+Shift+S (зачёркивание), Ctrl+= / Ctrl+− / Ctrl+0 (масштаб), Ctrl+R (перезагрузить окно), F12 (инструменты разработчика).
-- Внешний вид (⚙): тема, шрифт текста и моноширинный, размер шрифта, ширина строки.
+- Real-time collaborative editing of a note, with colleagues' cursors and names.
+- Who is online and in which note (avatars in the list and in the status bar).
+- A folder on disk: colleagues' edits are written to `.md` files; files changed by another program (Obsidian, git, an editor) are picked up and sent to everyone.
+- Offline work: edits are saved locally and merged without conflicts when you reconnect.
+- Create, rename and delete notes; the first load of an existing folder.
+- **Live Preview**: headings, **bold**, *italic*, ~~strikethrough~~, ==highlight==, `<u>underline</u>`, `code`, quotes, lists, task checkboxes, rules, tables, callout blocks, tags, `%%comments%%`, syntax-highlighted code blocks, and images by link. Markup shows only where the cursor is. There is a source mode and a reading mode (Ctrl+E).
+- **Properties** (frontmatter), with a panel like Obsidian's: text, numbers, dates with a calendar, checkboxes, lists and tag chips; add (Ctrl+;), rename, delete.
+- **Links** `[[note]]`, `[[note|text]]`, `[[note#heading]]`: autocomplete after `[[`, click to follow (in source mode, Ctrl+click), clicking a missing note creates it; the number of backlinks is in the status bar.
+- **Graph**, global and local (around a note, with depth): filters (search, tags, only existing notes, orphans), colour groups, arrows, node size, link thickness, forces.
+- **Rename** a note or folder and all links to it are updated in every note (keeping `#heading` and `|alias`).
+- **Folder tree**: drag a note into a folder, rename a folder by double-clicking, create a note inside a folder; empty folders are removed from disk.
+- **Search** (Ctrl+Shift+F) with Obsidian syntax: words, `"phrase"`, `-exclude`, `OR`, `file:`, `path:`, `content:`, `tag:`, `line:`, `section:`, `task:`, `task-todo:`, `task-done:`, `match-case:`, `[property]`, `[property:value]`, `/regex/`. Each result shows the matching lines.
+- **Quick switcher** (Ctrl+O, Shift+Enter creates a note) and the **command palette** (Ctrl+P).
+- Panels: **tags** with counts, **backlinks** and **unlinked mentions** (with a "Link" button), **outgoing links**, and an **outline** that jumps to headings.
+- **Templates** (Alt+T): notes from a templates folder, with variables `{{title}}`, `{{date}}`, `{{time}}`, `{{date:D MMMM YYYY}}`; template properties are merged with the note's properties. Insert the current date and time.
+- **Daily notes** (Alt+D, calendar icon; if two people open "today" at the same moment, the server creates one note for both) and **unique notes** (`YYYYMMDDHHmm`). Folder, format and template are set in "Vault settings" (shared by the team).
+- **Bookmarks** (shared): notes and saved searches.
+- **Embeds** `![[Note]]`, `![[Note#Section]]`, `![[Note#^block]]`, shown in Live Preview and in reading mode, updated when the source changes.
+- **Hover preview** for links (in the editor, hold Ctrl).
+- **Attachments**: images, PDFs, audio and video in the vault folder sync to everyone (up to 50 MB per file). Paste from the clipboard or drag into a note; `![[picture.png|240]]`, `![[file.pdf#page=2]]`, `![](picture.png)`; files open from the tree. The server stores them by SHA-256 in the Durable Object (R2 is off on the account); after a download the hash is checked.
+- **Tabs**: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1…9. Ctrl+click or middle-click opens in a new tab. Each tab has its own history (Alt+← / Alt+→). Tabs can be dragged and are remembered.
+- **Canvases** (`.canvas`, Obsidian / JSON Canvas format): text cards with Markdown, notes and files from the vault (drag from the tree or from your computer), groups, arrows with labels, 6 colours. Double-click the canvas for a new card; drag from a card's edge to link (onto empty space, the link creates a new card). Shift+drag selects with a rectangle, the wheel scrolls, Ctrl+wheel zooms, Shift+1 shows everything, Delete, Ctrl+Z / Ctrl+Shift+Z. Each card is a separate record, so simultaneous edits to different cards don't clash. Colleagues' cursors are visible with their names.
+- **Bases** (`.base`, Obsidian Bases format): table, cards (with cover images) and list views; filters `and`/`or`/`not`, formulas, sorting (including by clicking a header), grouping, limits, summaries (sum, average, median, unique…); search within a view, copy to CSV, a new note in the base's folder. Double-clicking a cell changes the note's property. View settings are saved in the base's YAML; the "YAML" button opens the whole file. Obsidian formula language: `file.*`, `note.*`, `formula.*`, `this`, `if()`, `now()`, `today()`, `date()`, dates ± `"1 week"`, string, number and list methods (`filter`/`map`/`reduce`), `file.hasTag()`, `file.inFolder()`, `file.hasLink()`, `/regex/.matches()`.
+- Embedding bases and canvases in notes: `![[Books.base]]`, `![[Books.base#View]]`, a ```` ```base ```` block, `![[Board.canvas]]`, in Live Preview and in reading mode.
+- **Split view**: the buttons above the tabs split right or down (also in Ctrl+P). Each pane has its own tabs and history; the border between panes can be dragged; a pane closes with its X or with its last tab. A file opens in the pane you clicked last. The right panel (links, outline) and the status bar apply to that pane. The layout is saved.
+- **Formulas** `$…$` and `$$…$$` (LaTeX via KaTeX) and **Mermaid diagrams** in a ```` ```mermaid ```` block, in Live Preview and in reading mode. "$5 and $10" stays plain text, and a formula error is shown in red.
+- **Version history** (clock icon in the file header, or Ctrl+P → "File version history"): the last 5 changes to a file, with author and time. A change is one person's consecutive edits (until a 2-minute pause, or until someone else edits the file). Click one to see a diff like GitHub's: removed lines in red, added lines in green, with 3 lines of context. You can restore the file to its state before any of these changes. History is kept on the server, which must run this version of the code.
+- **Shared trash** (trash icon on the left): deleted files (notes, canvases, bases and attachments) with who deleted them and when. Restoring brings the file back for everyone with its contents. Files deleted by another program also end up here. Entries older than 30 days are removed automatically.
+- A custom title bar; on Windows, the window buttons take the theme colours (with Snap Layouts).
+- Shortcuts: Ctrl+N, Ctrl+O, Ctrl+P, Ctrl+Shift+F, Ctrl+F / Ctrl+H (find and replace in a note), Ctrl+Shift+K (delete line), Ctrl+G (graph), Ctrl+E, F2 (rename), Alt+D, Alt+T, Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H (highlight), Ctrl+Shift+S (strikethrough), Ctrl+= / Ctrl+− / Ctrl+0 (zoom), Ctrl+R (reload the window), F12 (developer tools).
+- Appearance (⚙): theme, text and monospace fonts, font size, line width.
 
-### Добавлено в версии 0.6 (все пункты P1 и P2 из FEATURES.md, кроме веб-версии)
+### Added in version 0.6 (all P1 and P2 items from FEATURES.md, except the web version)
 
-- **Файлы**: папки (в том числе пустые), дублирование, перемещение (в том числе нескольких файлов), контекстные меню файлов и папок, сортировка дерева, фильтр по пути, развернуть/свернуть всё, «показать текущий файл», исключённые файлы, место для новых заметок и вложений, формат ссылок, шаблон новой заметки, «Перестроить кэш», файлы всех типов (программы и скрипты не синхронизируются никогда), «кто правил последним».
-- **Закладки**: файлы, папки, поиски, заголовки, блоки, граф, ссылки; вложенные группы; перетаскивание.
-- **Окно**: закреплённые вкладки, Ctrl+Shift+T, перенос вкладок между панелями, вкладки стопкой, Ctrl+Alt+щелчок — в новой панели, отдельные окна, раскладки (сохранить/открыть/удалить), боковые панели перетаскиваются между сторонами, настраиваемая лента кнопок.
-- **Редактор**: сворачивание заголовков и списков, номера строк, направляющие, умные списки, вставка HTML как Markdown, slash-команды «/», Vim, RTL, несколько курсоров (Alt+щелчок), правка таблиц правым щелчком, цветные выделения `==🔴…==`, сноски, YouTube/X/Vimeo через `![](url)`, `#invert`, свои типы callout, ссылки на заголовки и блоки (в том числе поиск по всему хранилищу `[[##` и `[[^^`), алиасы в подсказках, типы свойств на всё хранилище.
-- **Поиск и навигация**: скобки и подзапросы, `block:`, `ignore-case:`, `[свойство:null]`, сравнения `[свойство:<5]`, сортировка, недавние запросы, «объяснить запрос», блок ```` ```query ````; закреплённые и недавние команды; алиасы в быстром переходе.
-- **Панели**: дерево тегов с переименованием по всему хранилищу, все свойства с переименованием, оглавление с перетаскиванием разделов, сноски, комментарии, упоминания.
-- **Холсты**: меню карточек и связей, веб-страницы, базы и папки на холсте, выравнивание и раскладка, привязка к сетке, Alt-копия, экспорт в PNG, переход к группе.
-- **Базы**: фильтры «все/любое/ни одно» с вложенными группами, порядок и скрытие групп, Kanban, карта, сохранение CSV.
-- **Совместная работа**: комментарии на полях с ответами, @упоминания с уведомлениями, «следить за коллегой» (щелчок по аватару), пользователи «только чтение».
-- **Прочее**: слияние заметок и вынос выделенного, слайды, диктофон, экспорт в PDF, встроенный браузер, CSS-сниппеты, цветовые схемы и акцентный цвет, настраиваемые горячие клавиши, включение/выключение модулей, несколько хранилищ, ссылки `bedrock://open?file=…`, открытие `.md` вне хранилища, автообновление (нужен адрес https-папки в настройках), плагины команды ([PLUGINS.md](PLUGINS.md)), английский интерфейс (Настройки → Язык интерфейса).
+- **Files**: folders (including empty ones), duplicate, move (including several files at once), context menus for files and folders, tree sorting, path filter, expand/collapse all, "reveal current file", excluded files, a place for new notes and attachments, link format, a template for new notes, "Rebuild cache", all file types (programs and scripts are never synced), "who edited last".
+- **Bookmarks**: files, folders, searches, headings, blocks, graph, links; nested groups; drag and drop.
+- **Window**: pinned tabs, Ctrl+Shift+T, moving tabs between panes, stacked tabs, Ctrl+Alt+click opens in a new pane, separate windows, layouts (save, open, delete), side panels can move between sides, a configurable button ribbon.
+- **Editor**: folding of headings and lists, line numbers, guides, smart lists, pasting HTML as Markdown, "/" slash commands, Vim mode, RTL, multiple cursors (Alt+click), table editing from the right-click menu, coloured highlights `==🔴…==`, footnotes, YouTube/X/Vimeo via `![](url)`, `#invert`, custom callout types, links to headings and blocks (including search across the whole vault with `[[##` and `[[^^`), aliases in suggestions, property types across the vault.
+- **Search and navigation**: brackets and sub-queries, `block:`, `ignore-case:`, `[property:null]`, comparisons `[property:<5]`, sorting, recent queries, "explain query", a ```` ```query ```` block; pinned and recent commands; aliases in the quick switcher.
+- **Panels**: tag tree with rename across the vault, all properties with rename, outline with drag-to-reorder sections, footnotes, comments, mentions.
+- **Canvases**: menus for cards and links, web pages, bases and folders on a canvas, alignment and layout, snap to grid, Alt-copy, export to PNG, jump to a group.
+- **Bases**: filters "all / any / none" with nested groups, group order and hiding, Kanban, map, CSV export.
+- **Collaboration**: comments on the margin with replies, @mentions with notifications, "follow a colleague" (click their avatar), read-only users.
+- **Other**: merging notes and extracting a selection into a new note, slides, voice recorder, export to PDF, built-in browser, CSS snippets, colour schemes and accent colour, configurable shortcuts, turning modules on and off, several vaults, `bedrock://open?file=…` links, opening `.md` files from outside the vault, auto-update (needs an https folder address in settings), team plugins ([PLUGINS.md](PLUGINS.md), in Russian), English interface (Settings → Interface language).
 
-Сервер: публичный сайт из заметок (`/site/<хранилище>/`, включается в «Публикация»), REST API и MCP-сервер для Claude по токенам ([server/API.md](server/API.md)).
+Server: a public site built from notes (`/site/<vault>/`, enabled in "Publish"), a REST API and an MCP server for Claude, with tokens ([server/API.md](server/API.md), in Russian).
 
 ```powershell
-npm run token:add -w server -- имя
+npm run token:add -w server -- name
 ```
 
 ```powershell
-npm run user:add -w server -- имя --read-only
+npm run user:add -w server -- name --read-only
 ```
 
-Ключ только для некоторых хранилищ (без `--vaults` ключ открывает все хранилища на сервере):
+A key for some vaults only (without `--vaults`, a key opens every vault on the server):
 
 ```powershell
-npm run user:add -w server -- имя --vaults main,docs
+npm run user:add -w server -- name --vaults main,docs
 ```
 
-Публичный сайт кэшируется на краю Cloudflare на 60 секунд, чтобы посетители и поисковики не будили хранилище (у бесплатного тарифа суточный лимит). Поэтому после снятия заметки с публикации или установки пароля открытая версия видна ещё до минуты. Кэш работает только на своём домене; на `*.workers.dev` включите «Не показывать в поисковиках». Пароль сайта хранится как PBKDF2 с солью.
+The public site is cached at Cloudflare's edge for 60 seconds, so visitors and search engines don't wake the vault (the free plan has a daily limit). After you unpublish a note or set a password, the public version may stay visible for up to a minute. The cache works only on your own domain; on `*.workers.dev`, turn on "Hide from search engines". The site password is stored as PBKDF2 with a salt.
 
-«Сегодня» для записей через REST API и MCP — по часовому поясу команды (Настройки хранилища → «Часовой пояс команды»; первый подключившийся клиент записывает туда свой).
+"Today" for entries written through the REST API and MCP uses the team's time zone (Vault settings → "Team time zone"; the first client to connect sets it).
 
-## Устройство
+## Structure
 
-- `shared/` — протокол и клиент синхронизации (общие для приложения, сервера и тестов).
-- `server/` — Cloudflare Worker + Durable Object: одно хранилище = один объект со своей SQLite.
-- `app/` — Electron: `main` (диск, слежение за папкой), `preload` (мост к окну), `renderer` (React, CodeMirror 6, Yjs).
+- `shared/`: the protocol and sync client (shared by the app, the server and the tests).
+- `server/`: Cloudflare Worker + Durable Object. One vault = one object with its own SQLite.
+- `app/`: Electron. `main` (disk access, watching the folder), `preload` (the bridge to the window), `renderer` (React, CodeMirror 6, Yjs).
