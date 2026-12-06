@@ -773,8 +773,8 @@ details.callout > .callout-title { cursor: pointer; list-style: none; }
 
 .modal.wide { width: 540px; max-height: 86vh; overflow: auto; }
 .modal h3 { margin: 6px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--faint); }
-.modal-note { margin: -4px 0 0; font-size: 12.5px; }
-.setting small { display: block; font-size: 11.5px; margin-top: 1px; }
+.modal-note { margin: 0; font-size: 12.5px; line-height: 1.45; }
+.setting small { display: block; font-size: 11.5px; margin-top: 3px; line-height: 1.4; }
 
 /* ---------- tabs ---------- */
 .main { flex-direction: column; }
@@ -1062,7 +1062,7 @@ mark.search-hit { background: rgb(250 204 21 / 0.42); color: inherit; border-rad
 .type-btn { border: none; background: transparent; padding: 2px 5px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
 .type-btn:hover { background: var(--bg-soft); color: var(--text); }
 .settings-search { width: 220px; padding: 5px 9px; font-size: 12.5px; margin-left: auto; margin-right: 8px; }
-.hotkey-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
+.hotkey-toolbar { display: flex; gap: 8px; }
 .hotkey-toolbar .hotkey-filter { flex: 1; margin-bottom: 0; }
-.hotkey-presets { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+.hotkey-presets { display: flex; gap: 6px; flex-wrap: wrap; }
 .file-props-panel { padding: 6px 0; }

@@ -219,11 +219,10 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
             <button key={id} className={section === id ? 'is-on' : ''} onClick={() => setSection(id)}>{label}</button>
           ))}
         </nav>
-        <div ref={bodyRef}>
+        <div ref={bodyRef} className="settings-body">
           {section === 'appearance' && (
             <>
               <AppearanceSection />
-              <p className="muted modal-note">{tx("Настройки редактора ниже — ")}<Scope />{tx(": только на этом компьютере.")}</p>
               <EditorSettingsSection />
               <h3>{tx("Орфография")}</h3>
               <SpellcheckSection />

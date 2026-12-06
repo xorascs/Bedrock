@@ -2,11 +2,21 @@
 .scope { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 500; line-height: 16px; vertical-align: 1px; color: var(--muted); background: var(--bg-soft); white-space: nowrap; }
 .scope.shared { color: var(--accent-text); background: var(--accent-soft); }
 
-.settings-modal { width: 640px; }
-.settings-nav { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+.settings-modal { width: 640px; max-height: 86vh; overflow: hidden; }
+.settings-nav { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-shrink: 0; }
 .settings-nav button { background: none; border: 0; padding: 5px 10px; border-radius: var(--r-sm); color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .settings-nav button:hover { background: var(--bg-soft); color: var(--text); }
 .settings-nav button.is-on { background: var(--accent-soft); color: var(--accent-text); }
+.settings-body { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; overflow: auto; padding: 4px 4px 4px 0; }
+.settings-form { display: flex; flex-direction: column; gap: 14px; }
+.settings-body h3, .modal.wide > h3 { margin: 8px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }
+.settings-body > h3:first-child,
+.settings-body > .settings-form:first-child > h3:first-child,
+.settings-body > .modal-note:first-child + h3,
+.modal.wide > .modal-head + h3,
+.modal.wide > .modal-head + .modal-note + h3 { margin-top: 0; padding-top: 0; border-top: 0; }
+.settings-body .setting, .modal.wide .setting { padding: 2px 0; gap: 16px; }
+.settings-body .setting > span:first-child, .modal.wide .setting > span:first-child { line-height: 1.4; }
 .setting.setting-top { align-items: flex-start; }
 .row-actions { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 
@@ -23,7 +33,7 @@
 .snippet-css { min-height: 180px; resize: vertical; font-family: var(--font-mono); font-size: 12.5px; padding: 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--code-bg); color: var(--text); tab-size: 2; }
 
 .hotkey-filter { width: 100%; }
-.hotkey-list { display: flex; flex-direction: column; gap: 6px; }
+.hotkey-list { display: flex; flex-direction: column; gap: 10px; }
 .hotkey-row > span:first-child { font-size: 13.5px; }
 .hotkey-chip { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 8px; border-radius: var(--r-sm); background: var(--bg-soft); font-family: var(--font-mono); font-size: 12px; }
 .hotkey-chip button { display: inline-flex; padding: 2px; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 4px; }

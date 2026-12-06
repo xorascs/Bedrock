@@ -408,7 +408,7 @@ export function ServerSection() {
         </label>
       )}
       {form && (
-        <form onSubmit={save}>
+        <form className="settings-form" onSubmit={save}>
           <h3>{tx('Подключение')} <Scope /></h3>
           <label className="setting">
             <span>{tx('Адрес сервера')}<small className="muted">{tx('свой сервер: разверните папку server/ из репозитория Bedrock (README → «Свой сервер»)')}</small></span>

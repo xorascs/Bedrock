@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { type EditorSettings, setEditorSettings, useEditorSettings } from './editorSettings'
 import { RenderSettingsSection } from './RenderOptions'
+import { Scope } from './Settings'
 import { tx } from './i18n.ts'
 
 type Flag = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings]
@@ -26,6 +27,7 @@ export function EditorSettingsSection() {
   return (
     <>
       <h3>{tx("Редактор")}</h3>
+      <p className="muted modal-note">{tx("Настройки редактора ниже — ")}<Scope />{tx(": только на этом компьютере.")}</p>
       {select(
         tx('Новые вкладки открываются'),
         <select value={s.defaultView} onChange={(e) => setEditorSettings({ defaultView: e.target.value as EditorSettings['defaultView'] })}>
