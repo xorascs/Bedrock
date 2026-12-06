@@ -15,7 +15,8 @@
     "token:list": "node scripts/users.mjs token list",
     "google:add": "node scripts/users.mjs google add",
     "google:remove": "node scripts/users.mjs google remove",
-    "google:list": "node scripts/users.mjs google list"
+    "google:list": "node scripts/users.mjs google list",
+    "admin:set": "node scripts/users.mjs admin set"
   },
   "dependencies": {
     "@types/markdown-it": "^14.2.0",

@@ -6,6 +6,7 @@ export type { Prefs }
 export type Config = { vaultPath: string; serverUrl: string; vaultId: string; userName: string; accessKey?: string; hasAccessKey?: boolean; needsSignIn?: boolean; forgetKey?: boolean }
 /** The Google account of this computer; `available`: this build can sign in with Google. */
 export type AccountInfo = { available: boolean; account: { email: string; name: string } | null }
+export type AdminUser = { email: string; name: string; readOnly: boolean; vaults: string[]; source: 'secret' | 'panel' }
 /** A vault this computer knows (Manage vaults). `label` is the name shown in the switcher. */
 export type VaultInfo = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; hasAccessKey: boolean; active: boolean }
 export type UpdateStatus =
@@ -37,7 +38,11 @@ const api = {
   /** Signs out of Google and reloads every window. */
   signOut: (): Promise<void> => ipcRenderer.invoke('account:sign-out'),
   /** Who the server says we are on the active vault, or an error message. */
-  checkServer: (): Promise<{ name: string; readOnly: boolean } | string> => ipcRenderer.invoke('server:check'),
+  checkServer: (): Promise<{ name: string; readOnly: boolean; isAdmin?: boolean } | string> => ipcRenderer.invoke('server:check'),
+  /** Server owner admin panel: list, grant, or revoke Google access on the active server. */
+  adminListUsers: (): Promise<{ users: AdminUser[] } | string> => ipcRenderer.invoke('admin:list'),
+  adminAddUser: (user: { email: string; name: string; readOnly: boolean; vaults: string }): Promise<string | null> => ipcRenderer.invoke('admin:add', user),
+  adminRemoveUser: (email: string): Promise<string | null> => ipcRenderer.invoke('admin:remove', email),
 
   /** Several vaults: add (and switch to it), rename the label, remove from the list (files stay), switch (reloads the window). */
   listVaults: (): Promise<VaultInfo[]> => ipcRenderer.invoke('vaults:list'),

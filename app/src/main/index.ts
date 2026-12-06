@@ -297,10 +297,34 @@ ipcMain.handle('server:check', async () => {
     const res = await fetch(url, { headers: await authHeaders() })
     if (res.status === 401) return stored.account && !accessKey ? `Сервер не пускает ${stored.account.email}: попросите владельца добавить этот аккаунт` : 'Сервер не принял ключ доступа'
     if (!res.ok) return `Сервер ответил ${res.status}`
-    return (await res.json()) as { name: string; readOnly: boolean }
+    return (await res.json()) as { name: string; readOnly: boolean; isAdmin?: boolean }
   } catch {
     return 'Сервер недоступен'
   }
+})
+async function adminFetch(path: string, init: RequestInit = {}) {
+  if (!config) return { ok: false as const, error: 'Нет хранилища' }
+  try {
+    const url = new URL(path, config.serverUrl.replace(/^ws/, 'http'))
+    const res = await fetch(url, { ...init, headers: { ...(await authHeaders()), ...init.headers } })
+    const data = (await res.json().catch(() => null)) as { error?: string; users?: unknown } | null
+    if (!res.ok) return { ok: false as const, error: data?.error || `Сервер ответил ${res.status}` }
+    return { ok: true as const, data }
+  } catch {
+    return { ok: false as const, error: 'Сервер недоступен' }
+  }
+}
+ipcMain.handle('admin:list', async () => {
+  const r = await adminFetch('/admin/users')
+  return r.ok ? (r.data as { users: unknown[] }) : r.error
+})
+ipcMain.handle('admin:add', async (_e, user: { email: string; name: string; readOnly: boolean; vaults: string }) => {
+  const r = await adminFetch('/admin/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(user) })
+  return r.ok ? null : r.error
+})
+ipcMain.handle('admin:remove', async (_e, email: string) => {
+  const r = await adminFetch(`/admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
+  return r.ok ? null : r.error
 })
 /** Changes the active vault's connection (or adds the first vault). */
 ipcMain.handle('config:set', async (_e, next: Config) => {

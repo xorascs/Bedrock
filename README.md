@@ -77,6 +77,7 @@ Everything below is needed for your own copy: your own server, your own Google s
 5. **Let people in** (access keys, Google, or both):
    - Keys: `npm run user:add -w server -- alice`, which prints a key once.
    - Google: follow step 6 first, then `npm run google:add -w server -- alice alice@example.com`.
+   - **In-app Admin panel (for the owner):** `npm run admin:set -w server -- you@gmail.com` — adds an **Access management** section in **Settings → Server** so the owner can grant and revoke Google access without the CLI.
 6. **Google sign-in (optional).** In Google Cloud Console create a project, then open **Google Auth Platform**:
    - fill in the app name and support email, choose **External** as the audience, add a contact email and accept the policy;
    - under **Clients**, create a client of type **Desktop app** and copy its client ID and secret;

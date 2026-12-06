@@ -14,7 +14,7 @@ import {
   isEmptyUpdate,
 } from '../../shared/protocol.ts'
 import { handleApi, handleMcp, type Store } from './api.ts'
-import { authenticate } from './auth.ts'
+import { type AdminUser, authenticate, type DynamicUser, staticGoogleUsers, validateAdminUser } from './auth.ts'
 import { deadBlobHashes } from './blobs.ts'
 import { stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
@@ -67,6 +67,35 @@ export default {
     headers.delete('X-User') // the object trusts these: only set here, after authentication
     headers.delete('X-Role')
     const toVault = (vault: string) => env.VAULT.get(env.VAULT.idFromName(vault)).fetch(new Request(req, { headers }))
+    const adminStub = () => env.VAULT.get(env.VAULT.idFromName(':admin')) // ':' cannot match [\w-] vault routes
+    const lookupUser = async (email: string): Promise<DynamicUser | null> => {
+      const res = await adminStub().fetch(`https://admin/_admin/lookup?email=${encodeURIComponent(email)}`)
+      return res.ok ? ((await res.json()) as DynamicUser) : null
+    }
+
+    // Admin panel API: manage dynamic Google user whitelist (owner only via ADMIN_EMAILS secret).
+    if (pathname === '/admin/users') {
+      const who = await authenticate(req, env, 'USER_', undefined, lookupUser)
+      if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      if (!who.isAdmin) return Response.json({ error: 'Forbidden' }, { status: 403 })
+      if (req.method === 'GET') {
+        const dyn = (await (await adminStub().fetch('https://admin/_admin/users')).json()) as AdminUser[]
+        return Response.json({ users: [...staticGoogleUsers(env), ...dyn] })
+      }
+      if (req.method === 'POST') {
+        const check = validateAdminUser(await req.json().catch(() => null))
+        if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
+        await adminStub().fetch('https://admin/_admin/users', { method: 'POST', body: JSON.stringify(check.user) })
+        return Response.json({ ok: true })
+      }
+      if (req.method === 'DELETE') {
+        const email = new URL(req.url).searchParams.get('email')?.trim().toLowerCase() ?? ''
+        if (!email) return Response.json({ error: 'Bad email' }, { status: 400 })
+        await adminStub().fetch(`https://admin/_admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
+        return Response.json({ ok: true })
+      }
+      return new Response('Method not allowed', { status: 405 })
+    }
 
     // Public site: no key, the object decides what is published.
     const site = pathname.match(/^\/site\/([\w-]{1,64})(?:\/.*)?$/)
@@ -98,13 +127,13 @@ export default {
     if (!vault) return new Response('Not found', { status: 404 })
     // The app checks a sign-in here without waking the vault object.
     if (route[5]) {
-      const who = await authenticate(req, env, 'USER_', vault)
+      const who = await authenticate(req, env, 'USER_', vault, lookupUser)
       return who ? Response.json(who) : Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
     if (route[3] && req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
     if (route[4] && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
     if (!route[2] && !route[3] && !route[4] && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 })
-    const who = await authenticate(req, env, 'USER_', vault)
+    const who = await authenticate(req, env, 'USER_', vault, lookupUser)
     if (!who) return new Response('Unauthorized', { status: 401 })
     headers.set('X-User', who.name)
     if (who.readOnly) headers.set('X-Role', 'ro')
@@ -144,11 +173,14 @@ export class Vault extends DurableObject<Env> {
       'CREATE TABLE IF NOT EXISTS history (doc TEXT NOT NULL, seq INTEGER NOT NULL, author TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, PRIMARY KEY (doc, seq))',
     )
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blob_chunks (hash TEXT NOT NULL, i INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (hash, i))')
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS allowed_users (email TEXT PRIMARY KEY, name TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 0, vaults TEXT NOT NULL DEFAULT \'\', added_at INTEGER NOT NULL DEFAULT 0)')
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // keepalive without waking up
   }
 
   async fetch(req: Request): Promise<Response> {
-    const path = new URL(req.url).pathname
+    const url = new URL(req.url)
+    const path = url.pathname
+    if (path === '/_admin/lookup' || path === '/_admin/users') return this.adminRoute(req, url)
     const site = path.match(/^\/site\/([\w-]{1,64})(\/.*)?$/)
     if (site) return serveSite(req, site[2] ?? '', this.site(site[1]), (h) => this.readBlob(h), () => this.siteSecret())
     const api = path.match(/^\/(api|mcp)\/[\w-]{1,64}(?:\/(.+))?$/)
@@ -171,6 +203,45 @@ export class Vault extends DurableObject<Env> {
       if (ws !== server && peer?.awareness) server.send(encodeAwareness(peer.awareness))
     }
     return new Response(null, { status: 101, webSocket: client })
+  }
+
+  /** Internal admin user store (only called on the reserved ':admin' object after Worker auth). */
+  private async adminRoute(req: Request, url: URL): Promise<Response> {
+    const sql = this.ctx.storage.sql
+    const toUser = (r: { email: string; name: string; read_only: number; vaults: string }): AdminUser => ({
+      email: r.email,
+      name: r.name,
+      readOnly: !!r.read_only,
+      vaults: r.vaults ? r.vaults.split(',').filter(Boolean) : [],
+      source: 'panel',
+    })
+    if (url.pathname === '/_admin/lookup') {
+      const email = url.searchParams.get('email')?.toLowerCase() ?? ''
+      const row = sql.exec<{ email: string; name: string; read_only: number; vaults: string }>('SELECT email, name, read_only, vaults FROM allowed_users WHERE email = ?', email).toArray()[0]
+      return row ? Response.json(toUser(row)) : new Response(null, { status: 404 })
+    }
+    if (req.method === 'GET') {
+      const rows = sql.exec<{ email: string; name: string; read_only: number; vaults: string }>('SELECT email, name, read_only, vaults FROM allowed_users ORDER BY added_at DESC, email ASC').toArray()
+      return Response.json(rows.map(toUser))
+    }
+    if (req.method === 'POST') {
+      const u = (await req.json()) as { email: string; name: string; readOnly: boolean; vaults: string[] }
+      sql.exec(
+        'INSERT OR REPLACE INTO allowed_users (email, name, read_only, vaults, added_at) VALUES (?, ?, ?, ?, ?)',
+        u.email,
+        u.name,
+        u.readOnly ? 1 : 0,
+        u.vaults.join(','),
+        Date.now(),
+      )
+      return Response.json({ ok: true })
+    }
+    if (req.method === 'DELETE') {
+      const email = url.searchParams.get('email')?.toLowerCase() ?? ''
+      sql.exec('DELETE FROM allowed_users WHERE email = ?', email)
+      return Response.json({ ok: true })
+    }
+    return new Response('Method not allowed', { status: 405 })
   }
 
   /** GET / HEAD / PUT /v/<vault>/blob/<sha256>. Clients check the hash of what they download. */

@@ -8,6 +8,7 @@
 //   npm run google:add -w server -- alice alice@gmail.com [--read-only] [--vaults main]   lets this Google account sign in (secret GOOGLE_alice)
 //   npm run google:remove -w server -- alice
 //   npm run google:list -w server
+//   npm run admin:set -w server -- owner@gmail.com[,coowner@gmail.com]                    enables the in-app Admin panel for these Google emails (secret ADMIN_EMAILS)
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -28,6 +29,18 @@ const wrangler = fileURLToPath(new URL('../../node_modules/wrangler/bin/wrangler
 const cwd = fileURLToPath(new URL('..', import.meta.url))
 const run = (argv, input) =>
   spawnSync(process.execPath, [wrangler, ...argv], { cwd, input, encoding: 'utf8', stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } })
+
+if (kind === 'admin' && command === 'set') {
+  const emails = (name ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+  if (!emails.length || emails.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) {
+    console.error('Пример: npm run admin:set -w server -- owner@gmail.com')
+    process.exit(1)
+  }
+  const result = run(['secret', 'put', 'ADMIN_EMAILS'], emails.join(','))
+  if (result.status !== 0) process.exit(result.status ?? 1)
+  console.log(`\nАдмин-панель включена для: ${emails.join(', ')}.`)
+  process.exit(0)
+}
 
 if (command !== 'list' && !/^[A-Za-z0-9_]{1,40}$/.test(name ?? '')) {
   console.error(`Имя: латиница, цифры и _, до 40 символов. Пример: npm run ${kind}:add -w server -- alice`)

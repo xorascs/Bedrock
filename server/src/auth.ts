@@ -3,7 +3,51 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose'
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined
 let googleKeys: ReturnType<typeof createRemoteJWKSet> | undefined
 
-export type Who = { name: string; readOnly: boolean }
+export type Who = { name: string; readOnly: boolean; isAdmin?: boolean }
+export type DynamicUser = { name: string; readOnly: boolean; vaults: string[] }
+export type AdminUser = DynamicUser & { email: string; source: 'secret' | 'panel' }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const VAULT_RE = /^[\w-]{1,64}$/
+
+/** Lowercase admin emails from the ADMIN_EMAILS secret/var (comma-separated). */
+export function adminEmails(env: Env): Set<string> {
+  const raw = (env as { ADMIN_EMAILS?: string }).ADMIN_EMAILS ?? ''
+  return new Set(raw.split(',').map((s) => s.trim().toLowerCase()).filter((s) => EMAIL_RE.test(s)))
+}
+
+/** Static Google users configured via GOOGLE_* secrets and ADMIN_EMAILS (read-only in the admin panel). */
+export function staticGoogleUsers(env: Env): AdminUser[] {
+  const out: AdminUser[] = []
+  const seen = new Set<string>()
+  for (const [name, value] of Object.entries(env as unknown as Record<string, unknown>)) {
+    if (!name.startsWith('GOOGLE_') || name === 'GOOGLE_CLIENT_ID' || typeof value !== 'string') continue
+    const at = value.indexOf('@')
+    const k = parseKey(at < 0 ? value : value.slice(0, at) + '%' + value.slice(at + 1))
+    const email = k.hash.replace('%', '@')
+    seen.add(email)
+    out.push({ email, name: name.slice(7), readOnly: k.readOnly, vaults: k.vaults ?? [], source: 'secret' })
+  }
+  for (const email of adminEmails(env)) {
+    if (seen.has(email)) continue
+    out.push({ email, name: email.split('@')[0], readOnly: false, vaults: [], source: 'secret' })
+  }
+  return out
+}
+
+/** Validates a user payload submitted to POST /admin/users. */
+export function validateAdminUser(body: unknown): { ok: true; user: DynamicUser & { email: string } } | { ok: false; error: string } {
+  const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : null
+  const email = typeof b?.email === 'string' ? b.email.trim().toLowerCase() : ''
+  if (!EMAIL_RE.test(email) || email.length > 200) return { ok: false, error: 'Некорректный email' }
+  const rawName = typeof b?.name === 'string' ? b.name.trim() : ''
+  const name = (rawName || email.split('@')[0]).replace(/[\r\n\t]/g, '').slice(0, 40)
+  if (!name) return { ok: false, error: 'Укажите имя пользователя' }
+  const rawVaults = Array.isArray(b?.vaults) ? b.vaults : typeof b?.vaults === 'string' ? b.vaults.split(',') : []
+  const vaults = rawVaults.map((v) => String(v).trim()).filter(Boolean)
+  if (vaults.some((v) => !VAULT_RE.test(v))) return { ok: false, error: 'Некорректное имя хранилища (только латиница, цифры, _ и -)' }
+  return { ok: true, user: { email, name, readOnly: !!b?.readOnly, vaults } }
+}
 
 /**
  * Returns who is connecting, or null when the request must be refused. Checked in this order:
@@ -16,7 +60,13 @@ export type Who = { name: string; readOnly: boolean }
  * 4. local `wrangler dev` (DEV=1 in .dev.vars): the ?user= parameter (and ?ro=1).
  * A deployed Worker with none of these refuses everyone.
  */
-export async function authenticate(req: Request, env: Env, prefix: 'USER_' | 'TOKEN_' = 'USER_', vault?: string): Promise<Who | null> {
+export async function authenticate(
+  req: Request,
+  env: Env,
+  prefix: 'USER_' | 'TOKEN_' = 'USER_',
+  vault?: string,
+  lookup?: (email: string) => Promise<DynamicUser | null>,
+): Promise<Who | null> {
   if (prefix === 'USER_' && env.ACCESS_TEAM_DOMAIN && env.ACCESS_AUD) {
     const token = req.headers.get('Cf-Access-Jwt-Assertion')
     if (!token) return null
@@ -33,7 +83,7 @@ export async function authenticate(req: Request, env: Env, prefix: 'USER_' | 'TO
   const bearer = /^Bearer (\S+)$/.exec(req.headers.get('Authorization') ?? '')?.[1]
   if (prefix === 'USER_' && env.GOOGLE_CLIENT_ID && bearer?.split('.').length === 3) {
     googleKeys ??= createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'))
-    return googleUser(bearer, env, vault, googleKeys)
+    return googleUser(bearer, env, vault, googleKeys, lookup)
   }
 
   const keys = Object.entries(env as unknown as Record<string, unknown>).filter(
@@ -53,13 +103,23 @@ export async function authenticate(req: Request, env: Env, prefix: 'USER_' | 'TO
 
   if ((env as { DEV?: string }).DEV === '1') {
     const params = new URL(req.url).searchParams
-    return { name: params.get('user')?.slice(0, 64) || 'dev', readOnly: params.get('ro') === '1' }
+    return {
+      name: params.get('user')?.slice(0, 64) || 'dev',
+      readOnly: params.get('ro') === '1',
+      ...(params.get('admin') === '1' ? { isAdmin: true } : {}),
+    }
   }
   return null
 }
 
-/** Who a Google ID token belongs to, if its verified email is allowed (on this vault) by a GOOGLE_<name> secret. */
-export async function googleUser(token: string, env: Env, vault: string | undefined, keys: JWTVerifyGetKey): Promise<Who | null> {
+/** Who a Google ID token belongs to, if its verified email is allowed by GOOGLE_* secrets, ADMIN_EMAILS, or the dynamic list. */
+export async function googleUser(
+  token: string,
+  env: Env,
+  vault: string | undefined,
+  keys: JWTVerifyGetKey,
+  lookup?: (email: string) => Promise<DynamicUser | null>,
+): Promise<Who | null> {
   let email: string
   try {
     const { payload } = await jwtVerify(token, keys, {
@@ -71,12 +131,18 @@ export async function googleUser(token: string, env: Env, vault: string | undefi
   } catch {
     return null
   }
+  const isAdmin = adminEmails(env).has(email)
   for (const [name, value] of Object.entries(env as unknown as Record<string, unknown>)) {
     if (!name.startsWith('GOOGLE_') || name === 'GOOGLE_CLIENT_ID' || typeof value !== 'string') continue
     const at = value.indexOf('@')
     const k = parseKey(at < 0 ? value : value.slice(0, at) + '%' + value.slice(at + 1)) // the email's own @ is not the vault list
-    if (k.hash.replace('%', '@') === email && (!k.vaults || (vault !== undefined && k.vaults.includes(vault)))) return { name: name.slice(7), readOnly: k.readOnly }
+    if (k.hash.replace('%', '@') === email && (!k.vaults || (vault !== undefined && k.vaults.includes(vault)))) {
+      return { name: name.slice(7), readOnly: k.readOnly, ...(isAdmin ? { isAdmin: true } : {}) }
+    }
   }
+  if (isAdmin) return { name: email.split('@')[0], readOnly: false, isAdmin: true }
+  const dyn = lookup ? await lookup(email) : null
+  if (dyn && (!dyn.vaults.length || (vault !== undefined && dyn.vaults.includes(vault)))) return { name: dyn.name, readOnly: dyn.readOnly }
   return null
 }
 

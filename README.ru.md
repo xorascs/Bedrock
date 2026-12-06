@@ -76,7 +76,8 @@ $env:BEDROCK_PROFILE='bob'; npm run app
 4. **Направить приложение на свой сервер.** Задайте `VITE_DEFAULT_SERVER` в `app/.env.local` (см. [«Сборка для Windows»](#сборка-для-windows)). Без неё приложение при первом запуске спросит адрес сервера.
 5. **Впустить людей** (ключи доступа, Google или оба варианта):
    - ключи: `npm run user:add -w server -- alice`, ключ выводится один раз;
-   - Google: сначала шаг 6, затем `npm run google:add -w server -- alice alice@example.com`.
+   - Google: сначала шаг 6, затем `npm run google:add -w server -- alice alice@example.com`;
+   - **админ-панель в приложении (для владельца):** `npm run admin:set -w server -- you@gmail.com` — после этого в **Настройки → Сервер** у владельца появится раздел «Управление доступом», где можно выдавать и забирать доступ по Google email без CLI.
 6. **Вход через Google (необязательно).** В Google Cloud Console создайте проект и откройте **Google Auth Platform**:
    - укажите название приложения и почту поддержки, аудиторию выберите **External**, добавьте контактную почту и примите политику;
    - в разделе **Clients** создайте клиент типа **Desktop app** и скопируйте его ID и секрет;

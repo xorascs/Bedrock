@@ -1,10 +1,11 @@
 // Settings sections shown in the settings dialog (Appearance.tsx): snippets, hotkeys, core plugins, files and browser, updates.
 import { Plus, RotateCcw, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react'
-import type { AccountInfo, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
+import type { AccountInfo, AdminUser, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
 import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
 import { confirmDialog } from './ConfirmDialog'
+import { notify } from './notice'
 import { conflicts, displayHotkey, getOverrides, hotkeyFromEvent, hotkeysOf, normalizeHotkey, setHotkeys, subscribeHotkeys } from './hotkeys'
 import { Icon } from './Icon'
 import { renameSnippet, setSnippetEnabled, snippetMap, useEnabledSnippets, useSnippetMap } from './snippets'
@@ -324,9 +325,11 @@ export function ServerSection() {
   const [form, setForm] = useState<Config | null>(null)
   const [forgetKey, setForgetKey] = useState(false)
   const [status, setStatus] = useState('')
+  const [isAdmin, setIsAdmin] = useState(false)
   useEffect(() => {
     void window.bedrock.getAccount().then(setAccount)
     void window.bedrock.getConfig().then((c) => setForm(c && { ...c, accessKey: '' }))
+    void window.bedrock.checkServer().then((who) => setIsAdmin(typeof who !== 'string' && !!who.isAdmin))
   }, [])
   const field = (key: 'serverUrl' | 'vaultId' | 'userName' | 'accessKey') => ({
     value: form?.[key] ?? '',
@@ -403,6 +406,98 @@ export function ServerSection() {
           </div>
         </form>
       )}
+      {isAdmin && <AdminAccessSection />}
     </>
+  )
+}
+
+/** Server owner panel: grant and revoke Google access on this server without CLI. */
+function AdminAccessSection() {
+  const [users, setUsers] = useState<AdminUser[] | null>(null)
+  const [email, setEmail] = useState('')
+  const [name, setName] = useState('')
+  const [vaults, setVaults] = useState('')
+  const [readOnly, setReadOnly] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const load = async () => {
+    const res = await window.bedrock.adminListUsers()
+    if (typeof res === 'string') notify(tx(res))
+    else setUsers(res.users)
+  }
+  useEffect(() => void load(), [])
+
+  async function add(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    const err = await window.bedrock.adminAddUser({ email: email.trim(), name: name.trim(), readOnly, vaults: vaults.trim() })
+    setBusy(false)
+    if (err) return void notify(tx(err))
+    setEmail('')
+    setName('')
+    setVaults('')
+    setReadOnly(false)
+    notify(tx('Доступ выдан'), 'info')
+    await load()
+  }
+
+  async function remove(u: AdminUser) {
+    const ok = await confirmDialog({
+      title: tx('Забрать доступ?'),
+      message: tx('Забрать доступ у «{0}» ({1})? После переподключения вход на сервер закроется.', u.name, u.email),
+      confirmLabel: tx('Забрать'),
+      danger: true,
+    })
+    if (!ok) return
+    const err = await window.bedrock.adminRemoveUser(u.email)
+    if (err) return void notify(tx(err))
+    notify(tx('Доступ закрыт'), 'info')
+    await load()
+  }
+
+  return (
+    <div className="admin-section">
+      <h3>{tx('Управление доступом (Админ)')} <span className="scope shared">{tx('сервер')}</span></h3>
+      <p className="muted modal-note">{tx('Если ваш Google OAuth в режиме Testing, добавьте email также в Google Cloud → Audience → Test users.')}</p>
+      <div className="admin-list">
+        {users === null ? (
+          <p className="muted">{tx('Загрузка…')}</p>
+        ) : !users.length ? (
+          <p className="muted">{tx('Пока нет добавленных пользователей')}</p>
+        ) : (
+          users.map((u) => (
+            <div key={`${u.source}:${u.email}`} className="setting admin-user">
+              <span>
+                <strong>{u.name}</strong> <span className="muted">{u.email}</span>
+                {u.readOnly && <span className="scope">{tx('только чтение')}</span>}
+                {u.vaults.length > 0 && <span className="scope">{u.vaults.join(', ')}</span>}
+                {u.source === 'secret' && <span className="scope">{tx('секрет')}</span>}
+              </span>
+              {u.source === 'panel' && (
+                <button type="button" className="icon-btn" title={tx('Забрать доступ')} aria-label={tx('Забрать доступ')} onClick={() => void remove(u)}>
+                  <Icon icon={Trash2} />
+                </button>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+      <form className="admin-add" onSubmit={add}>
+        <div className="admin-grid">
+          <input type="email" placeholder={tx('Google email')} value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <input placeholder={tx('Имя (необязательно)')} value={name} onChange={(e) => setName(e.target.value)} />
+          <input placeholder={tx('Хранилища (пусто = все)')} value={vaults} onChange={(e) => setVaults(e.target.value)} />
+        </div>
+        <div className="setting">
+          <label className="admin-check">
+            <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
+            {tx('Только чтение')}
+          </label>
+          <button type="submit" className="btn-primary" disabled={busy}>
+            <Icon icon={Plus} /> {tx('Выдать доступ')}
+          </button>
+        </div>
+      </form>
+    </div>
   )
 }

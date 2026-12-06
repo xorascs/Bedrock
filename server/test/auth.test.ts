@@ -57,3 +57,22 @@ test('Google sign-in: a verified, allowed email names the user', async () => {
   assert.equal(await googleUser(await token({ email: 'eve@gmail.com', email_verified: true }), env, 'main', keys), null)
   assert.equal(await googleUser(await token({ email: 'alice@gmail.com', email_verified: true }, 'other-app'), env, 'main', keys), null)
 })
+
+test('Google admin and dynamic user whitelist: admins get isAdmin, panel users obey vault and readOnly limits', async () => {
+  const { generateKeyPair, SignJWT, exportJWK, createLocalJWKSet } = await import('jose')
+  const { googleUser, validateAdminUser } = await import('../src/auth.ts')
+  const { privateKey, publicKey } = await generateKeyPair('RS256')
+  const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), alg: 'RS256' }] })
+  const env = { GOOGLE_CLIENT_ID: 'app.apps.googleusercontent.com', ADMIN_EMAILS: 'Owner@Gmail.com' } as unknown as E
+  const token = (email: string) =>
+    new SignJWT({ email, email_verified: true }).setProtectedHeader({ alg: 'RS256' }).setIssuer('https://accounts.google.com').setAudience('app.apps.googleusercontent.com').setExpirationTime('1h').sign(privateKey)
+  const lookup = async (email: string) => (email === 'guest@gmail.com' ? { name: 'guest', readOnly: true, vaults: ['docs'] } : null)
+  assert.deepEqual(await googleUser(await token('owner@gmail.com'), env, 'main', keys, lookup), { name: 'owner', readOnly: false, isAdmin: true })
+  assert.deepEqual(await googleUser(await token('guest@gmail.com'), env, 'docs', keys, lookup), { name: 'guest', readOnly: true })
+  assert.equal(await googleUser(await token('guest@gmail.com'), env, 'main', keys, lookup), null)
+  assert.equal(validateAdminUser({ email: 'bad' }).ok, false)
+  assert.deepEqual(validateAdminUser({ email: '  Alex@Gmail.com ', name: '', readOnly: true, vaults: 'main, docs' }), {
+    ok: true,
+    user: { email: 'alex@gmail.com', name: 'alex', readOnly: true, vaults: ['main', 'docs'] },
+  })
+})
