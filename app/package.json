@@ -58,7 +58,7 @@
     "yjs": "^13.6.33"
   },
   "productName": "Bedrock",
-  "version": "0.7.7",
+  "version": "0.8.0",
   "description": "Совместные заметки в стиле Obsidian",
   "author": "Bedrock",
   "dependencies": {
