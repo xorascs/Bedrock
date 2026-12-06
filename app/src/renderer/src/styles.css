@@ -279,9 +279,77 @@ input[type='checkbox'], input[type='range'], input[type='color'] { accent-color:
 .editor.source .cm-activeLine { background: var(--bg-soft); }
 .editor .cm-cursor { border-left: 2px solid var(--accent); }
 .editor .cm-selectionBackground, .editor .cm-focused .cm-selectionBackground { background: color-mix(in srgb, var(--accent) 22%, transparent) !important; }
-.editor .cm-searchMatch { background: var(--highlight); }
-.editor .cm-panels { background: var(--bg-side); color: var(--text); border-color: var(--border); }
-.editor .cm-panels input, .editor .cm-panels button { font-size: 12px; }
+.editor .cm-searchMatch { background: var(--highlight); border-radius: 3px; }
+.editor .cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 34%, var(--highlight)); box-shadow: inset 0 0 0 1px var(--accent); border-radius: 3px; }
+.editor .cm-panels { background: transparent; color: var(--text); border: 0; z-index: 5; }
+.editor .cm-panels.cm-panels-top { position: sticky; top: 0; border-bottom: 0; pointer-events: none; padding: 0 0 8px; }
+.editor .cm-panel.bd-search {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  font: 13px/1.4 var(--font-interface);
+  animation: rise var(--m-panel) var(--ease);
+}
+.bd-search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bd-search-replace { display: none; }
+.bd-search.has-replace .bd-search-replace { display: flex; }
+.bd-search-toggle, .bd-search-spacer { width: 26px; height: 26px; flex: none; justify-content: center; padding: 0; }
+.bd-search-toggle .icon { transition: transform var(--m-in) var(--ease); }
+.bd-search.has-replace .bd-search-toggle .icon { transform: rotate(90deg); }
+.bd-search-field {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  transition: border-color var(--m-out) var(--ease), box-shadow var(--m-out) var(--ease);
+}
+.bd-search-field:hover { border-color: var(--border-strong); }
+.bd-search-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+.bd-search-field.is-error { border-color: var(--danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 20%, transparent); }
+.bd-search-icon { display: flex; color: var(--faint); flex: none; }
+.bd-search-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.bd-search-field input::placeholder { color: var(--faint); }
+.bd-search-count { font: 11.5px/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; flex: none; }
+.bd-search-count.is-empty { color: var(--danger-text); }
+.bd-search-flags, .bd-search-actions { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.bd-search-flag {
+  height: 28px;
+  min-width: 28px;
+  justify-content: center;
+  padding: 0 6px;
+  font: 500 12px/1 var(--font-mono);
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+}
+.bd-search-flag:hover { color: var(--text); background: var(--bg-soft); border-color: var(--border); }
+.bd-search-flag.is-on { color: var(--accent-text); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.bd-search-nav, .bd-search-close { width: 28px; height: 28px; justify-content: center; padding: 0; }
+.bd-search-text { height: 28px; padding: 0 10px; font-size: 12.5px; color: var(--text); background: var(--bg-side); border: 1px solid var(--border); }
+.bd-search-text:hover { background: var(--bg-soft); border-color: var(--border-strong); }
+.bd-search button:disabled { opacity: 0.4; pointer-events: none; }
 .cm-tooltip { background: var(--surface) !important; border: 1px solid var(--border) !important; border-radius: var(--r-sm); box-shadow: var(--shadow); overflow: hidden; }
 .cm-tooltip-autocomplete ul li[aria-selected] { background: var(--accent-soft) !important; color: var(--accent-text) !important; }
 

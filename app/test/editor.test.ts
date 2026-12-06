@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { SearchQuery } from '@codemirror/search'
+import { countMatches } from '../src/renderer/src/searchPanel.ts'
 import { CompletionContext } from '@codemirror/autocomplete'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { codeFolding, ensureSyntaxTree, foldedRanges, indentUnit } from '@codemirror/language'
@@ -94,4 +96,13 @@ test('slash commands open at a line start or after a space', () => {
 
 test('pasted lists keep Obsidian spacing and numbering', () => {
   assert.equal(htmlToMarkdown('<ol start="3"><li>a<ul><li>b</li></ul></li><li>c</li></ol>'), '3. a\n   - b\n4. c')
+})
+
+test('search panel match counter tracks total, active match, flags, and invalid regex', () => {
+  const doc = 'Alpha alpha ALPHA beta'
+  const state = EditorState.create({ doc, selection: { anchor: 6, head: 11 } })
+  assert.deepEqual(countMatches(state, new SearchQuery({ search: 'alpha' })), { current: 2, total: 3, capped: false })
+  assert.deepEqual(countMatches(state, new SearchQuery({ search: 'alpha', caseSensitive: true })), { current: 1, total: 1, capped: false })
+  assert.deepEqual(countMatches(state, new SearchQuery({ search: 'alp', wholeWord: true })), { current: 0, total: 0, capped: false })
+  assert.deepEqual(countMatches(state, new SearchQuery({ search: '[invalid', regexp: true })), { current: 0, total: 0, capped: false })
 })

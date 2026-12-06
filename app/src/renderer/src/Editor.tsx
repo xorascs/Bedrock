@@ -31,6 +31,7 @@ import { htmlPaste } from './paste'
 import { readFrontmatter } from './properties'
 import { commentButton, comments, mentionCompletion } from './collabEditor'
 import { onPluginEditorExtensions, pluginEditorExtensions } from './plugins'
+import { createSearchPanel } from './searchPanel'
 import { slashCompletion } from './slash'
 import { markdownPairs, smartListKeymap } from './smartLists'
 import './editor-extra.css'
@@ -76,9 +77,9 @@ const PHRASES = EditorState.phrases.of({
 /** Ctrl+H, as in Obsidian: the search panel with the cursor in the "replace with" field. */
 const openReplace = (view: EditorView) => {
   openSearchPanel(view) // the panel is in the DOM once this returns
-  const replace = view.dom.querySelector<HTMLInputElement>('.cm-search input[name=replace]')
-  replace?.focus()
-  replace?.select()
+  view.dom.querySelector('.cm-search')?.dispatchEvent(new Event('bedrock:open-replace'))
+
+
   return true
 }
 
@@ -166,7 +167,7 @@ export function Editor({ id, doc, awareness, mode, host, notesKey, onView, comma
           crosshairCursor(),
           highlightActiveLine(),
           highlightSelectionMatches(),
-          search({ top: true }),
+          search({ top: true, createPanel: createSearchPanel }),
           PHRASES,
           // before the default keymap: Mod-i is italic here, not "select parent syntax"
           config.current.of(configure(settings, mode === 'live', readOnly, host, getCommands, doc, awareness)),
