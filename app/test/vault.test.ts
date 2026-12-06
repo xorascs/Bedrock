@@ -103,8 +103,13 @@ test('onClosing flushes and stops the sync client before closing the window', as
   vault.client.flush = () => (order.push('flush'), origFlush())
   vault.client.stop = () => (order.push('stop'), origStop())
   const beforeClose = closed
-  await closing!()
+  try {
+    await closing!()
+  } finally {
+    vault.client.flush = origFlush
+    vault.client.stop = origStop
+  }
   assert.equal(disk.get(pathOf(id)!), 'unsaved edit')
-  assert.deepEqual(order, ['flush', 'stop'])
+  assert.deepEqual(order, ['flush', 'stop', 'flush'])
   assert.equal(closed, beforeClose + 1)
 })

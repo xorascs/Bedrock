@@ -15,6 +15,7 @@ import {
 } from '../../shared/protocol.ts'
 import { handleApi, handleMcp, type Store } from './api.ts'
 import { authenticate } from './auth.ts'
+import { deadBlobHashes } from './blobs.ts'
 import { stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
 
@@ -52,10 +53,12 @@ const contentOf = (doc: Y.Doc) => (doc.share.has('nodes') || doc.share.has('edge
 
 // Attachments (images, PDF, audio, video) are stored by the SHA-256 of their bytes, in 1 MB rows (SQLite rows max out at 2 MB).
 // shortcut: kept in the vault object's SQLite because R2 is not enabled on the account; move to R2 if the vault outgrows
-// the Free plan's Durable Object storage. Unreferenced blobs are never deleted yet.
+// the Free plan's Durable Object storage.
 const MAX_BLOB = 50 * 1024 * 1024
 const CHUNK = 1024 * 1024
 const HASH = /^[0-9a-f]{64}$/
+const BLOB_GRACE_MS = 60 * 60_000 // never prune a freshly uploaded blob while its meta entry may still be in flight
+const BLOB_GC_MS = 60 * 60_000 // throttle GC during active editing (always runs when the last client disconnects)
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
@@ -117,6 +120,7 @@ export class Vault extends DurableObject<Env> {
   private docs = new Map<string, Y.Doc>() // documents edited since the object woke up
   private dirty = new Set<string>()
   private lastFlush = Date.now()
+  private lastBlobGc = 0
   private flushPlanned = false
   /** Docs whose connected clients were asked, since this object woke up, to resend edits that may not have been stored. */
   private recovered = new Set<string>()
@@ -132,7 +136,10 @@ export class Vault extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, state BLOB NOT NULL)')
-    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, chunks INTEGER NOT NULL)')
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, chunks INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT 0)')
+    if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(blobs)').toArray().some((c) => c.name === 'created')) {
+      ctx.storage.sql.exec('ALTER TABLE blobs ADD COLUMN created INTEGER NOT NULL DEFAULT 0')
+    }
     ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS history (doc TEXT NOT NULL, seq INTEGER NOT NULL, author TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, PRIMARY KEY (doc, seq))',
     )
@@ -180,15 +187,17 @@ export class Vault extends DurableObject<Env> {
     if (req.method === 'PUT') {
       if (meta) {
         await req.arrayBuffer() // answering before the body is read drops the connection
+        sql.exec('UPDATE blobs SET created = ? WHERE hash = ?', Date.now(), hash) // refresh grace window if re-uploaded
         return new Response(null, { status: 200 }) // the same bytes are already stored
       }
       if (Number(req.headers.get('Content-Length') ?? 0) > MAX_BLOB) return new Response('Too large', { status: 413 })
       const bytes = new Uint8Array(await req.arrayBuffer())
       if (!bytes.length || bytes.length > MAX_BLOB) return new Response('Bad size', { status: 413 })
       const chunks = Math.ceil(bytes.length / CHUNK)
+      const now = Date.now()
       this.ctx.storage.transactionSync(() => {
         for (let i = 0; i < chunks; i++) sql.exec('INSERT INTO blob_chunks (hash, i, data) VALUES (?, ?, ?)', hash, i, bytes.slice(i * CHUNK, (i + 1) * CHUNK).buffer)
-        sql.exec('INSERT INTO blobs (hash, size, chunks) VALUES (?, ?, ?)', hash, bytes.length, chunks)
+        sql.exec('INSERT INTO blobs (hash, size, chunks, created) VALUES (?, ?, ?, ?)', hash, bytes.length, chunks, now)
       })
       return new Response(null, { status: 201 })
     }
@@ -464,6 +473,7 @@ export class Vault extends DurableObject<Env> {
   }
 
   private flush(all = false) {
+    const metaDirty = this.dirty.has(META)
     for (const id of this.dirty) {
       const doc = this.docs.get(id)
       if (doc) this.ctx.storage.sql.exec('INSERT OR REPLACE INTO docs (id, state) VALUES (?, ?)', id, Y.encodeStateAsUpdate(doc).slice().buffer)
@@ -475,6 +485,28 @@ export class Vault extends DurableObject<Env> {
     this.dirty.clear()
     this.lastFlush = Date.now()
     this.flushPlanned = false
+    if (all || (metaDirty && this.lastFlush - this.lastBlobGc >= BLOB_GC_MS)) this.pruneBlobs()
+  }
+
+  /** Removes blobs no longer referenced by any active or trashed file once past the upload grace window. */
+  private pruneBlobs() {
+    const now = Date.now()
+    this.lastBlobGc = now
+    const sql = this.ctx.storage.sql
+    const cutoff = now - BLOB_GRACE_MS
+    const candidates = sql.exec<{ hash: string; created: number }>('SELECT hash, created FROM blobs WHERE created <= ?', cutoff).toArray()
+    if (!candidates.length) return
+    if (!this.docs.has(META) && !this.load(META)) return // never prune before META exists
+    const meta = this.open(META)
+    const refs = [...meta.getMap<FileEntry>('files').values(), ...meta.getMap<TrashEntry>('trash').values()]
+    const dead = deadBlobHashes(candidates, refs, cutoff)
+    if (!dead.length) return
+    this.ctx.storage.transactionSync(() => {
+      for (const hash of dead) {
+        sql.exec('DELETE FROM blob_chunks WHERE hash = ?', hash)
+        sql.exec('DELETE FROM blobs WHERE hash = ?', hash)
+      }
+    })
   }
 
   private disconnect(ws: WebSocket) {
