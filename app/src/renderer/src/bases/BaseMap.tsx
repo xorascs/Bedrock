@@ -25,7 +25,7 @@ export function BaseMap({ points, openPath, tiles }: { points: MapPoint[]; openP
       attribution: custom ? '' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
     }).addTo(m)
     const layer = L.layerGroup().addTo(m)
-    const accent = getComputedStyle(el.current!).getPropertyValue('--accent').trim() || '#7852ee'
+    const accent = getComputedStyle(el.current!).getPropertyValue('--accent').trim() || '#0d7480'
     const s = { map: m, layer, points: [] as MapPoint[], draw: () => {} }
     s.draw = () => {
       layer.clearLayers()

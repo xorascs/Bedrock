@@ -22,6 +22,7 @@ import { displayName, headings, linkTargets } from './links'
 import { enhance, type EmbedSource, mediaElement, renderMarkdown } from './markdown'
 import { Palette, type PaletteItem } from './Palette'
 import { DRAG } from './Panels'
+import { PdfViewer } from './PdfViewer'
 import { useDocVersion } from './useDoc'
 import { fileUrl, mediaKind, type Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -950,7 +951,7 @@ function WebPopover({ onAdd }: { onAdd: (url: string) => void }) {
       <label className="cv-col">{tx("Адрес веб-страницы")}
         <input autoFocus placeholder="https://…" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.blur()} />
       </label>
-      <button type="submit" disabled={!url.trim()}>{tx("Добавить")}</button>
+      <button className="btn-primary" type="submit" disabled={!url.trim()}>{tx("Добавить")}</button>
     </form>
   )
 }
@@ -970,7 +971,7 @@ function ExportPopover({ onExport }: { onExport: (o: { area: 'all' | 'visible'; 
         </select>
       </label>
       <label><input type="checkbox" checked={hideText} onChange={(e) => setHideText(e.target.checked)} />{tx(" Скрыть текст")}</label>
-      <button onClick={() => onExport({ area, scale, hideText })}>{tx("Сохранить PNG")}</button>
+      <button className="btn-primary" onClick={() => onExport({ area, scale, hideText })}>{tx("Сохранить PNG")}</button>
     </div>
   )
 }
@@ -996,10 +997,19 @@ function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardPr
     if (url && src && 'media' in src) media.current?.replaceChildren(mediaElement(url, src.media))
   }, [url]) // eslint-disable-line react-hooks/exhaustive-deps
   if (src && 'widget' in src && src.widget.kind === 'base') return <BaseCard id={src.id} vault={vault} view={node.subpath?.replace(/^#/, '') || undefined} open={open} openFile={openFile} setSubpath={setSubpath} />
+  if (src && 'widget' in src && src.widget.kind === 'pdf') {
+    return (
+      <>
+        <div className="cv-file-name">{displayName(node.file ?? '')}{node.subpath ?? ''}</div>
+        <div className="cv-nodrag cv-pdf-body"><PdfViewer path={src.widget.path} sub={src.widget.sub} embedded /></div>
+      </>
+    )
+  }
+  const interactiveMedia = !!(src && 'media' in src && (src.media === 'audio' || src.media === 'video'))
   return (
     <>
       <div className="cv-file-name">{displayName(node.file ?? '')}{node.subpath ?? ''}</div>
-      {!src ? <div className="cv-missing">{tx("Файл не найден")}</div> : 'markdown' in src ? <Markdown text={src.markdown} embed={embed} /> : 'widget' in src ? <div className="cv-missing">{tx("Холст: двойной щелчок — открыть")}</div> : <div className="cv-media" ref={media} />}
+      {!src ? <div className="cv-missing">{tx("Файл не найден")}</div> : 'markdown' in src ? <Markdown text={src.markdown} embed={embed} /> : 'widget' in src ? <div className="cv-missing">{tx("Холст: двойной щелчок — открыть")}</div> : <div className={`cv-media${interactiveMedia ? ' cv-nodrag' : ''}`} ref={media} />}
     </>
   )
 }
@@ -1226,7 +1236,7 @@ function groupBackground(n: CanvasNode): React.CSSProperties {
 /** The colour input's value: a card's hex colour, or the preset's colour as hex. */
 function hexOf(color?: string): string {
   const c = colorOf(color)
-  return c && /^#[0-9a-f]{6}$/i.test(c) ? c : '#7852ee'
+  return c && /^#[0-9a-f]{6}$/i.test(c) ? c : '#0d7480'
 }
 
 /** Vault pictures (bedrock-file:) as data: URLs while the PNG is drawn; returns the undo. */

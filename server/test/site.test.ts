@@ -95,3 +95,23 @@ test('the site renders math, diagrams, tasks, footnotes, block embeds, foldable 
   const titled = new Site({ base: '/s', settings: { enabled: true, includeFolders: ['/'] }, attachments: new Map(), notes: [{ path: 'Note.md', text: '# Note\nbody' }] })
   assert.equal(titled.page('Note')!.match(/<h1/g)!.length, 1) // its own "# Note" is the title
 })
+
+test('the published site uses Frost and slate tokens, styled login, and webm player metadata', async () => {
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('pass')))].map((b) => b.toString(16).padStart(2, '0')).join('')
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, title: 'Docs', includeFolders: ['/'], password: hash, theme: 'dark' },
+    attachments: new Map([['Voice.webm', 'a'.repeat(64)], ['Clip.opus', 'b'.repeat(64)]]),
+    notes: [{ path: 'Home.md', text: '# Home\n\n![[Voice.webm]]\n\n![[Clip.opus]]' }],
+  })
+  const page = site.page('Home')!
+  assert.doesNotMatch(page, /#7c3aed|#a78bfa/i)
+  assert.match(page, /--accent:light-dark\(#0d7480,#4cc2cd\)/)
+  assert.match(page, /<video controls playsinline preload="metadata" src="\/site\/v\/file\/a{64}" data-title="Voice\.webm" data-webm="1"><\/video>/)
+  assert.match(page, /<audio controls preload="metadata" src="\/site\/v\/file\/b{64}" data-title="Clip\.opus"><\/audio>/)
+  const loginRes = await serveSite(new Request('https://x/site/v/'), '/', site, () => null, async () => 'secret')
+  const loginHtml = await loginRes.text()
+  assert.equal(loginRes.status, 401)
+  assert.match(loginHtml, /class="login-shell"/)
+  assert.match(loginHtml, /\.login button\{/)
+})

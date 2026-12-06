@@ -46,11 +46,11 @@
 .palette li .grow { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; overflow: hidden; }
 
 .modal .choice-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.modal textarea { width: 100%; min-height: 90px; font: 13px var(--font-mono); }
+.modal textarea { width: 100%; min-height: 90px; font: 13px/1.5 var(--font-mono); resize: vertical; }
 .modal label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 
 .rec-indicator { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text); background: none; border: none; font: inherit; padding: 0; }
-.rec-indicator .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #d1495b; animation: rec-pulse 1.2s ease-in-out infinite; }
+.rec-indicator .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: rec-pulse 1.2s ease-in-out infinite; }
 @keyframes rec-pulse { 50% { opacity: 0.3; } }
 .rec-indicator button { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; color: inherit; font: inherit; padding: 0 2px; cursor: pointer; }
 .rec-indicator.is-paused .rec-dot { animation: none; opacity: 0.45; }

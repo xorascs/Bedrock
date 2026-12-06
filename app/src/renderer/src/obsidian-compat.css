@@ -1,11 +1,25 @@
 /* What Obsidian community plugins draw (Setting rows, modals, suggestions, views), in Bedrock's look. */
-.setting-item { gap: 16px; }
+.setting-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.setting-item:last-child { border-bottom: none; }
 .setting-item-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.setting-item-description { font-size: 12.5px; }
+.setting-item-name { font-size: 14px; font-weight: 500; color: var(--text); }
+.setting-item-description { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .setting-item-control { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.setting-item-control input[type='text'],
+.setting-item-control input[type='search'] { min-width: 180px; }
+.setting-item-control .dropdown { min-width: 150px; }
+.setting-item-control .slider { width: 160px; }
+.setting-item-heading { padding-top: 14px; }
 .setting-item-heading .setting-item-name { font-weight: 600; font-size: 15px; }
 .setting-item.is-disabled { opacity: 0.55; pointer-events: none; }
-.setting-item-control textarea { min-width: 240px; min-height: 70px; }
+.setting-item-control textarea { min-width: 240px; min-height: 70px; resize: vertical; }
 button.mod-cta { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 button.mod-warning { background: var(--danger); color: #fff; border-color: var(--danger); }
 .clickable-icon { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: none; background: transparent; color: var(--muted); cursor: pointer; border-radius: var(--r-sm); }

@@ -992,4 +992,12 @@ export const EN: Record<string, string> = {
   "Некорректный email": "Invalid email",
   "Укажите имя пользователя": "Enter a user name",
   "Некорректное имя хранилища (только латиница, цифры, _ и -)": "Invalid vault name (letters, digits, _ and - only)",
+  "Воспроизвести": "Play",
+  "Перемотка": "Seek",
+  "Скорость воспроизведения": "Playback speed",
+  "Без звука": "Mute",
+  "Включить звук": "Unmute",
+  "Громкость": "Volume",
+  "На весь экран": "Fullscreen",
+  "Выйти из полноэкранного режима": "Exit fullscreen",
 }

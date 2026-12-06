@@ -1,11 +1,14 @@
 .plugin-row { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .plugin-row .setting > span:first-child { display: flex; flex-direction: column; gap: 2px; }
 .plugin-row .setting > span:first-child > small { display: block; }
-.plugin-error { color: #d9364f; white-space: pre-wrap; }
+.plugin-error { color: var(--danger-text); white-space: pre-wrap; }
 .plugin-warn { color: var(--accent-text); }
 .plugin-settings { padding: 4px 0 4px 12px; border-left: 2px solid var(--border); }
 .plugin-warning p { margin: 0; line-height: 1.5; }
-.plugin-warning pre { max-height: 240px; overflow: auto; padding: 8px; background: var(--code-bg); border-radius: var(--r-sm); font: 12px var(--font-mono); white-space: pre-wrap; }
+.plugin-code { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 6px 10px; background: var(--bg-side); }
+.plugin-code > summary { display: flex; align-items: center; gap: 6px; list-style: none; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--muted); }
+.plugin-code > summary:hover { color: var(--text); }
+.plugin-warning pre { max-height: 240px; overflow: auto; margin: 8px 0 0; padding: 10px; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; }
 .plugin-warning .row-actions { justify-content: flex-end; }
 .plugin-element { min-height: 0; }
 .plugin-status { display: inline-flex; align-items: center; gap: 10px; }

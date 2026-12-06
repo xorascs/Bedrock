@@ -1,4 +1,5 @@
 // Fullscreen image lightbox (Obsidian 1.13+): click image to inspect with wheel zoom, drag pan, and Esc to close.
+import { createElement, X, ZoomIn, ZoomOut } from 'lucide'
 import { tx } from './i18n.ts'
 
 let current: HTMLElement | null = null
@@ -39,20 +40,21 @@ export function openImageLightbox(src: string, alt = '') {
     apply()
   }
 
-  const btn = (label: string, title: string, onClick: () => void) => {
+  const btn = (content: string | SVGElement, title: string, onClick: () => void) => {
     const b = document.createElement('button')
     b.type = 'button'
-    b.textContent = label
+    b.append(content)
     b.title = title
+    b.setAttribute('aria-label', title)
     b.onclick = (e) => (e.stopPropagation(), onClick())
     return b
   }
   bar.append(
-    btn('−', tx('Уменьшить'), () => setZoom(scale / 1.25)),
+    btn(createElement(ZoomOut, { width: 15, height: 15, 'stroke-width': 1.9 }), tx('Уменьшить'), () => setZoom(scale / 1.25)),
     pct,
-    btn('+', tx('Увеличить'), () => setZoom(scale * 1.25)),
+    btn(createElement(ZoomIn, { width: 15, height: 15, 'stroke-width': 1.9 }), tx('Увеличить'), () => setZoom(scale * 1.25)),
     btn('1:1', tx('Сбросить масштаб'), () => setZoom(1)),
-    btn('×', tx('Закрыть'), close),
+    btn(createElement(X, { width: 15, height: 15, 'stroke-width': 1.9 }), tx('Закрыть'), close),
   )
 
   function close() {

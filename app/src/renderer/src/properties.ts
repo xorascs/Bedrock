@@ -1,5 +1,5 @@
 // Frontmatter (YAML between --- lines at the top of a note) shown and edited as a properties table.
-import { Calendar, CalendarArrowUp, Clock, createElement, ExternalLink, Hash, type IconNode, List, SquareCheck, Tags, Text } from 'lucide'
+import { Calendar, CalendarArrowUp, Clock, createElement, ExternalLink, Hash, type IconNode, List, SquareCheck, Tags, Text, X } from 'lucide'
 import { isMap, isScalar, parseDocument, Scalar } from 'yaml'
 import { convertValue, kindFor, PROPERTY_KINDS, type PropertyKind, propertyType, setPropertyType } from './propertyTypes.ts'
 import { tx } from './i18n.ts'
@@ -308,7 +308,9 @@ function valueEditor(
       } else {
         chip.append(kind === 'tags' ? item.replace(/^#/, '') : item)
       }
-      const x = el('button', 'chip-remove', '×') as HTMLButtonElement
+      const x = el('button', 'chip-remove') as HTMLButtonElement
+      x.setAttribute('aria-label', tx('Убрать'))
+      x.append(createElement(X, { width: 12, height: 12, 'stroke-width': 2 }))
       x.tabIndex = -1
       x.onclick = () => set(items.filter((_, j) => j !== i))
       chip.append(x)

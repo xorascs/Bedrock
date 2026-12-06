@@ -88,7 +88,7 @@ function setContent(path: string, doc: Y.Doc, next: string): boolean {
 export function mediaKind(path: string): Media | null {
   const ext = path.split('.').pop()!.toLowerCase()
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'].includes(ext)) return 'image'
-  if (['mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)) return 'audio'
+  if (['mp3', 'wav', 'm4a', 'ogg', 'flac', 'aac', 'opus', 'weba'].includes(ext)) return 'audio'
   if (['mp4', 'webm', 'mov', 'mkv', 'ogv', '3gp'].includes(ext)) return 'video'
   if (ext === 'pdf') return 'pdf'
   return null

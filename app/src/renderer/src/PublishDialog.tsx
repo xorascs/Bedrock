@@ -129,7 +129,7 @@ export function PublishDialog({ vault, siteUrl, onClose }: { vault: Vault; siteU
           <span>{s.password ? tx('Сайт закрыт паролем') : tx('Без пароля')}</span>
           <span className="publish-password">
             <input type="password" value={password} placeholder={s.password ? tx('Новый пароль') : tx('Пароль')} onChange={(e) => setPassword(e.target.value)} />
-            <button disabled={!password} onClick={() => void hashSitePassword(password).then((h) => (set('password', h), setPassword('')))}>{tx("Задать")}</button>
+            <button className="btn-primary" disabled={!password} onClick={() => void hashSitePassword(password).then((h) => (set('password', h), setPassword('')))}>{tx("Задать")}</button>
             {s.password && <button onClick={() => set('password', '')}>{tx("Убрать")}</button>}
           </span>
         </div>

@@ -171,11 +171,11 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
             if (Number.isInteger(n) && n >= 1) jumpToPage(n)
           }}
         />
-        <span className="muted" style={{ fontSize: 12 }}>/ {doc?.numPages ?? '…'}</span>
+        <span className="muted pdf-meta">/ {doc?.numPages ?? '…'}</span>
         <button title={tx('Следующая страница')} onClick={() => jumpToPage(page + 1)}><Icon icon={ChevronRight} size={14} /></button>
         <span className="spacer" />
         <button title={tx('Уменьшить')} onClick={() => setScale((s) => Math.max(0.5, +(s - 0.15).toFixed(2)))}><Icon icon={ZoomOut} size={14} /></button>
-        <span className="muted" style={{ fontSize: 12 }}>{Math.round(scale * 100)}%</span>
+        <span className="muted pdf-meta">{Math.round(scale * 100)}%</span>
         <button title={tx('Увеличить')} onClick={() => setScale((s) => Math.min(3, +(s + 0.15).toFixed(2)))}><Icon icon={ZoomIn} size={14} /></button>
         {!embedded && (
           <button className={twoUp ? 'is-on' : ''} title={twoUp ? tx('Одна страница') : tx('Две страницы')} onClick={() => setTwoUp(!twoUp)}>
@@ -204,7 +204,7 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
                 }
               }}
             />
-            {query.trim() && <span className="muted" style={{ fontSize: 11 }}>{searchHits.length ? `${hitIdx + 1}/${searchHits.length}` : '0'}</span>}
+            {query.trim() && <span className="muted pdf-hits">{searchHits.length ? `${hitIdx + 1}/${searchHits.length}` : '0'}</span>}
           </>
         )}
       </div>
@@ -225,7 +225,7 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
                         {o.title}
                       </button>
                     ))
-                  : <div className="muted" style={{ fontSize: 12, padding: 8 }}>{tx('Нет оглавления')}</div>}
+                  : <div className="muted pdf-empty">{tx('Нет оглавления')}</div>}
             </div>
           </div>
         )}
@@ -390,7 +390,7 @@ function PdfThumbnail({ doc, pageNum, active, onClick }: { doc: pdfjs.PDFDocumen
   return (
     <div className={`pdf-thumb${active ? ' is-active' : ''}`} onClick={onClick}>
       <canvas ref={canvasRef} />
-      <span className="muted" style={{ fontSize: 11 }}>{pageNum}</span>
+      <span className="muted pdf-thumb-num">{pageNum}</span>
     </div>
   )
 }

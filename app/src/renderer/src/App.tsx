@@ -1269,7 +1269,7 @@ function NameDialog({ title, placeholder, initial = '', onOk, onClose }: { title
           <button type="button" onClick={onClose} title={tx("Закрыть")} aria-label={tx("Закрыть")}><Icon icon={X} /></button>
         </div>
         <input autoFocus value={value} placeholder={placeholder} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && onClose()} />
-        <button type="submit" disabled={!value.trim()}>{tx("Сохранить")}</button>
+        <button className="btn-primary" type="submit" disabled={!value.trim()}>{tx("Сохранить")}</button>
       </form>
     </div>
   )

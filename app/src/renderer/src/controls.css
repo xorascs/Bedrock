@@ -1,0 +1,319 @@
+/* Unified Frost-and-slate form primitives: Checkbox, Toggle, Task statuses, Radio, Select, Color, Date/Number. */
+
+:root {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235d6b72' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --toggle-thumb: #ffffff;
+  --task-progress: #c46e0a;
+  --task-question: #1f6fb2;
+}
+
+:root[data-theme='dark'] {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ea9ae' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --toggle-thumb: #cddae0;
+  --task-progress: #e29a3b;
+  --task-question: #66b2f0;
+}
+
+/* ---------- custom checkbox (default for checklists, tables, properties, popovers) ---------- */
+:where(input[type='checkbox']) {
+  appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  vertical-align: -3px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color var(--m-out) var(--ease), border-color var(--m-out) var(--ease), box-shadow var(--m-out) var(--ease);
+}
+
+:where(input[type='checkbox']):hover:not(:disabled) {
+  border-color: var(--accent);
+  transition-duration: var(--m-in);
+}
+
+:where(input[type='checkbox']):checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+:where(input[type='checkbox'])::after {
+  content: '';
+  width: 11px;
+  height: 11px;
+  background: var(--accent-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: scale(0);
+  transition: transform var(--m-in) var(--ease);
+}
+
+:where(input[type='checkbox']):checked::after {
+  transform: scale(1);
+}
+
+:where(input[type='checkbox']):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---------- pill toggle switch (settings rows, graph options, Obsidian plugins) ---------- */
+.setting > input[type='checkbox'],
+.setting > .row-actions > input[type='checkbox'],
+.setting > .row-actions > label > input[type='checkbox'],
+.graph-row > input[type='checkbox'],
+input[type='checkbox'].checkbox-container {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-soft);
+  vertical-align: middle;
+}
+
+.setting > input[type='checkbox']:hover:not(:disabled),
+.setting > .row-actions > input[type='checkbox']:hover:not(:disabled),
+.setting > .row-actions > label > input[type='checkbox']:hover:not(:disabled),
+.graph-row > input[type='checkbox']:hover:not(:disabled),
+input[type='checkbox'].checkbox-container:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.setting > input[type='checkbox']:checked,
+.setting > .row-actions > input[type='checkbox']:checked,
+.setting > .row-actions > label > input[type='checkbox']:checked,
+.graph-row > input[type='checkbox']:checked,
+input[type='checkbox'].checkbox-container:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.setting > input[type='checkbox']:checked:hover:not(:disabled),
+.setting > .row-actions > input[type='checkbox']:checked:hover:not(:disabled),
+.setting > .row-actions > label > input[type='checkbox']:checked:hover:not(:disabled),
+.graph-row > input[type='checkbox']:checked:hover:not(:disabled),
+input[type='checkbox'].checkbox-container:checked:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: transparent;
+}
+
+.setting > input[type='checkbox']::after,
+.setting > .row-actions > input[type='checkbox']::after,
+.setting > .row-actions > label > input[type='checkbox']::after,
+.graph-row > input[type='checkbox']::after,
+input[type='checkbox'].checkbox-container::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--toggle-thumb);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.28);
+  -webkit-mask: none;
+  mask: none;
+  transform: translateX(0);
+  transition: transform var(--m-in) var(--ease), background-color var(--m-in) var(--ease);
+}
+
+.setting > input[type='checkbox']:checked::after,
+.setting > .row-actions > input[type='checkbox']:checked::after,
+.setting > .row-actions > label > input[type='checkbox']:checked::after,
+.graph-row > input[type='checkbox']:checked::after,
+input[type='checkbox'].checkbox-container:checked::after {
+  transform: translateX(16px);
+  background: var(--accent-ink);
+}
+
+/* ---------- Markdown task checkboxes with custom status glyphs ---------- */
+.task-checkbox {
+  width: 16px;
+  height: 16px;
+  margin: 0 8px 0 0;
+  vertical-align: -3px;
+}
+
+.task-checkbox[data-task='-'] {
+  background: var(--bg-soft);
+  border-color: var(--border-strong);
+}
+.task-checkbox[data-task='-']::after {
+  background: var(--muted);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+}
+
+.task-checkbox[data-task='/'] {
+  background: color-mix(in srgb, var(--task-progress) 18%, var(--surface));
+  border-color: var(--task-progress);
+}
+.task-checkbox[data-task='/']::after {
+  background: var(--task-progress);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M7 17 17 7'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M7 17 17 7'/%3E%3C/svg%3E");
+}
+
+.task-checkbox[data-task='?'] {
+  background: color-mix(in srgb, var(--task-question) 18%, var(--surface));
+  border-color: var(--task-question);
+}
+.task-checkbox[data-task='?']::after {
+  background: var(--task-question);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.5-3 4'/%3E%3Ccircle cx='12' cy='18' r='1' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.5-3 4'/%3E%3Ccircle cx='12' cy='18' r='1' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+}
+
+.task-checkbox[data-task='!'] {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.task-checkbox[data-task='!']::after {
+  background: var(--danger-ink);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M12 5v9'/%3E%3Ccircle cx='12' cy='18.5' r='1.2' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M12 5v9'/%3E%3Ccircle cx='12' cy='18.5' r='1.2' fill='%23000' stroke='none'/%3E%3C/svg%3E");
+}
+
+.task-checkbox[data-task='>'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.task-checkbox[data-task='>']::after {
+  background: var(--accent-text);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E");
+}
+
+/* ---------- custom radio button ---------- */
+:where(input[type='radio']) {
+  appearance: none;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  vertical-align: -3px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: background-color var(--m-out) var(--ease), border-color var(--m-out) var(--ease);
+}
+
+:where(input[type='radio']):hover:not(:disabled) {
+  border-color: var(--accent);
+  transition-duration: var(--m-in);
+}
+
+:where(input[type='radio']):checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+:where(input[type='radio'])::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-ink);
+  transform: scale(0);
+  transition: transform var(--m-in) var(--ease);
+}
+
+:where(input[type='radio']):checked::after {
+  transform: scale(1);
+}
+
+/* ---------- custom select (Lucide chevron, zero OS arrow) ---------- */
+:where(select) {
+  appearance: none;
+  padding-right: 30px;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+
+select option {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.view-head select,
+.cv-base-head select,
+.base-summary,
+.bf-head select,
+.bf-cond select {
+  padding-right: 24px;
+  background-position: right 6px center;
+  background-size: 13px 13px;
+}
+
+/* ---------- custom color picker swatch ---------- */
+:where(input[type='color']) {
+  appearance: none;
+  width: 28px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--m-out) var(--ease);
+}
+
+:where(input[type='color']):hover {
+  border-color: var(--accent);
+}
+
+:where(input[type='color'])::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+:where(input[type='color'])::-webkit-color-swatch {
+  border: none;
+  border-radius: calc(var(--r-sm) - 3px);
+}
+
+.accent-picker input[type='color'] {
+  width: 22px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+.accent-picker input[type='color']::-webkit-color-swatch {
+  border-radius: 50%;
+}
+
+/* ---------- date, datetime-local and number polish ---------- */
+:where(input[type='date'], input[type='datetime-local'], input[type='number']) {
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='date']::-webkit-calendar-picker-indicator,
+input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.65;
+  border-radius: 4px;
+  padding: 2px;
+  transition: opacity var(--m-out) var(--ease), background-color var(--m-out) var(--ease);
+}
+
+input[type='date']::-webkit-calendar-picker-indicator:hover,
+input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+  background-color: var(--bg-soft);
+}

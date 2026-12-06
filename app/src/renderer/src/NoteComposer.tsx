@@ -82,7 +82,7 @@ function NameDialog({ title, initial, onDone, onClose }: { title: string; initia
         <input autoFocus value={name} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
       </label>
       <div className="choice-row">
-        <button onClick={submit}>{tx("Создать")}</button>
+        <button className="btn-primary" onClick={submit}>{tx("Создать")}</button>
         <button onClick={onClose}>{tx("Отмена")}</button>
       </div>
     </Dialog>
@@ -115,7 +115,7 @@ function SettingsDialog({ vault, onClose }: { vault: Vault; onClose: () => void 
         </select>
       </label>
       <div className="choice-row">
-        <button onClick={save}>{tx("Сохранить")}</button>
+        <button className="btn-primary" onClick={save}>{tx("Сохранить")}</button>
         <button onClick={onClose}>{tx("Отмена")}</button>
       </div>
     </Dialog>
@@ -146,7 +146,7 @@ export function pickMergeTarget(ctx: AppCtx, sourceIds: string[]) {
           <Dialog title={tx("Объединить с «{0}»", item.label)} onClose={closeChoice}>
             <p className="modal-note muted">{tx("Исходные заметки уйдут в корзину, ссылки на них будут вести на «")}{item.label}».</p>
             <div className="choice-row">
-              <button autoFocus onClick={() => (closeChoice(), merge(item.id, 'append'))}>{tx("Добавить в конец")}</button>
+              <button className="btn-primary" autoFocus onClick={() => (closeChoice(), merge(item.id, 'append'))}>{tx("Добавить в конец")}</button>
               <button onClick={() => (closeChoice(), merge(item.id, 'prepend'))}>{tx("Добавить в начало")}</button>
               <button onClick={closeChoice}>{tx("Отмена")}</button>
             </div>

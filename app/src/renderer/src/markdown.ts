@@ -2,13 +2,14 @@
 import DOMPurify from 'dompurify'
 import { languages } from '@codemirror/language-data'
 import { classHighlighter, highlightTree } from '@lezer/highlight'
-import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, createElement, Flame, type IconNode, Info, List, Pencil, Quote, TriangleAlert, X, Zap } from 'lucide'
+import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, createElement, Flame, type IconNode, Info, List, Pencil, Quote, TriangleAlert, X, Zap, ZoomIn, ZoomOut } from 'lucide'
 import MarkdownIt from 'markdown-it'
 import footnote from 'markdown-it-footnote'
 import mark from 'markdown-it-mark'
 import { openImageLightbox } from './lightbox'
 import './markdown-extra.css'
 import { findInlineMath, renderMath } from './math'
+import { createMediaPlayer } from './mediaPlayer'
 import { renderSettings } from './renderSettings'
 import { colorHighlights, embedFrameUrl } from './syntaxExtras'
 import { tx } from './i18n.ts'
@@ -446,7 +447,7 @@ function watchMermaidTheme() {
   mermaidObserverStarted = true
   new MutationObserver(() => {
     for (const el of document.querySelectorAll<HTMLElement>('.mermaid-diagram[data-mermaid-source]')) {
-      if (el.closest('[data-theme="light"]')) continue
+      if (el.closest('.markdown-body[data-theme="light"]')) continue
       void renderMermaid(el, el.dataset.mermaidSource!)
     }
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -476,14 +477,67 @@ async function highlightCode(el: HTMLElement, lang: string, source: string) {
   }
 }
 
+/** Reads Bedrock's active CSS tokens to theme Mermaid diagrams cleanly without stock purple/blue defaults. */
+function mermaidThemeVariables(dark: boolean): Record<string, string | boolean> {
+  const css = getComputedStyle(document.documentElement)
+  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
+  const bg = dark ? v('--surface', '#1c2a31') : v('--surface', '#ffffff')
+  const bgSide = dark ? v('--bg-side', '#18242a') : v('--bg-side', '#eef2f4')
+  const bgSoft = dark ? v('--bg-soft', '#22323a') : v('--bg-soft', '#e3e9ec')
+  const text = dark ? v('--text', '#e6edf0') : v('--text', '#1f3038')
+  const muted = dark ? v('--muted', '#9ea9ae') : v('--muted', '#5d6b72')
+  const border = dark ? v('--border-strong', '#384a53') : v('--border-strong', '#c3ced3')
+  const accent = dark ? v('--accent', '#4cc2cd') : v('--accent', '#0d7480')
+  const accentSoft = dark ? v('--accent-soft', '#173c42') : v('--accent-soft', '#dbeef0')
+  const font = v('--font-text', "'Onest Variable', system-ui, sans-serif")
+  return {
+    darkMode: dark,
+    background: bg,
+    fontFamily: font,
+    primaryColor: accentSoft,
+    primaryTextColor: text,
+    primaryBorderColor: accent,
+    secondaryColor: bgSide,
+    secondaryTextColor: text,
+    secondaryBorderColor: border,
+    tertiaryColor: bgSoft,
+    tertiaryTextColor: text,
+    tertiaryBorderColor: border,
+    mainBkg: accentSoft,
+    nodeBorder: accent,
+    clusterBkg: bgSide,
+    clusterBorder: border,
+    lineColor: muted,
+    textColor: text,
+    titleColor: text,
+    edgeLabelBackground: bg,
+    actorBkg: accentSoft,
+    actorBorder: accent,
+    actorTextColor: text,
+    actorLineColor: border,
+    signalColor: text,
+    signalTextColor: text,
+    noteBkgColor: bgSoft,
+    noteBorderColor: border,
+    noteTextColor: text,
+  }
+}
+
 /** Mermaid is large: loaded the first time a note has a diagram. */
 async function renderMermaid(box: HTMLElement, source: string) {
   box.dataset.mermaidSource = source
   watchMermaidTheme()
   try {
     const { default: mermaid } = await import('mermaid')
-    const dark = !box.closest('[data-theme="light"]') && document.documentElement.dataset.theme === 'dark'
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--font-text)' })
+    const printLight = !!box.closest('.markdown-body[data-theme="light"]')
+    const dark = !printLight && document.documentElement.dataset.theme === 'dark'
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: 'base',
+      themeVariables: mermaidThemeVariables(dark),
+      fontFamily: 'var(--font-text)',
+    })
     const { svg } = await mermaid.render(`mermaid-${++mermaidId}`, source)
     const stage = document.createElement('div')
     stage.className = 'mermaid-stage'
@@ -496,7 +550,7 @@ async function renderMermaid(box: HTMLElement, source: string) {
         if (target) openLinkHandler?.(target)
       })
     }
-    if (box.closest('[data-theme="light"]')) {
+    if (printLight) {
       box.replaceChildren(stage)
       return
     }
@@ -511,19 +565,20 @@ async function renderMermaid(box: HTMLElement, source: string) {
     }
     const bar = document.createElement('div')
     bar.className = 'mermaid-controls'
-    const btn = (label: string, title: string, onClick: () => void) => {
+    const btn = (content: string | SVGElement, title: string, onClick: () => void) => {
       const b = document.createElement('button')
       b.type = 'button'
-      b.textContent = label
+      b.append(content)
       b.title = title
+      b.setAttribute('aria-label', title)
       b.onmousedown = (e) => e.stopPropagation()
       b.onclick = (e) => (e.stopPropagation(), onClick())
       return b
     }
     bar.append(
-      btn('−', tx('Уменьшить'), () => ((scale = Math.max(0.4, scale / 1.2)), apply())),
+      btn(createElement(ZoomOut, { width: 13, height: 13, 'stroke-width': 2 }), tx('Уменьшить'), () => ((scale = Math.max(0.4, scale / 1.2)), apply())),
       btn('100%', tx('Сбросить масштаб'), () => ((scale = 1), (txPos = 0), (tyPos = 0), apply())),
-      btn('+', tx('Увеличить'), () => ((scale = Math.min(4, scale * 1.2)), apply())),
+      btn(createElement(ZoomIn, { width: 13, height: 13, 'stroke-width': 2 }), tx('Увеличить'), () => ((scale = Math.min(4, scale * 1.2)), apply())),
     )
     const viewport = document.createElement('div')
     viewport.className = 'mermaid-viewport'
@@ -580,9 +635,5 @@ export function mediaElement(url: string, media: 'image' | 'audio' | 'video' | '
     if (height) frame.style.height = `${height}px`
     return frame
   }
-  const player = document.createElement(media)
-  player.src = url
-  player.controls = true
-  player.className = `attachment-${media}`
-  return player
+  return createMediaPlayer(url, media)
 }

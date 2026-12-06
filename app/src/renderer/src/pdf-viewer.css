@@ -19,6 +19,10 @@
   width: 140px; padding: 2px 6px; font-size: 12px;
   border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text);
 }
+.pdf-meta { font-size: 12px; font-variant-numeric: tabular-nums; }
+.pdf-hits { font-size: 11px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.pdf-empty { font-size: 12px; padding: 8px; }
+.pdf-thumb-num { font-size: 11px; font-variant-numeric: tabular-nums; }
 .pdf-body { display: flex; flex: 1; min-height: 0; position: relative; }
 .pdf-side {
   width: 200px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--bg-side);
@@ -46,9 +50,10 @@
   display: grid; grid-template-columns: repeat(2, max-content); justify-content: center; align-items: start;
 }
 .pdf-page-wrap {
-  position: relative; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14); background: #fff; flex-shrink: 0;
+  position: relative; box-shadow: var(--shadow); background: #fff; flex-shrink: 0; border-radius: 2px; overflow: hidden;
 }
 .pdf-page-wrap canvas { display: block; }
+:root[data-theme='dark'] .pdf-viewer.adapt-theme .pdf-page-wrap { background: var(--surface); }
 :root[data-theme='dark'] .pdf-viewer.adapt-theme .pdf-page-wrap canvas {
   filter: invert(0.88) hue-rotate(180deg) contrast(0.95);
 }
@@ -58,16 +63,17 @@
 .pdf-text-layer span {
   position: absolute; color: transparent; white-space: pre; transform-origin: 0% 0%; cursor: text;
 }
-.pdf-text-layer span::selection { background: rgb(59 130 246 / 0.32); }
-.pdf-text-layer span.pdf-sel-hit { background: rgb(250 204 21 / 0.45); border-radius: 2px; }
-.pdf-text-layer span.pdf-search-hit { background: rgb(249 115 22 / 0.4); border-radius: 2px; }
+.pdf-text-layer span::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+.pdf-text-layer span.pdf-sel-hit { background: color-mix(in srgb, var(--highlight) 80%, transparent); border-radius: 2px; }
+.pdf-text-layer span.pdf-search-hit { background: color-mix(in srgb, var(--accent) 36%, var(--highlight)); border-radius: 2px; }
 .pdf-quote-bar {
   position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 5;
   display: flex; gap: 6px; padding: 5px 10px; border-radius: 999px;
-  background: var(--surface); border: 1px solid var(--border-strong); box-shadow: 0 6px 20px rgba(0,0,0,0.18);
+  background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(12px);
+  border: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
 }
 .pdf-quote-bar button {
-  display: inline-flex; align-items: center; gap: 5px; border: none; background: var(--accent-soft);
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; background: var(--accent-soft);
   color: var(--accent-text); padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
 }
-.pdf-quote-bar button:hover { filter: brightness(0.95); }
+.pdf-quote-bar button:hover { background: color-mix(in srgb, var(--accent) 22%, var(--accent-soft)); border-color: color-mix(in srgb, var(--accent) 35%, transparent); transform: none; }

@@ -259,7 +259,7 @@ class RenderedWidget extends WidgetType {
     }
     div.onmousedown = (e) => {
       const target = e.target as HTMLElement
-      if (target.closest('.embed-widget, .cm-table-editor, .mermaid-viewport')) return
+      if (target.closest('.embed-widget, .bd-media, .cm-table-editor, .mermaid-viewport')) return
       const link = target.closest<HTMLElement>('a.internal-link')
       if (link) return this.host.open(link.dataset.target!)
       if (target.closest('a, summary')) return
@@ -416,7 +416,7 @@ class EmbedWidget extends WidgetType {
     }
     div.onmousedown = (e) => {
       const target = e.target as HTMLElement
-      if (target.closest('.embed-widget, .cm-img-resize, img.attachment-image')) return // embedded base/canvas or image lightbox/resize
+      if (target.closest('.embed-widget, .bd-media, .cm-img-resize, img.attachment-image')) return // embedded base/canvas, media player, or image lightbox/resize
       const link = target.closest<HTMLElement>('a.internal-link')
       if (link) return void (e.preventDefault(), this.host.open(link.dataset.target!))
       if (target.closest('a, summary')) return

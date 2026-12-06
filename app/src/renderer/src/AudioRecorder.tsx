@@ -1,6 +1,8 @@
 // Audio recorder: records the microphone (MediaRecorder, audio/webm) into an attachment and embeds it at the cursor.
+import { Pause, Play } from 'lucide'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { AppCtx, Command } from './appContext'
+import { Icon } from './Icon'
 import { formatDate } from './templates'
 import { notify } from './notice'
 import './views.css'
@@ -84,7 +86,7 @@ export function RecordingIndicator({ ctx }: { ctx: AppCtx }) {
   const s = elapsed()
   return (
     <span className={`rec-indicator${paused ? ' is-paused' : ''}`}>
-      <button title={paused ? tx("Продолжить запись") : tx("Приостановить запись")} aria-label={paused ? tx("Продолжить запись") : tx("Приостановить запись")} onClick={pause}>{paused ? '▶' : '❚❚'}</button>
+      <button title={paused ? tx("Продолжить запись") : tx("Приостановить запись")} aria-label={paused ? tx("Продолжить запись") : tx("Приостановить запись")} onClick={pause}><Icon icon={paused ? Play : Pause} size={12} /></button>
       <button title={tx("Остановить запись")} aria-label={tx("Остановить запись")} onClick={() => void toggle(ctx)}>
         <span className="rec-dot" />
         {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}

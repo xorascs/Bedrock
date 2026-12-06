@@ -1,6 +1,6 @@
 // Collaboration panels: comments of the active note, mentions of the current user, and the "following" indicator.
 import { EditorView } from '@codemirror/view'
-import { AtSign, MessageSquare } from 'lucide'
+import { AtSign, MessageSquare, X } from 'lucide'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 import type { AppCtx, Command, SidePanel } from './appContext'
@@ -8,6 +8,7 @@ import { commentUi, startComment, subscribeCommentUi, updateCommentUi } from './
 import { addThread, type Placed, removeReply, removeThread, reply, setResolved, threads } from './comments'
 import { confirmDialog } from './ConfirmDialog'
 import { stopFollow, useFollow } from './follow'
+import { Icon } from './Icon'
 import { filterPeople, knownPeople, mentionItems, mentionText, type Person, setMentionOpener, setUnread, subscribeUnread, typedMention, unread } from './mentions'
 import { useDocVersion } from './useDoc'
 import { docKind } from './vault'
@@ -130,7 +131,7 @@ function Post({ author, color, at, text, onDelete }: { author: string; color: st
         <span className="comment-author" style={{ color }}>{author}</span>
         <span className="muted">{when(at)}</span>
         {onDelete && (
-          <button className="comment-delete" title={tx("Удалить ответ")} onClick={(e) => (e.stopPropagation(), onDelete())}>×</button>
+          <button className="comment-delete" title={tx("Удалить ответ")} aria-label={tx("Удалить ответ")} onClick={(e) => (e.stopPropagation(), onDelete())}><Icon icon={X} size={13} /></button>
         )}
       </div>
       <div className="comment-text">{text}</div>

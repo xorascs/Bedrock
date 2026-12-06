@@ -1,5 +1,5 @@
 // React side of team plugins: Settings → Plugins, hosts for plugin-drawn DOM (panels, status bar, settings), toasts.
-import { X } from 'lucide'
+import { ChevronRight, X } from 'lucide'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
@@ -174,13 +174,13 @@ function WarningDialog({ manifest, onOk, onClose }: { id: string; manifest: Plug
         <p>
           {tx("Плагин — это программа, которая выполняется на вашем компьютере с доступом ко всем заметкам хранилища и к сети. Включайте только плагины от тех, кому доверяете")}{manifest.author ? tx(" (автор: {0})", manifest.author) : ''}{tx(". Если кто-то изменит код, плагин выключится до вашего повторного подтверждения.")}
         </p>
-        <details>
-          <summary>{tx("Показать код")}</summary>
+        <details className="plugin-code">
+          <summary><Icon icon={ChevronRight} size={14} className="disclosure-chevron" />{tx("Показать код")}</summary>
           <pre>{manifest.code}</pre>
         </details>
         <div className="row-actions">
           <button onClick={onClose}>{tx("Отмена")}</button>
-          <button autoFocus onClick={onOk}>{tx("Включить")}</button>
+          <button className="btn-primary" autoFocus onClick={onOk}>{tx("Включить")}</button>
         </div>
       </div>
     </div>
@@ -206,7 +206,7 @@ function NameDialog({ pending, onOk, onClose }: { pending: Pending; onOk: (p: Pe
         </div>
         <input autoFocus value={name} placeholder={tx("Название")} aria-label={tx("Название")} onChange={(e) => setName(e.target.value)} />
         <input value={description} placeholder={tx("Что он делает")} aria-label={tx("Описание")} onChange={(e) => setDescription(e.target.value)} />
-        <button type="submit" disabled={!name.trim()}>{tx("Установить")}</button>
+        <button className="btn-primary" type="submit" disabled={!name.trim()}>{tx("Установить")}</button>
       </form>
     </div>
   )

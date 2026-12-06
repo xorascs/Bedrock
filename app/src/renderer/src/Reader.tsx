@@ -1,3 +1,4 @@
+import { ChevronRight, createElement } from 'lucide'
 import { useEffect, useRef } from 'react'
 import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
@@ -5,6 +6,7 @@ import { getEditorSettings } from './editorSettings'
 import { type EmbedSource, enhance, renderMarkdown } from './markdown'
 import { cssClasses, readFrontmatter, renderProperties, withFrontmatter } from './properties'
 import { onRenderChange, renderSettings } from './renderSettings'
+import { tx } from './i18n.ts'
 
 const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)\]/
 
@@ -132,7 +134,8 @@ function attachReaderFolding(body: HTMLElement) {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'reader-fold'
-      btn.textContent = '›'
+      btn.setAttribute('aria-label', tx('Свернуть'))
+      btn.append(createElement(ChevronRight, { width: 14, height: 14, 'stroke-width': 2 }))
       btn.onclick = (e) => {
         e.stopPropagation()
         const folded = h.classList.toggle('is-folded')
@@ -149,7 +152,8 @@ function attachReaderFolding(body: HTMLElement) {
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'reader-fold'
-      btn.textContent = '›'
+      btn.setAttribute('aria-label', tx('Свернуть'))
+      btn.append(createElement(ChevronRight, { width: 14, height: 14, 'stroke-width': 2 }))
       btn.onclick = (e) => {
         e.stopPropagation()
         const folded = li.classList.toggle('is-folded')

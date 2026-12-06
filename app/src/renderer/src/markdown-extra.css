@@ -46,16 +46,13 @@ button.property-icon:hover { background: var(--bg-soft); color: var(--text); }
 }
 .markdown-body pre.has-copy:hover .code-copy-btn, .code-copy-btn:focus-visible { opacity: 1; }
 .code-copy-btn:hover { color: var(--text); }
-.tok-keyword, .tok-modifier, .tok-operatorKeyword { color: var(--accent-text); font-weight: 500; }
-.tok-string, .tok-string2 { color: #2f855a; }
-.tok-number, .tok-bool, .tok-atom { color: #b7791f; }
-.tok-comment { color: var(--faint); font-style: italic; }
-.tok-typeName, .tok-className, .tok-namespace { color: #2b6cb0; }
-.tok-propertyName, .tok-variableName2 { color: #805ad5; }
-:root[data-theme='dark'] .tok-string, :root[data-theme='dark'] .tok-string2 { color: #68d391; }
-:root[data-theme='dark'] .tok-number, :root[data-theme='dark'] .tok-bool, :root[data-theme='dark'] .tok-atom { color: #f6ad55; }
-:root[data-theme='dark'] .tok-typeName, :root[data-theme='dark'] .tok-className, :root[data-theme='dark'] .tok-namespace { color: #63b3ed; }
-:root[data-theme='dark'] .tok-propertyName, :root[data-theme='dark'] .tok-variableName2 { color: #b794f4; }
+.tok-keyword, .tok-modifier, .tok-operatorKeyword, .tok-tagName { color: var(--code-keyword); font-weight: 500; }
+.tok-string, .tok-string2, .tok-regexp { color: var(--code-string); }
+.tok-number, .tok-bool, .tok-atom, .tok-null { color: var(--code-number); }
+.tok-comment { color: var(--muted); font-style: italic; }
+.tok-function { color: var(--code-function); }
+.tok-typeName, .tok-className, .tok-namespace { color: var(--code-type); }
+.tok-propertyName, .tok-attributeName, .tok-variableName2 { color: var(--code-property); }
 
 /* Callout foldable chevron */
 .callout-title { display: flex; align-items: center; gap: 6px; }
@@ -63,38 +60,44 @@ button.property-icon:hover { background: var(--bg-soft); color: var(--text); }
 .callout-fold { display: inline-flex; color: var(--muted); transition: transform 0.15s ease; }
 details.callout:not([open]) > summary.callout-title .callout-fold { transform: rotate(-90deg); }
 
-/* Custom task status styling via data-task */
+/* Custom task status styling via data-task (glyphs live in controls.css) */
 .task-item[data-task='-'] { text-decoration: line-through; color: var(--faint); }
-.task-checkbox[data-task='/'] { accent-color: #d97706; }
-.task-checkbox[data-task='?'] { accent-color: #7c3aed; }
-.task-checkbox[data-task='!'] { accent-color: #dc2626; }
-.task-checkbox[data-task='>'] { accent-color: #2563eb; }
 
 /* Mermaid zoom/pan viewport */
 .mermaid-viewport { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-sm); padding: 12px; background: var(--surface); }
 .mermaid-stage { transform-origin: center center; transition: transform 0.08s ease-out; display: flex; justify-content: center; }
 .mermaid-controls {
-  position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; opacity: 0; transition: opacity 0.14s ease;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 2px;
+  position: absolute; top: 8px; right: 8px; display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity var(--m-in) var(--ease);
+  background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(8px);
+  border: 1px solid var(--border); border-radius: var(--r-sm); padding: 2px; box-shadow: var(--shadow);
 }
-.mermaid-viewport:hover .mermaid-controls { opacity: 1; }
-.mermaid-controls button { border: none; background: none; color: var(--muted); font-size: 11px; padding: 2px 6px; border-radius: 3px; cursor: pointer; }
-.mermaid-controls button:hover { background: var(--bg-soft); color: var(--text); }
+.mermaid-viewport:hover .mermaid-controls, .mermaid-controls:focus-within { opacity: 1; }
+.mermaid-controls button {
+  border: none; background: none; color: var(--muted); font: 500 11px/1 var(--font-mono);
+  padding: 4px 6px; border-radius: 6px; cursor: pointer; justify-content: center;
+}
+.mermaid-controls button:hover { background: var(--bg-soft); color: var(--text); transform: none; }
 
 /* Image Lightbox */
 .lightbox-backdrop {
-  position: fixed; inset: 0; z-index: 90; background: rgba(10, 12, 16, 0.86); backdrop-filter: blur(6px);
+  position: fixed; inset: var(--titlebar-h) 0 0 0; z-index: 90;
+  background: rgb(11 19 23 / 0.84); backdrop-filter: blur(8px);
   display: flex; align-items: center; justify-content: center; user-select: none;
+  animation: fade var(--m-panel) var(--ease);
 }
-.lightbox-img { max-width: 92vw; max-height: 88vh; border-radius: var(--r-sm); box-shadow: 0 20px 60px rgba(0,0,0,0.45); cursor: grab; }
+.lightbox-img { max-width: 92vw; max-height: calc(100vh - var(--titlebar-h) - 96px); border-radius: var(--r-sm); box-shadow: var(--shadow-lg); cursor: grab; }
 .lightbox-bar {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; gap: 4px; padding: 4px 8px;
-  background: rgba(24, 26, 30, 0.9); color: #f3f4f6; border: 1px solid rgba(255,255,255,0.14); border-radius: 999px;
+  display: flex; align-items: center; gap: 4px; padding: 5px 8px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(14px);
+  color: var(--text); border: 1px solid var(--border-strong); border-radius: 999px; box-shadow: var(--shadow-lg);
 }
-.lightbox-bar button { border: none; background: none; color: inherit; padding: 4px 8px; border-radius: 999px; cursor: pointer; font-size: 13px; }
-.lightbox-bar button:hover { background: rgba(255,255,255,0.14); }
-.lightbox-pct { font-size: 12px; min-width: 44px; text-align: center; opacity: 0.85; }
+.lightbox-bar button {
+  border: none; background: none; color: var(--muted); padding: 5px 8px; border-radius: 999px; cursor: pointer;
+  font: 500 12px/1 var(--font-mono); justify-content: center;
+}
+.lightbox-bar button:hover { background: var(--bg-soft); color: var(--text); transform: none; }
+.lightbox-pct { font: 500 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; min-width: 44px; text-align: center; color: var(--muted); }
 
 /* Live Preview resizable image wrapper */
 .cm-img-wrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
@@ -131,9 +134,12 @@ details.callout:not([open]) > summary.callout-title .callout-fold { transform: r
 /* Reading View heading & list folding */
 .markdown-body .has-fold { position: relative; }
 .reader-fold {
-  position: absolute; left: -18px; top: 0.15em; width: 16px; height: 16px; padding: 0;
-  border: none; background: none; color: var(--faint); font-size: 14px; line-height: 1;
-  cursor: pointer; opacity: 0; transition: opacity 0.12s ease, transform 0.12s ease; transform: rotate(90deg);
+  position: absolute; left: -20px; top: 0.2em; width: 18px; height: 18px; padding: 0; justify-content: center;
+  border: none; background: none; color: var(--faint);
+  cursor: pointer; opacity: 0; transition: opacity var(--m-out) var(--ease), transform var(--m-in) var(--ease), color var(--m-out) var(--ease);
+  transform: rotate(90deg);
 }
+.reader-fold:hover { background: none; border-color: transparent; color: var(--text); transform: rotate(90deg); }
 .markdown-body .has-fold:hover > .reader-fold, .markdown-body .has-fold.is-folded > .reader-fold { opacity: 1; }
-.markdown-body .has-fold.is-folded > .reader-fold { transform: rotate(0deg); color: var(--accent-text); }
+.markdown-body .has-fold.is-folded > .reader-fold,
+.markdown-body .has-fold.is-folded > .reader-fold:hover { transform: rotate(0deg); color: var(--accent-text); }

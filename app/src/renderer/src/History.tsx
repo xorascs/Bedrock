@@ -105,7 +105,7 @@ export function HistoryDialog({ vault, id, onClose }: { vault: Vault; id: string
                   </tbody>
                 </table>
               ))}
-              <button className="history-restore" onClick={restore}><Icon icon={RotateCcw} size={14} />{tx(" Вернуть файл к состоянию до этого изменения")}</button>
+              <button className="history-restore btn-primary" onClick={restore}><Icon icon={RotateCcw} size={14} />{tx(" Вернуть файл к состоянию до этого изменения")}</button>
             </div>
           </div>
         )}

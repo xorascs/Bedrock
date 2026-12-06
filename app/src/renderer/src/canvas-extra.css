@@ -7,13 +7,15 @@
 .cv-web-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-web-head button { border: none; background: transparent; color: var(--accent-text); font-size: 12px; padding: 2px 6px; border-radius: var(--r-sm); white-space: nowrap; }
 .cv-web-head button:hover { background: var(--bg-soft); }
-.cv-web-frame { flex: 1; min-height: 0; width: 100%; border: none; border-radius: 0 0 var(--r-md) var(--r-md); background: #fff; pointer-events: none; }
+.cv-web-frame { flex: 1; min-height: 0; width: 100%; border: none; border-radius: 0 0 var(--r-md) var(--r-md); background: var(--bg); pointer-events: none; }
 .cv-node.cv-solo .cv-web-frame { pointer-events: auto; }
 
 .cv-base-head { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
 .cv-base-head select { font-size: 12px; padding: 1px 4px; }
 .cv-base-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; user-select: text; }
 .cv-base-body .base.embedded { margin: 0; border: none; border-radius: 0 0 var(--r-md) var(--r-md); max-height: none; flex: 1; }
+.cv-pdf-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; user-select: text; }
+.cv-pdf-body .pdf-viewer.is-embedded { flex: 1; height: auto; margin: 0; border: none; border-top: 1px solid var(--border); border-radius: 0 0 var(--r-md) var(--r-md); }
 
 .cv-popover {
   position: absolute; right: 14px; top: 62px; z-index: 6; display: flex; flex-direction: column; gap: 8px; width: 280px; padding: 12px;

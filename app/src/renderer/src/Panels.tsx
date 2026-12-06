@@ -221,7 +221,7 @@ export function OutgoingLinks({ vault, id, onOpenTarget }: { vault: Vault; id: s
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="panel-section" open>
-      <summary>{title}</summary>
+      <summary><Icon icon={ChevronRight} size={13} className="disclosure-chevron" />{title}</summary>
       {children}
     </details>
   )

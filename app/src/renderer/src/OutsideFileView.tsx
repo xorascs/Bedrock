@@ -1,9 +1,10 @@
 // A window editing one .md file outside the vault (opened from Explorer): plain Markdown editor, saved to that file, no sync.
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
-import { defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { syntaxHighlighting } from '@codemirror/language'
 import { EditorView, keymap } from '@codemirror/view'
 import { useEffect, useRef, useState } from 'react'
+import { highlightStyle } from './Editor'
 import './settings.css'
 import { tx } from './i18n.ts'
 
@@ -42,7 +43,7 @@ export function OutsideFileView({ path }: { path: string }) {
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             markdown(),
-            syntaxHighlighting(defaultHighlightStyle),
+            syntaxHighlighting(highlightStyle),
             EditorView.lineWrapping,
             EditorView.contentAttributes.of({ spellcheck: 'true' }),
             EditorView.updateListener.of((u) => {

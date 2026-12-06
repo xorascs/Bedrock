@@ -2,7 +2,7 @@ import ForceGraph from 'force-graph'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildGraph, type GraphFilter, type GraphLink, type GraphNode, linkTargets, resolveLink } from './links'
 import { parseQuery, type SearchNote } from './search'
-import { Pause, Play, RotateCcw, Settings2, X } from 'lucide'
+import { ChevronRight, Pause, Play, RotateCcw, Settings2, X } from 'lucide'
 import { Icon } from './Icon'
 import type { Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -331,7 +331,7 @@ function matchGroupColor(
 function Section({ title, open, children }: { title: string; open?: boolean; children: React.ReactNode }) {
   return (
     <details className="graph-section" open={open}>
-      <summary>{title}</summary>
+      <summary><Icon icon={ChevronRight} size={14} className="disclosure-chevron" />{title}</summary>
       <div className="graph-section-body">{children}</div>
     </details>
   )
