@@ -78,7 +78,9 @@ export function ActionsBar({ actions }: { actions: Action[] }) {
     localStorage.setItem('bedrock.actions', JSON.stringify(next))
   }
   const byId = new Map(actions.map((a) => [a.id, a]))
-  const shown = (order ?? DEFAULT_ACTIONS).filter((id) => byId.has(id))
+  // plugins' ribbon buttons show up without being picked (they come and go with the plugin)
+  const listed = order ?? DEFAULT_ACTIONS
+  const shown = [...listed, ...actions.map((a) => a.id).filter((id) => id.startsWith('plugin:') && !listed.includes(id))].filter((id) => byId.has(id))
   const configure = (e: React.MouseEvent) =>
     showContextMenu(e, [
       ...actions.map((a) => ({

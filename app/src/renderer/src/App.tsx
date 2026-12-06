@@ -1,15 +1,15 @@
 import { EditorView } from '@codemirror/view'
-import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { AccountInfo, Config } from '../../preload/index.ts'
 import { Appearance, useAppearance, VaultSettingsDialog } from './Appearance'
 import { HoverPreview } from './HoverPreview'
 import { mountEmbed } from './Embeds'
-import { mediaElement, setWidgetMounter } from './markdown'
+import { mediaElement, setLinkOpener, setWidgetMounter } from './markdown'
 import type { AppCtx, Command } from './appContext'
 import { type Action, ActionsBar, type Panel, SidebarTabs, VaultPanel } from './Sidebars'
 import { movePanel, normalizeSides, type Sides } from './sideLayout'
 import { LayoutView, TabBar, type Tabs, usePanes, type View } from './Tabs'
-import { fillTemplate, formatDate } from './templates'
+import { fillTemplate, formatDate, parseDateName } from './templates'
 import { Editor } from './Editor'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
@@ -20,19 +20,23 @@ import { exportPdfCommand } from './ExportPdf'
 import { displayHotkey, getOverrides, hotkeysOf, matchCommand } from './hotkeys'
 import { UpdateBanner, updateCommands } from './Settings'
 import { useSnippets } from './snippets'
-import { parseUri, windowMode } from './uri'
+import { callbackUrl, type PaneType, parseUri, windowMode, writesVault } from './uri'
 import { ManageVaults, VaultSwitcher } from './VaultSwitcher'
-import { WebViewer } from './WebViewer'
+import { WebViewer, webTitles } from './WebViewer'
 import { OutsideFileView } from './OutsideFileView'
 import { collabCommands, collabPanels, FollowIndicator } from './Collab'
 import { toggleFollow, useFollowing } from './follow'
 import { startCollab, subscribeUnread, unread } from './mentions'
-import { pluginCommands, startPlugins } from './plugins'
+import { pluginCommands, pluginRibbon, startPlugins } from './plugins'
+import { startCommunityPlugins } from './communityPlugins'
+import { bedrockCommand } from './obsidianConfig'
+import { startObsidianBridge } from './obsidianSync'
+import { useObsidianTheme } from './obsidianTheme'
 import { PluginStatusItems, pluginSidePanels, usePlugins } from './PluginsSettings'
 import { FootnotesView, Slides } from './Slides'
 import { audioCommands, RecordingIndicator } from './AudioRecorder'
 import { vaultLinkHost } from './linkHost'
-import { markdownCommands } from './markdownCommands'
+import { addInternalLink, insertCallout, insertTable, markdownCommands } from './markdownCommands'
 import { composerCommands } from './NoteComposer'
 import { OutlineView } from './OutlineView'
 import { PropertiesView } from './PropertiesView'
@@ -41,19 +45,20 @@ import { renderQueryBlock, searchCommands, SearchView } from './SearchView'
 import { TagsView } from './TagsView'
 import { countCharacters, countWords } from './wordCount'
 import { registerCodeBlock } from './markdown'
-import { explorerCommands, OtherFileView } from './Explorer'
+import { explorerCommands, OtherFileView, removeOrphans } from './Explorer'
 import { getEditorSettings, useEditorSettings } from './editorSettings'
 import { foldCommands } from './folding'
 import { Graph } from './Graph'
 import { HistoryDialog } from './History'
 import { PublishDialog } from './PublishDialog'
-import { displayName, type GraphNode, headings } from './links'
-import type { LinkHost } from './livePreview'
-import { applyTemplateProperties, propertyCount, readFrontmatter } from './properties'
+import { displayName, findSubpathLine, type GraphNode, headings, splitTarget } from './links'
+import { applyEditorFormat, type EditorFormat, type LinkHost } from './livePreview'
+import { applyTemplateProperties, propertyCount, readFrontmatter, setPropertyHooks } from './properties'
+import { PdfViewer } from './PdfViewer'
 import { Palette, rememberRecent, switcherItems } from './Palette'
 import { Avatars, Backlinks, BookmarksPanel, FileTree, OutgoingLinks, TrashPanel } from './Panels'
 import { Reader } from './Reader'
-import { ArrowLeft, BookOpen, Bookmark, CalendarDays, Clock, Code, Command as CommandIcon, Copy, ExternalLink, FilePlus, Folder, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Minus, Superscript, Tags, PanelLeft, PanelRight, PencilLine, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
+import { ArrowLeft, BookOpen, Bookmark, CalendarDays, Clock, Code, Command as CommandIcon, Copy, ExternalLink, FilePlus, Folder, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Mic, Minus, Superscript, Tags, PanelLeft, PanelRight, PencilLine, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
 import { Icon } from './Icon'
 import { BaseFile } from './BaseView'
 import { CanvasView } from './CanvasView'
@@ -93,7 +98,7 @@ export function App() {
   return (
     <>
       <TitleBar subtitle={config && screen && !withKey ? config.vaultId : undefined} />
-      <div className="shell">{screen}</div>
+      <div className="shell app-container">{screen}</div>
       <Notices />
     </>
   )
@@ -257,6 +262,7 @@ const BUILTIN_PANELS: Omit<Panel, 'render'>[] = [
   { id: 'outline', title: tx('Оглавление'), icon: ListTree, defaultSide: 'right' },
   { id: 'all-properties', title: tx('Все свойства хранилища'), icon: Tags, defaultSide: 'right' },
   { id: 'footnotes', title: tx('Сноски'), icon: Superscript, defaultSide: 'right' },
+  { id: 'local-graph', title: tx('Локальный граф'), icon: Waypoints, defaultSide: 'right' },
 ]
 
 function readJson(key: string): unknown {
@@ -267,14 +273,25 @@ function readJson(key: string): unknown {
   }
 }
 
+/** A bedrock:// link waiting for the vault switch it asked for (survives the window's reload). */
+const PENDING_URI = 'bedrock.pendingUri'
+
 type Workspaces = Record<string, { panes: unknown; sides: Sides; leftOpen: boolean; rightOpen: boolean; leftTab: string; rightTab: string }>
 
 function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const vault = useMemo(() => new Vault(config), [config])
+  const onStarted = useRef<() => void>(() => {})
+  const [, bumpTitles] = useReducer((n: number) => n + 1, 0) // a web page's title arrived: tab titles follow
+  const [started, setStarted] = useState(false)
   useEffect(() => {
-    void vault.start()
+    setStarted(false)
+    void vault.start().then(() => {
+      setStarted(true)
+      onStarted.current()
+    })
     return () => vault.stop()
   }, [vault])
+  useObsidianTheme(started)
   useSyncExternalStore(vault.subscribe, () => vault.version)
   useSnippets(vault)
   usePlugins() // re-render when team plugins add commands, panels, status items
@@ -312,6 +329,11 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const [modal, setModal] = useState<{ render: (close: () => void) => ReactNode } | null>(null)
   const [leftOpen, setLeftOpen] = useState(() => !popout && localStorage.getItem('bedrock.left') !== '0')
   const [rightOpen, setRightOpen] = useState(() => !popout && localStorage.getItem('bedrock.right') === '1')
+  const [ribbonOpen, setRibbonOpen] = useState(() => !popout && localStorage.getItem('bedrock.ribbon') !== '0')
+  const [sideWidths, setSideWidths] = useState<{ left: number; right: number }>(() => {
+    const saved = readJson('bedrock.sideWidths') as { left?: number; right?: number } | null
+    return { left: Math.max(180, Math.min(520, saved?.left ?? 280)), right: Math.max(180, Math.min(520, saved?.right ?? 280)) }
+  })
   const [leftTab, setLeftTab] = useState(() => localStorage.getItem('bedrock.leftTab') ?? 'files')
   const [rightTab, setRightTab] = useState(() => localStorage.getItem('bedrock.rightTab') ?? 'backlinks')
   const [savedSides, setSavedSides] = useState(() => readJson('bedrock.sides'))
@@ -325,10 +347,29 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     localStorage.setItem('bedrock.editMode', editMode)
     localStorage.setItem('bedrock.left', leftOpen ? '1' : '0')
     localStorage.setItem('bedrock.right', rightOpen ? '1' : '0')
+    localStorage.setItem('bedrock.ribbon', ribbonOpen ? '1' : '0')
+    localStorage.setItem('bedrock.sideWidths', JSON.stringify(sideWidths))
     localStorage.setItem('bedrock.leftTab', leftTab)
     localStorage.setItem('bedrock.rightTab', rightTab)
     localStorage.setItem('bedrock.sides', JSON.stringify(savedSides))
-  }, [editMode, leftOpen, rightOpen, leftTab, rightTab, savedSides])
+  }, [editMode, leftOpen, rightOpen, ribbonOpen, sideWidths, leftTab, rightTab, savedSides])
+
+  const startSideResize = (side: 'left' | 'right', e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = sideWidths[side]
+    const move = (ev: MouseEvent) => {
+      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX
+      const next = Math.max(180, Math.min(520, startW + delta))
+      setSideWidths((w) => ({ ...w, [side]: next }))
+    }
+    const up = () => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
 
   const files = vault.list()
   const peers = vault.peers()
@@ -373,8 +414,8 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
 
   const openInSplit = useCallback((v: View, dir: 'row' | 'column' = 'row') => void panes.split(activeRef.current, dir, v), [panes.split])
   const openInWindow = useCallback((v: View) => {
-    void window.bedrock.openWindow(v)
-  }, [])
+    void vault.saveAll().then(() => window.bedrock.openWindow(v))
+  }, [vault])
 
   /** Opens a file, optionally at a line (search results, backlinks, outline). Without `inNewTab`, the click decides. */
   const openNote = useCallback((id: string, line?: number, inNewTab?: boolean) => {
@@ -400,11 +441,20 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const activePathRef = useRef<string | undefined>(undefined)
   activePathRef.current = noteId ? vault.entry(noteId)?.path : undefined
 
-  const open = useCallback((target: string) => {
-    const id = vault.resolve(target, true)
-    if (id) openNote(id)
-  }, [vault, openNote])
-  const embed = useCallback((target: string) => vault.embedSource(target), [vault])
+  const open = useCallback((raw: string) => {
+    const { target, sub } = splitTarget(raw)
+    const id = target ? vault.resolve(target, true, activePathRef.current) : noteIdRef.current
+    if (!id) return
+    const entry = vault.entry(id)
+    if (entry?.hash && mediaKind(entry.path) === 'pdf' && sub) {
+      rememberRecent('bedrock.recent.files', id)
+      setView({ kind: 'note', id, sub }, false)
+      return
+    }
+    const line = sub ? findSubpathLine(vault.text(id), sub) : null
+    openNote(id, line ?? undefined)
+  }, [vault, openNote, setView])
+  const embed = useCallback((target: string) => vault.embedSource(target, noteIdRef.current ?? undefined), [vault])
   useMemo(() => bindPropertyTypes(vault.meta), [vault]) // the vault's shared property types
   useMemo(() => registerCodeBlock('query', (el, source) => renderQueryBlock(el, source, { vault, openNote })), [vault, openNote])
   /** A date property's day: open (or create) that daily note. */
@@ -414,18 +464,56 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     if (id) openNote(id)
   }, [vault, openNote])
   // Set while rendering, not in an effect: notes (children) render their embeds before a parent's effects run.
-  useMemo(() => setWidgetMounter((el, spec) => mountEmbed(el, spec, { vault, open, openFile: openNote })), [vault, open, openNote])
+  useMemo(() => {
+    setWidgetMounter((el, spec) => mountEmbed(el, spec, { vault, open, openFile: openNote }))
+    setLinkOpener(open)
+    setPropertyHooks({
+      openLink: open,
+      suggestions: () => {
+        const keys = new Set<string>()
+        const tags = new Set<string>()
+        const values: Record<string, Set<string>> = {}
+        for (const n of vault.notesWithText()) {
+          for (const t of n.tags) tags.add(t)
+          for (const [k, v] of Object.entries(n.props)) {
+            keys.add(k)
+            const arr = Array.isArray(v) ? v : v != null && v !== '' ? [v] : []
+            const set = (values[k] ??= new Set())
+            for (const item of arr) if (typeof item === 'string' || typeof item === 'number') set.add(String(item))
+          }
+        }
+        return {
+          keys: [...keys].sort(),
+          tags: [...tags].sort(),
+          values: Object.fromEntries(Object.entries(values).map(([k, s]) => [k, [...s].sort()])),
+        }
+      },
+    })
+  }, [vault, open, openNote])
   const host = useMemo<LinkHost>(
     () => ({
-      exists: (t) => !!vault.resolve(t),
+      exists: (t) => !t || !!vault.resolve(t, false, activePathRef.current),
       open,
       names: () => vault.linkNames(),
       embed,
       saveAttachment: (name, bytes) => vault.saveAttachment(name, bytes, activePathRef.current),
-      ...vaultLinkHost(vault),
+      ...vaultLinkHost(vault, () => activePathRef.current),
       openDate,
     }),
     [vault, open, embed, openDate],
+  )
+
+  useEffect(
+    () =>
+      window.bedrock.onEditorAction?.((action) => {
+        const view = activeEditor()
+        if (!view || view.state.readOnly) return
+        if (action === 'link') addInternalLink(view)
+        else if (action === 'callout') insertCallout(view)
+        else if (action === 'table') insertTable(view)
+        else applyEditorFormat(view, action as EditorFormat)
+      }),
+    [],
   )
 
   /** Text at the cursor (or at the end in reading view). */
@@ -452,6 +540,35 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     const id = await vault.dailyNote()
     if (id) openNote(id, undefined, false)
     else notify(tx('Не получилось создать ежедневную заметку: проверьте папку и формат в настройках хранилища'))
+  }
+  /** The existing daily note before / after the open one (by the day in its name). */
+  const stepDaily = (dir: -1 | 1) => {
+    const s = vault.settings()
+    const format = s.dailyFormat || 'YYYY-MM-DD'
+    const folder = s.dailyFolder.replace(/^\/+|\/+$/g, '')
+    const days = vault.list().flatMap((n) => {
+      const slash = n.path.lastIndexOf('/')
+      if (n.path.slice(0, Math.max(0, slash)) !== folder) return []
+      const day = parseDateName(n.path.slice(slash + 1).replace(/\.md$/, ''), format)
+      return day ? [{ id: n.id, t: day.getTime() }] : []
+    }).sort((a, b) => a.t - b.t)
+    const here = current && days.find((d) => d.id === current.id)
+    if (!here) return void notify(tx('Откройте ежедневную заметку'))
+    const next = dir < 0 ? days.filter((d) => d.t < here.t).pop() : days.find((d) => d.t > here.t)
+    if (next) openNote(next.id, undefined, false)
+    else notify(dir < 0 ? tx('Более ранних ежедневных заметок нет') : tx('Более поздних ежедневных заметок нет'))
+  }
+  // what the vault settings ask to open when it opens (main window only)
+  onStarted.current = () => {
+    if (popout) return
+    const s = vault.settings()
+    const startId = s.startupFile ? vault.resolve(s.startupFile) : undefined
+    if (startId) openNote(startId, undefined, false)
+    if (s.dailyOnStartup && on('daily')) void openDaily()
+    // a bedrock:// link for this vault switched the window here: finish it
+    const pending = sessionStorage.getItem(PENDING_URI)
+    sessionStorage.removeItem(PENDING_URI)
+    if (pending) void outside.current.uri(pending)
   }
   // One stable callback per pane (a new one would make the editor rebuild itself).
   const onViewFns = useRef(new Map<string, (v: EditorView | null) => void>())
@@ -491,8 +608,10 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
         danger: true,
       }))
     ) return
+    const orphans = vault.orphanAttachments([id])
     vault.remove(id)
     if (noteId === id) setView(null)
+    await removeOrphans(vault, orphans)
   }
 
   const noFile = <div className="panel muted">{tx("Откройте заметку")}</div>
@@ -532,11 +651,31 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
       ...BUILTIN_PANELS[9],
       render: () => (current ? <FootnotesView text={vault.text(current.id)} onJump={(line) => activeEditor() ? jump(activeEditor()!, line) : openNote(current.id, line)} /> : noFile),
     },
-    { ...BUILTIN_PANELS[8], render: () => <PropertiesView vault={vault} onSearch={(q) => (setQuery(q), showPanel('search'))} /> },
+    { ...BUILTIN_PANELS[8], render: () => <PropertiesView vault={vault} onSearch={(q) => (setQuery(q), showPanel('search'))} activeId={current?.id} openDate={openDate} /> },
+    {
+      ...BUILTIN_PANELS[10],
+      render: () =>
+        current ? (
+          <div className="sidebar-graph">
+            <Graph
+              vault={vault}
+              localId={current.id}
+              compact
+              onOpen={(node) => {
+                if (node.kind === 'tag') return (setQuery(`tag:${node.name}`), showPanel('search'))
+                if (node.kind === 'unresolved') return open(node.path!)
+                openNote(node.id)
+              }}
+            />
+          </div>
+        ) : (
+          noFile
+        ),
+    },
     ...pluginSidePanels(),
     ...collabPanels(lazyCtx).map((p) => ({ ...p, defaultSide: p.side })),
   ]
-  const PANEL_PLUGIN: Record<string, CorePluginId> = { tags: 'tags', bookmarks: 'bookmarks', trash: 'history', backlinks: 'backlinks', outgoing: 'outgoing', outline: 'outline' }
+  const PANEL_PLUGIN: Record<string, CorePluginId> = { tags: 'tags', bookmarks: 'bookmarks', trash: 'history', backlinks: 'backlinks', outgoing: 'outgoing', outline: 'outline', 'local-graph': 'graph' }
   const shownPanels = panelList.filter((p) => !PANEL_PLUGIN[p.id] || on(PANEL_PLUGIN[p.id]))
   const panelMap = new Map(shownPanels.map((p) => [p.id, p]))
   const sides = normalizeSides(savedSides, shownPanels)
@@ -607,6 +746,19 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   // records us in the vault's people list (for @ suggestions) and watches for new mentions of us
   useEffect(() => (popout ? undefined : startCollab(vault, config.userName)), [vault, config.userName, popout])
   useEffect(() => (popout ? undefined : startPlugins(vault, config.vaultId, () => ctxRef.current)), [vault, config.vaultId, popout]) // unloads on vault close
+  // .obsidian/ (Obsidian's settings on this computer) and Obsidian community plugins: main window, once the vault is read
+  useEffect(() => (popout || !started ? undefined : startObsidianBridge(vault, config.vaultId)), [vault, config.vaultId, popout, started])
+  useEffect(
+    () =>
+      popout || !started
+        ? undefined
+        : startCommunityPlugins(vault, config.vaultId, () => ctxRef.current, (id) => {
+            const c = commandsRef.current.find((x) => x.id === bedrockCommand(id) || x.id === id)
+            c?.run()
+            return !!c
+          }),
+    [vault, config.vaultId, popout, started],
+  )
 
   const commands: Command[] = [
     { id: 'new', label: tx('Создать заметку'), hotkey: 'Ctrl+N', run: () => createNote() },
@@ -622,6 +774,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     { id: 'outline', label: tx('Показать оглавление'), run: () => showPanel('outline') },
     { id: 'left', label: tx('Левая панель: показать/скрыть'), run: () => setLeftOpen((v) => !v) },
     { id: 'right', label: tx('Правая панель: показать/скрыть'), run: () => setRightOpen((v) => !v) },
+    { id: 'ribbon', label: tx('Лента кнопок (Ribbon): показать/скрыть'), run: () => setRibbonOpen((v) => !v) },
     { id: 'split-right', label: tx('Разделить вправо'), run: () => void panes.split(activePane, 'row') },
     { id: 'split-down', label: tx('Разделить вниз'), run: () => void panes.split(activePane, 'column') },
     ...(panes.count > 1 ? [{ id: 'close-pane', label: tx('Закрыть панель'), run: () => panes.closePane(activePane) }] : []),
@@ -631,8 +784,13 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     { id: 'workspace-save', label: tx('Раскладки: сохранить текущую…'), run: () => showModal((close) => <NameDialog title={tx("Сохранить раскладку")} placeholder={tx("Название, например «Письмо»")} onOk={(name) => (saveWorkspace(name), close())} onClose={close} />) },
     { id: 'workspace-load', label: tx('Раскладки: открыть…'), run: () => setPalette('workspace-load') },
     { id: 'workspace-delete', label: tx('Раскладки: удалить…'), run: () => setPalette('workspace-delete') },
-    { id: 'random', label: tx('Открыть случайную заметку'), run: () => files.length && openNote(files[Math.floor(Math.random() * files.length)].id) },
+    { id: 'random', label: tx('Открыть случайную заметку'), run: () => {
+      const pool = files.filter((f) => !vault.isExcluded(f.path))
+      if (pool.length) openNote(pool[Math.floor(Math.random() * pool.length)].id)
+    } },
     { id: 'daily', label: tx('Открыть заметку на сегодня'), hotkey: 'Alt+D', run: openDaily },
+    { id: 'daily-prev', label: tx('Предыдущая ежедневная заметка'), run: () => stepDaily(-1) },
+    { id: 'daily-next', label: tx('Следующая ежедневная заметка'), run: () => stepDaily(1) },
     { id: 'unique', label: tx('Создать уникальную заметку'), run: () => { const id = vault.uniqueNote(); if (id) openNote(id) } },
     { id: 'bookmarks', label: tx('Показать закладки'), run: () => showPanel('bookmarks') },
     { id: 'trash', label: tx('Корзина: удалённые файлы'), run: () => showPanel('trash') },
@@ -687,7 +845,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     ...updateCommands(),
     { id: 'all-properties', label: tx('Показать все свойства'), run: () => showPanel('all-properties') },
     { id: 'footnotes', label: tx('Показать сноски'), run: () => showPanel('footnotes') },
-    ...(current ? [{ id: 'slides', label: tx('Слайды: показать заметку как презентацию'), run: () => showModal((close) => <Slides text={vault.text(current.id)} embed={embed} onClose={close} />) }] : []),
+    ...(current ? [{ id: 'slides', label: tx('Слайды: показать заметку как презентацию'), run: () => showModal((close) => <Slides text={vault.text(current.id)} embed={embed} onClose={close} open={open} />) }] : []),
     ...foldCommands(activeEditor),
     ...explorerCommands(ctx),
     ...markdownCommands(ctx),
@@ -697,9 +855,10 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   )
   // Commands of switched-off modules (Settings → Модули) disappear.
   const COMMAND_PLUGIN: Record<string, CorePluginId> = {
-    graph: 'graph', local: 'graph', 'new-canvas': 'canvas', 'new-base': 'bases', daily: 'daily', template: 'templates', unique: 'unique',
+    graph: 'graph', local: 'graph', 'new-canvas': 'canvas', 'new-base': 'bases', daily: 'daily', 'daily-prev': 'daily', 'daily-next': 'daily', template: 'templates', unique: 'unique',
+    random: 'random', switcher: 'switcher', 'workspace-save': 'workspaces', 'workspace-load': 'workspaces', 'workspace-delete': 'workspaces',
     bookmarks: 'bookmarks', bookmark: 'bookmarks', backlinks: 'backlinks', outgoing: 'outgoing', outline: 'outline', tags: 'tags',
-    'composer-merge': 'composer', 'composer-extract': 'composer', 'composer-settings': 'composer', 'audio-record': 'recorder',
+    'composer-merge': 'composer', 'composer-extract': 'composer', 'composer-settings': 'composer', 'audio-record': 'recorder', 'audio-pause': 'recorder',
     'web-viewer': 'webviewer', history: 'history', trash: 'history', 'settings-history': 'history', publish: 'publish', slides: 'slides',
   }
   const visible = commands.filter((c) => !COMMAND_PLUGIN[c.id] || on(COMMAND_PLUGIN[c.id]))
@@ -745,30 +904,84 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
 
   // bedrock://open?file=…, new, daily, unique, search (from other programs) and web links for the built-in browser
   const outside = useRef({ uri: (_url: string) => {}, web: (_url: string) => {} })
-  outside.current.uri = (url) => {
+  outside.current.uri = async (url) => {
     const a = parseUri(url)
-    if (!a || (a.vault && a.vault !== config.vaultId)) return
-    if (a.action === 'open') {
-      const id = vault.resolve(a.file.replace(/\.md$/, ''))
-      if (!id) return void notify(tx("В хранилище нет файла «{0}»", a.file))
-      const line = a.heading ? headings(vault.text(id)).find((h) => h.text === a.heading)?.line : undefined
-      openNote(id, line, false)
-    } else if (a.action === 'new') {
-      const id = vault.newNote(a.folder ? `${a.folder.replace(/\/*$/, '')}/` : undefined, 'note', activePathRef.current)
-      if (a.content) vault.replaceText(id, a.content)
-      if (a.name) vault.rename(id, `${vault.entry(id)!.path.replace(/[^/]*$/, '')}${a.name}.md`)
-      openNote(id, undefined, false)
-    } else if (a.action === 'search') ctx.search(a.query)
-    else commandsRef.current.find((c) => c.id === a.action)?.run() // daily, unique
-  }
-  outside.current.web = (url) => (on('webviewer') ? setView({ kind: 'web', url }, true) : void window.open(url))
-  useEffect(() => {
-    const offUri = window.bedrock.onOpenUri((url) => outside.current.uri(url))
-    const offWeb = window.bedrock.onOpenWebLink((url) => outside.current.web(url))
-    return () => {
-      offUri?.()
-      offWeb?.()
+    if (!a) return
+    // x-callback-url: tell the calling program how it went (a non-web address only after the person agrees)
+    const answer = async (ok: boolean, result: Record<string, string> = {}) => {
+      const to = callbackUrl((ok ? a.xSuccess : a.xError) ?? '', result)
+      if (!to) return
+      if (/^https?:/i.test(to)) return void window.bedrock.openInBrowser(to)
+      if (await confirmDialog({ title: tx('Вернуться в программу?'), message: tx("Ссылка просит открыть «{0}».", to.slice(0, 200)), confirmLabel: tx('Открыть') })) void window.bedrock.openCallback(to).catch(() => {})
     }
+    const fail = (message: string) => (notify(message), void answer(false, { errorMessage: message }))
+    if (a.action === 'choose-vault') return void showModal((close) => <ManageVaults onClose={close} />)
+    if (a.vault && a.vault !== config.vaultId) {
+      // another vault this computer knows: switch to it and finish the link there
+      const other = (await window.bedrock.listVaults()).find((v) => v.vaultId === a.vault || v.label === a.vault)
+      if (!other) return fail(tx("Хранилище «{0}» не подключено на этом компьютере", a.vault))
+      if (!other.active) {
+        sessionStorage.setItem(PENDING_URI, url)
+        return void window.bedrock.switchVault(other.id)
+      }
+    }
+    // another program asks to write into the vault: the person decides
+    if (writesVault(a) && !(await confirmDialog({ title: tx('Изменить хранилище?'), message: tx("Другая программа просит записать в заметку «{0}». Разрешить?", (a.action === 'new' && a.name) || tx('новая заметка')), confirmLabel: tx('Разрешить') }))) return fail(tx('Отклонено'))
+    const waitScanned = () => Promise.race([vault.whenScanned(), new Promise<void>((r) => setTimeout(r, 3000))])
+    const show = (id: string, line: number | undefined, pane?: PaneType) => {
+      if (pane === 'window') void window.bedrock.openWindow({ kind: 'note', id })
+      else if (pane === 'split') openInSplit({ kind: 'note', id })
+      else openNote(id, line, pane === 'tab')
+    }
+    if (a.action === 'open') {
+      let id = vault.resolve(a.file.replace(/\.md$/, ''))
+      if (!id) {
+        await waitScanned()
+        id = vault.resolve(a.file.replace(/\.md$/, ''))
+      }
+      if (!id) return fail(tx("В хранилище нет файла «{0}»", a.file))
+      const line = a.heading ? headings(vault.text(id)).find((h) => h.text === a.heading)?.line : undefined
+      show(id, line, a.paneType)
+      void answer(true, { name: displayName(vault.entry(id)!.path), url })
+    } else if (a.action === 'new') {
+      const folder = a.folder ? `${a.folder.replace(/^\/+|\/+$/g, '')}/` : ''
+      const findExisting = () => (a.name ? vault.idByPath(`${folder}${a.name}.md`) ?? (folder ? undefined : vault.resolve(a.name)) : undefined)
+      let existing = findExisting()
+      if ((a.append || a.overwrite) && a.name && !existing) {
+        await waitScanned()
+        existing = findExisting()
+      }
+      let id: string
+      if (existing && (a.append || a.overwrite)) {
+        id = existing
+        const before = vault.text(id)
+        vault.replaceText(id, a.overwrite ? (a.content ?? '') : `${before}${before && !before.endsWith('\n') ? '\n' : ''}${a.content ?? ''}`)
+      } else {
+        id = vault.newNote(folder || undefined, 'note', activePathRef.current)
+        if (a.content) vault.replaceText(id, a.content)
+        if (a.name) vault.rename(id, `${vault.entry(id)!.path.replace(/[^/]*$/, '')}${a.name}.md`)
+      }
+      if (!a.silent) show(id, undefined, a.paneType)
+      void answer(true, { name: displayName(vault.entry(id)!.path) })
+    } else if (a.action === 'search') {
+      ctx.search(a.query)
+      void answer(true)
+    } else {
+      commandsRef.current.find((c) => c.id === a.action)?.run() // daily, unique
+      void answer(true)
+    }
+  }
+
+  outside.current.web = (url) => (on('webviewer') ? setView({ kind: 'web', url }, true) : void window.open(url))
+  // take queued bedrock:// links only after vault.start() loaded cached files (cold vaults also wait for whenScanned() above)
+  useEffect(() => {
+    if (!started) return
+    const offUri = window.bedrock.onOpenUri((url) => outside.current.uri(url))
+    return () => offUri?.()
+  }, [started])
+  useEffect(() => {
+    const offWeb = window.bedrock.onOpenWebLink((url) => outside.current.web(url))
+    return () => offWeb?.()
   }, [])
 
   const graphOpen = (n: GraphNode) => {
@@ -790,9 +1003,11 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     { id: 'random', title: tx('Случайная заметка'), icon: Shuffle, run: () => commandsRef.current.find((c) => c.id === 'random')?.run() },
     { id: 'unique', title: tx('Уникальная заметка'), icon: Clock, run: () => commandsRef.current.find((c) => c.id === 'unique')?.run() },
     { id: 'workspaces', title: tx('Раскладки'), icon: LayoutGrid, run: () => setPalette('workspace-load') },
+    { id: 'record', title: tx('Запись звука'), icon: Mic, run: () => commandsRef.current.find((c) => c.id === 'audio-record')?.run() },
+    ...pluginRibbon().map((r) => ({ id: r.id, title: r.title, icon: r.icon, run: () => r.run(new MouseEvent('click')) })),
   ]
 
-  const ACTION_PLUGIN: Record<string, CorePluginId> = { daily: 'daily', graph: 'graph', 'new-canvas': 'canvas', 'new-base': 'bases', unique: 'unique' }
+  const ACTION_PLUGIN: Record<string, CorePluginId> = { daily: 'daily', graph: 'graph', 'new-canvas': 'canvas', 'new-base': 'bases', unique: 'unique', random: 'random', switcher: 'switcher', workspaces: 'workspaces', record: 'recorder' }
   const shownActions = actions.filter((a) => !ACTION_PLUGIN[a.id] || on(ACTION_PLUGIN[a.id]))
 
   /** One tab's content: a note, canvas, base, attachment, graph… `isActive`: the tab whose editor the commands use. */
@@ -814,6 +1029,8 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
               vault.rename(id, `${folder}${title.replace(/[\\/:*?"<>|#^[\]]/g, ' ').trim() || tx('Страница')}.md`)
               openNote(id, undefined, true)
             }}
+            onTitle={bumpTitles}
+            onBookmark={on('bookmarks') ? (url, title) => (vault.addBookmark({ kind: 'link', url, title: title || undefined }), notify(tx('Добавлено в закладки'), 'info')) : undefined}
           />
         )}
         {pv?.kind === 'local' && (
@@ -857,15 +1074,20 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
             <div className="note-scroll" data-path={current.path}>
               {editorSettings.inlineTitle && <InlineTitle key={current.path} path={current.path} rename={(path) => vault.rename(current.id, path)} />}
               {paneReading ? (
-                <Reader doc={doc} open={open} embed={embed} refreshKey={vault.version} openDate={openDate} />
+                <Reader doc={doc} open={open} embed={(t) => vault.embedSource(t, current.id)} refreshKey={vault.version} openDate={openDate} />
               ) : (
                 <Editor id={current.id} doc={doc} awareness={vault.client.awareness} mode={editMode} host={host} notesKey={notesKey + vault.version} onView={isActive ? onViewOf(pane) : undefined} commands={allCommands} readOnly={vault.client.readOnly} />
+              )}
+              {editorSettings.backlinksInDoc && on('backlinks') && (
+                <div className="note-footer-backlinks">
+                  <Backlinks vault={vault} id={current.id} onOpen={openNote} compact />
+                </div>
               )}
             </div>
           </div>
         )}
         {!pv && <div className="empty">{tx("Выберите заметку слева или создайте новую (Ctrl+N). Ctrl+O — быстрый переход, Ctrl+P — команды.")}</div>}
-        {attachment && <AttachmentView path={attachment.path} />}
+        {attachment && <AttachmentView path={attachment.path} sub={pv?.kind === 'note' ? pv.sub : undefined} />}
         {canvas && doc && noteId && (
           <div className="pane">
             <div className="note-header">
@@ -947,14 +1169,21 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   )
 
   return (
-    <div className="app" style={{ gridTemplateColumns: `${leftOpen ? '280px' : '0'} minmax(0, 1fr) ${rightOpen ? '280px' : '0'}` }}>
-      <aside className="sidebar">
+    <div
+      className="app"
+      style={{ gridTemplateColumns: `${ribbonOpen ? '40px' : '0'} ${leftOpen ? `${sideWidths.left}px` : '0'} minmax(0, 1fr) ${rightOpen ? `${sideWidths.right}px` : '0'}` }}
+    >
+      <nav className="ribbon" aria-label={tx('Лента действий')}>
+        <ActionsBar actions={shownActions} />
+      </nav>
+
+      <aside className="sidebar left">
         <div className="sidebar-head">
           <SidebarTabs side="left" ids={sides.left} panels={panelMap} active={leftActive} onSelect={setLeftTab} onMove={movePanelTo} />
-          <ActionsBar actions={shownActions} />
         </div>
         <div className="sidebar-body">{leftActive && panelMap.get(leftActive)?.render()}</div>
         <VaultPanel name={config.vaultId} status={vault.client.status} switcher={<VaultSwitcher />} onSettings={() => setVaultSettingsOpen(true)} onConnection={onConnectionSettings} />
+        {leftOpen && <div className="sidebar-resizer right" onMouseDown={(e) => startSideResize('left', e)} />}
       </aside>
 
       <main className="workspace">
@@ -962,6 +1191,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
       </main>
 
       <aside className="sidebar right">
+        {rightOpen && <div className="sidebar-resizer left" onMouseDown={(e) => startSideResize('right', e)} />}
         <div className="sidebar-head">
           <SidebarTabs side="right" ids={sides.right} panels={panelMap} active={rightActive} onSelect={setRightTab} onMove={movePanelTo} />
         </div>
@@ -977,7 +1207,10 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
         {current && editorSettings.showModeInStatus && <span className="muted">{reading ? tx('Чтение') : editMode === 'live' ? 'Live Preview' : tx('Исходный код')}</span>}
         {noteId && vault.lastEdit(noteId) && <span className="muted" title={tx("Кто правил последним")}>{tx("Изменил(а): ")}{vault.lastEdit(noteId)!.by}, {new Date(vault.lastEdit(noteId)!.at).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
         <RecordingIndicator ctx={ctx} />
-        {current && on('wordcount') && <NoteStats vault={vault} id={current.id} onBacklinks={() => showPanel('backlinks')} />}
+        {current && on('wordcount') && <NoteStats vault={vault} id={current.id} onBacklinks={() => showPanel('backlinks')} selection={() => {
+          const v = activeEditor()
+          return v ? v.state.selection.ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join('\n') : ''
+        }} />}
         <PluginStatusItems />
         <FollowIndicator ctx={ctx} />
         <Avatars peers={peers} withNames onFollow={toggleFollow} following={following} />
@@ -1004,7 +1237,18 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
           placeholder={tx("Найти или создать заметку…")}
           items={switcherItems(vault)}
           recentKey="bedrock.recent.files"
-          onPick={(item, inNewTab) => openNote(item.id, undefined, inNewTab)}
+          onPick={(item, inNewTab, split) => {
+            if (item.id.startsWith('unresolved:')) {
+              const id = vault.resolve(item.id.slice('unresolved:'.length), true)
+              if (id) {
+                if (split) openInSplit({ kind: 'note', id })
+                else openNote(id, undefined, inNewTab)
+              }
+              return
+            }
+            if (split) openInSplit({ kind: 'note', id: item.id })
+            else openNote(item.id, undefined, inNewTab)
+          }}
           onCreate={(name) => open(name)}
           onClose={() => setPalette(null)}
         />
@@ -1043,17 +1287,29 @@ function focusTitle() {
   title?.select()
 }
 
-function NoteStats({ vault, id, onBacklinks }: { vault: Vault; id: string; onBacklinks: () => void }) {
+function NoteStats({ vault, id, onBacklinks, selection }: { vault: Vault; id: string; onBacklinks: () => void; selection: () => string }) {
   const text = vault.text(id)
-  const body = text.slice(readFrontmatter(text)?.end ?? 0)
-  const words = countWords(text)
+  // Word Count: the selection's numbers while something is selected (as in Obsidian)
+  const [selected, setSelected] = useState('')
+  useEffect(() => {
+    const read = () => setSelected(selection())
+    document.addEventListener('selectionchange', read)
+    document.addEventListener('keyup', read)
+    return () => {
+      document.removeEventListener('selectionchange', read)
+      document.removeEventListener('keyup', read)
+    }
+  }, [selection])
+  const counted = selected || text
   return (
     <span className="stats">
-      <span className="clickable" onClick={onBacklinks}>{tx("Обратных ссылок: ")}{vault.backlinkCount(id)}</span>{tx(" · Свойств: ")}{propertyCount(text)}{tx(" · Слов:")}{' '}
-      {words.toLocaleString(LOCALE)}{tx(" · Символов: ")}{countCharacters(text).toLocaleString(LOCALE)}
+      <span className="clickable" onClick={onBacklinks}>{tx("Обратных ссылок: ")}{vault.backlinkCount(id)}</span>{tx(" · Свойств: ")}{propertyCount(text)}
+      {selected ? tx(" · Выделено слов: ") : tx(" · Слов: ")}
+      {countWords(counted).toLocaleString(LOCALE)}{tx(" · Символов: ")}{countCharacters(counted).toLocaleString(LOCALE)}
     </span>
   )
 }
+
 
 /** The note's name above its text; editing it renames the file. */
 function InlineTitle({ path, rename }: { path: string; rename: (path: string) => string | null }) {
@@ -1081,25 +1337,25 @@ function InlineTitle({ path, rename }: { path: string; rename: (path: string) =>
 function tabTitle(view: View | null, vault: Vault): string {
   if (!view) return tx('Новая вкладка')
   if (view.kind === 'graph') return tx('Граф')
-  if (view.kind === 'web') return view.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]
+  if (view.kind === 'web') return webTitles.get(view.url) || view.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]
   const path = vault.entry(view.id)?.path ?? ''
   return view.kind === 'local' ? tx("Граф: {0}", displayName(path)) : displayName(path)
 }
 
-/** An attachment opened from the file tree: the picture, PDF, audio or video itself. */
-function AttachmentView({ path }: { path: string }) {
+/** An attachment opened from the file tree: picture, PDF.js viewer, audio or video. */
+function AttachmentView({ path, sub }: { path: string; sub?: string }) {
   const host = useRef<HTMLDivElement>(null)
+  const media = mediaKind(path)
   useEffect(() => {
-    const media = mediaKind(path)
-    if (media) host.current?.replaceChildren(mediaElement(fileUrl(path), media))
-  }, [path])
-  if (!mediaKind(path)) return <OtherFileView path={path} />
+    if (media && media !== 'pdf') host.current?.replaceChildren(mediaElement(fileUrl(path), media))
+  }, [path, media])
+  if (!media) return <OtherFileView path={path} />
   return (
     <div className="pane">
       <div className="note-header">
         <span className="breadcrumb muted">{path.split('/').join(' / ')}</span>
       </div>
-      <div className="attachment-view" ref={host} />
+      {media === 'pdf' ? <PdfViewer path={path} sub={sub} /> : <div className="attachment-view" ref={host} />}
     </div>
   )
 }

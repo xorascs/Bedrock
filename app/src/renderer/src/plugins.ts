@@ -41,6 +41,8 @@ export type PluginApi = {
     /** Sets a note's text (smallest edit, so colleagues' concurrent edits survive); creates the note if missing. */
     write(path: string, text: string): void
   }
+  /** A button on the ribbon (left edge); `icon` is a Lucide icon name. */
+  addRibbonIcon(icon: string, title: string, callback: (e: MouseEvent) => void): void
   /** A toast in the corner. */
   notice(text: string): void
   /** Opens a file by path; false when there is none. */
@@ -61,7 +63,11 @@ type Loaded = {
   statusItems: HTMLElement[]
   settingsTabs: { name: string; render: Render }[]
   handlers: Map<VaultEvent, Set<(e: VaultEventInfo) => void>>
+  ribbon: PluginRibbonItem[]
+  /** An Obsidian community plugin (communityPlugins.ts runs it), not a team plugin from the vault. */
+  external?: boolean
 }
+export type PluginRibbonItem = { id: string; title: string; icon: IconNode; run: (e: MouseEvent) => void }
 export type PluginPanel = { id: string; title: string; icon: IconNode; side: 'left' | 'right'; render: Render; plugin: string }
 
 const loaded = new Map<string, Loaded>()
@@ -124,6 +130,9 @@ export function removePlugin(id: string) {
 export const pluginCommands = (): Command[] => [...loaded.values()].flatMap((p) => p.commands)
 export const pluginPanels = (): PluginPanel[] => [...loaded.values()].flatMap((p) => p.panels)
 export const pluginStatusItems = (): HTMLElement[] => [...loaded.values()].flatMap((p) => p.statusItems)
+export const pluginRibbon = (): PluginRibbonItem[] => [...loaded.values()].flatMap((p) => p.ribbon)
+/** Settings tabs and the last error of an Obsidian community plugin (by id). */
+export const externalPluginInfo = (id: string) => ({ settingsTabs: loaded.get(id)?.external ? loaded.get(id)!.settingsTabs : [], error: errors.get(id) })
 
 // --- editor extensions: Editor.tsx puts pluginEditorExtensions() in a Compartment and reconfigures on change ---
 let editorExts: { owner: string; ext: cmState.Extension }[] = []
@@ -178,7 +187,7 @@ function guard<A extends unknown[]>(id: string, fn: (...args: A) => unknown) {
   }
 }
 
-const iconByName = (name: string): IconNode =>
+export const iconByName = (name: string): IconNode =>
   (icons as Record<string, IconNode>)[name.replace(/(^|[-_\s])(\w)/g, (_m, _s, c: string) => c.toUpperCase())] ?? Puzzle
 
 function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx): PluginApi {
@@ -248,6 +257,10 @@ function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx
         vault.replaceText(id, text)
       },
     },
+    addRibbonIcon: (icon, title, callback) => {
+      rec.ribbon.push({ id: `plugin:${rec.id}:ribbon:${rec.ribbon.length}`, title, icon: iconByName(icon), run: guard(rec.id, callback) })
+      changed()
+    },
     notice: (text: string) => void notify(text, 'info'),
     openFile: (path) => {
       const id = vault.idByPath(path)
@@ -261,7 +274,7 @@ function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx
 async function load(id: string, p: PluginManifest) {
   if (!host) return
   const { vault, ctx } = host
-  const rec: Loaded = { id, name: p.name, hash: codeHash(p.code), alive: true, disposers: [], commands: [], panels: [], statusItems: [], settingsTabs: [], handlers: new Map() }
+  const rec: Loaded = { id, name: p.name, hash: codeHash(p.code), alive: true, disposers: [], commands: [], panels: [], statusItems: [], settingsTabs: [], handlers: new Map(), ribbon: [] }
   loaded.set(id, rec)
   errors.delete(id)
   const url = URL.createObjectURL(new Blob([p.code], { type: 'text/javascript' }))
@@ -298,6 +311,24 @@ function dispose(rec: Loaded) {
   bump()
 }
 
+/**
+ * Hosts an Obsidian community plugin with the same machinery as team plugins (commands, panels, status bar, ribbon,
+ * settings, editor extensions, code blocks, vault events). Returns its API and the function that unloads it.
+ */
+export function hostPlugin(id: string, meta: { name: string; version: string; author: string }): { api: PluginApi; fail: (e: unknown) => void; dispose: () => void } | null {
+  if (!host) return null
+  const old = loaded.get(id)
+  if (old) dispose(old)
+  const rec: Loaded = { id, name: meta.name, hash: '', alive: true, disposers: [], commands: [], panels: [], statusItems: [], settingsTabs: [], handlers: new Map(), ribbon: [], external: true }
+  loaded.set(id, rec)
+  errors.delete(id)
+  bump()
+  return { api: makeApi(rec, { ...meta, description: '', code: '' }, host.vault, host.ctx), fail: (e) => fail(id, e), dispose: () => dispose(rec) }
+}
+
+/** Runs `fn` so a throw is recorded as the plugin's error instead of breaking the caller. */
+export const guarded = <A extends unknown[]>(id: string, fn: (...args: A) => unknown) => guard(id, fn)
+
 function emit(event: VaultEvent, info: VaultEventInfo) {
   for (const rec of [...loaded.values()]) for (const h of rec.handlers.get(event) ?? []) guard(rec.id, h)(info)
 }
@@ -308,6 +339,7 @@ export function startPlugins(vault: Vault, vaultId: string, ctx: () => AppCtx): 
   const sync = () => {
     const enabled = enabledPlugins()
     for (const rec of [...loaded.values()]) {
+      if (rec.external) continue // Obsidian community plugins come and go through communityPlugins.ts
       const p = map.get(rec.id)
       if (!p || pluginState(enabled, rec.id, p.code) !== 'on' || codeHash(p.code) !== rec.hash) dispose(rec)
     }

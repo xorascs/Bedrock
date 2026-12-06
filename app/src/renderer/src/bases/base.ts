@@ -24,8 +24,15 @@ export type BaseView = {
   hiddenGroups?: string[]
   /** Kanban: column key -> card paths in the order people put them. */
   cardOrder?: Record<string, string[]>
-  /** Map: property holding [lat, lng] or "lat, lng". */
+  /** Map: property or formula holding [lat, lng] or "lat, lng". */
   coordinates?: string
+  /** Map: property or formula with a marker's Lucide icon name / CSS color. */
+  markerIcon?: string
+  markerColor?: string
+  /** Map: tile URL template, or "dark" for a dark map. */
+  mapTiles?: string
+  /** Kanban: columns folded to a narrow strip. */
+  collapsedGroups?: string[]
 }
 export type BaseConfig = {
   filters?: Filter
@@ -105,7 +112,7 @@ export type Ctx = {
 export type Row = { file: FileInfo; values: Record<string, unknown> }
 export type Result = {
   columns: string[]
-  groups: { key: unknown; rows: Row[] }[]
+  groups: { key: unknown; rows: Row[]; summaries?: Record<string, unknown> }[]
   summaries: Record<string, unknown>
   total: number
   errors: string[]
@@ -180,7 +187,9 @@ export function runView(config: BaseConfig, view: BaseView, ctx: Ctx): Result {
   const limited = view.limit && view.limit > 0 ? rows.slice(0, view.limit) : rows
 
   const columns = (view.order?.length ? view.order : ['file.name']).map(normalize)
-  const toRow = ({ file, env }: (typeof rows)[number]): Row => ({ file, values: Object.fromEntries(columns.map((c) => [c, valueOf(c, env)])) })
+  const extra = [view.image, view.coordinates, view.markerIcon, view.markerColor].filter((x): x is string => !!x).map(normalize)
+  const evalCols = [...new Set([...columns, ...extra])]
+  const toRow = ({ file, env }: (typeof rows)[number]): Row => ({ file, values: Object.fromEntries(evalCols.map((c) => [c, valueOf(c, env)])) })
 
   let groups: Result['groups']
   if (view.groupBy?.property) {
@@ -196,12 +205,17 @@ export function runView(config: BaseConfig, view: BaseView, ctx: Ctx): Result {
     groups = orderGroups(groups, view.groupOrder, view.type === 'kanban', (key) => ({ key, rows: [] }))
   } else groups = [{ key: null, rows: limited.map(toRow) }]
 
-  const summaries: Record<string, unknown> = {}
-  for (const [col, name] of Object.entries(view.summaries ?? {})) {
-    const c = normalize(col)
-    const values = groups.flatMap((g) => g.rows.map((r) => (c in r.values ? r.values[c] : valueOf(c, envFor(r.file)))))
-    summaries[c] = safe(() => summarize(String(name), values, config), `${columnLabel(config, c)}: ${name}`)
+  const summarizeRows = (rs: Row[]) => {
+    const out: Record<string, unknown> = {}
+    for (const [col, name] of Object.entries(view.summaries ?? {})) {
+      const c = normalize(col)
+      const values = rs.map((r) => (c in r.values ? r.values[c] : valueOf(c, envFor(r.file))))
+      out[c] = safe(() => summarize(String(name), values, config), `${columnLabel(config, c)}: ${name}`)
+    }
+    return out
   }
+  const summaries = summarizeRows(groups.flatMap((g) => g.rows))
+  if (view.groupBy?.property && view.summaries) for (const g of groups) g.summaries = summarizeRows(g.rows)
 
   return { columns, groups, summaries, total: rows.length, errors: [...errors] }
 }
@@ -256,4 +270,42 @@ function summarize(name: string, values: unknown[], config: BaseConfig): unknown
   if (custom == null) throw new Error(tx('неизвестная сводка'))
   const none: FileInfo = { path: '', ctime: 0, mtime: 0, size: 0, tags: [], links: [], embeds: [], props: {} }
   return evaluate(String(custom), { row: none, formula: () => null, resolve: () => null, backlinks: () => [], file: () => undefined, vars: { values } })
+}
+
+/** What a new note needs to show up in the view: the folder and properties its `and` filters ask for (Obsidian's "New" in a base). */
+export function newNoteDefaults(config: BaseConfig, view: BaseView): { folder: string; props: Record<string, unknown> } {
+  const props: Record<string, unknown> = {}
+  let folder = ''
+  const conds: string[] = []
+  const walk = (f: Filter | undefined) => {
+    if (typeof f === 'string') conds.push(f)
+    else if (f && typeof f === 'object') f.and?.forEach(walk) // or / not: no single value satisfies them
+  }
+  walk(config.filters)
+  walk(view.filters)
+  for (const c of conds) {
+    const inFolder = /^\s*file\.inFolder\(\s*["']([^"']+)["']\s*\)\s*$/.exec(c)
+    const tag = /^\s*file\.hasTag\(\s*["']#?([^"']+)["']\s*\)\s*$/.exec(c)
+    const eq = /^\s*(?:note\.)?([\p{L}\p{N}_-]+)\s*==?\s*(?:"([^"]*)"|'([^']*)'|(-?\d+(?:\.\d+)?|true|false))\s*$/u.exec(c)
+    if (inFolder) folder = inFolder[1].replace(/\/+$/, '')
+    else if (tag) props.tags = [...((props.tags as string[]) ?? []), tag[1]]
+    else if (eq && !['file', 'formula', 'this'].includes(eq[1])) props[eq[1]] = eq[4] === undefined ? (eq[2] ?? eq[3]) : eq[4] === 'true' ? true : eq[4] === 'false' ? false : Number(eq[4])
+  }
+  return { folder, props }
+}
+
+/** `text` with the first ```lang block whose body is `body` given `next` as its body; null if there is no such block. */
+export function replaceCodeBlock(text: string, lang: string, body: string, next: string): string | null {
+  const lines = text.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^\s*(`{3,}|~{3,})\s*(\S*)\s*$/.exec(lines[i])
+    if (!open || open[2].toLowerCase() !== lang) continue
+    const end = lines.findIndex((l, j) => j > i && l.trim().startsWith(open[1]) && l.trim() === l.trim()[0].repeat(l.trim().length))
+    if (end < 0) return null
+    if (lines.slice(i + 1, end).join('\n').trimEnd() === body.trimEnd()) {
+      return [...lines.slice(0, i + 1), ...next.replace(/\n+$/, '').split('\n'), ...lines.slice(end)].join('\n')
+    }
+    i = end
+  }
+  return null
 }

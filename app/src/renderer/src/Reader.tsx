@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
+import { getEditorSettings } from './editorSettings'
 import { type EmbedSource, enhance, renderMarkdown } from './markdown'
 import { cssClasses, readFrontmatter, renderProperties, withFrontmatter } from './properties'
 import { onRenderChange, renderSettings } from './renderSettings'
@@ -19,6 +20,8 @@ type Props = {
 /** Reading view: the note rendered; properties and checkboxes stay editable. */
 export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
   const root = useRef<HTMLDivElement>(null)
+  const embedRef = useRef(embed)
+  embedRef.current = embed
 
   useEffect(() => {
     const ytext = doc.getText('text')
@@ -43,7 +46,8 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
       body.className = 'markdown-body'
       const fmLines = fm ? text.slice(0, fm.end).split('\n').length - 1 : 0
       body.innerHTML = renderMarkdown(text.slice(fm?.end ?? 0), fmLines)
-      enhance(body, embed)
+      enhance(body, (t) => embedRef.current(t))
+      attachReaderFolding(body)
       parts.push(body)
       el.className = ['reader', ...(fm ? cssClasses(text.slice(0, fm.end)) : [])].join(' ')
       el.replaceChildren(...parts)
@@ -62,10 +66,12 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
         e.preventDefault()
         const href = external.getAttribute('href')!
         if (href.startsWith('#')) {
-          // a footnote and its back-link: scroll within this note (ids repeat across open notes)
-          ;[...el.querySelectorAll<HTMLElement>('[id]')].find((x) => x.id === href.slice(1))?.scrollIntoView({ block: 'center' })
+          // a footnote and its back-link: scroll within this note (ids repeat across open notes); otherwise follow #Heading
+          const anchor = [...el.querySelectorAll<HTMLElement>('[id]')].find((x) => x.id === href.slice(1))
+          if (anchor) anchor.scrollIntoView({ block: 'center' })
+          else open(decodeURIComponent(href))
         } else if (/^(https?|mailto):/i.test(href)) window.open(external.href)
-        else open(decodeURIComponent(href).replace(/\.md$/, ''))
+        else open(decodeURIComponent(href).replace(/\.md(?=#|$)/i, ''))
         return
       }
       if (target.matches('input.task-checkbox') && !target.closest('.embed')) toggleTask(ytext, Number(target.closest<HTMLElement>('li[data-line]')?.dataset.line))
@@ -82,7 +88,7 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
       offSettings()
       clearTimeout(timer)
     }
-  }, [doc, open, embed, openDate])
+  }, [doc, open, openDate])
 
   // Embedded notes changed: render again.
   const renderRef = useRef<() => void>(() => {})
@@ -103,4 +109,53 @@ function toggleTask(ytext: Y.Text, line: number) {
     ytext.delete(at, 1)
     ytext.insert(at, m[2] === ' ' ? 'x' : ' ')
   })
+}
+
+/** Heading and nested-list folding in Reading View, following Editor fold settings. */
+function attachReaderFolding(body: HTMLElement) {
+  const { foldHeading, foldIndent } = getEditorSettings()
+  if (foldHeading) {
+    const children = [...body.children] as HTMLElement[]
+    for (let i = 0; i < children.length; i++) {
+      const h = children[i]
+      const hm = /^H([1-6])$/.exec(h.tagName)
+      if (!hm) continue
+      const level = Number(hm[1])
+      const section: HTMLElement[] = []
+      for (let j = i + 1; j < children.length; j++) {
+        const nm = /^H([1-6])$/.exec(children[j].tagName)
+        if (nm && Number(nm[1]) <= level) break
+        section.push(children[j])
+      }
+      if (!section.length) continue
+      h.classList.add('has-fold')
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'reader-fold'
+      btn.textContent = '›'
+      btn.onclick = (e) => {
+        e.stopPropagation()
+        const folded = h.classList.toggle('is-folded')
+        for (const el of section) el.hidden = folded
+      }
+      h.prepend(btn)
+    }
+  }
+  if (foldIndent) {
+    for (const li of body.querySelectorAll<HTMLElement>('li')) {
+      const nested = [...li.children].filter((c): c is HTMLElement => c.tagName === 'UL' || c.tagName === 'OL')
+      if (!nested.length) continue
+      li.classList.add('has-fold')
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'reader-fold'
+      btn.textContent = '›'
+      btn.onclick = (e) => {
+        e.stopPropagation()
+        const folded = li.classList.toggle('is-folded')
+        for (const el of nested) el.hidden = folded
+      }
+      li.prepend(btn)
+    }
+  }
 }

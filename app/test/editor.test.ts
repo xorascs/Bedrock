@@ -6,10 +6,10 @@ import { CompletionContext } from '@codemirror/autocomplete'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { codeFolding, ensureSyntaxTree, foldedRanges, indentUnit } from '@codemirror/language'
 import { EditorSelection, EditorState, type Extension, type StateCommand } from '@codemirror/state'
-import { foldAllEffects, foldLessEffects, foldMoreEffects, folding, unfoldAllEffects } from '../src/renderer/src/folding.ts'
+import { foldAllEffects, foldLessEffects, foldMoreEffects, folding, toggleFoldEffects, unfoldAllEffects } from '../src/renderer/src/folding.ts'
 import { htmlToMarkdown } from '../src/renderer/src/paste.ts'
 import { slashCompletion } from '../src/renderer/src/slash.ts'
-import { indentListItem, insertChildItem, moveItemDown, moveItemUp, outdentListItem, wrapSelection } from '../src/renderer/src/smartLists.ts'
+import { autoPairMarkdown, indentListItem, insertChildItem, moveItemDown, moveItemUp, outdentListItem, wrapSelection } from '../src/renderer/src/smartLists.ts'
 
 /** `|` marks the cursor. */
 function make(text: string, extensions: Extension = []) {
@@ -105,4 +105,43 @@ test('search panel match counter tracks total, active match, flags, and invalid 
   assert.deepEqual(countMatches(state, new SearchQuery({ search: 'alpha', caseSensitive: true })), { current: 1, total: 1, capped: false })
   assert.deepEqual(countMatches(state, new SearchQuery({ search: 'alp', wholeWord: true })), { current: 0, total: 0, capped: false })
   assert.deepEqual(countMatches(state, new SearchQuery({ search: '[invalid', regexp: true })), { current: 0, total: 0, capped: false })
+})
+
+test('auto-pair Markdown on empty cursor and toggle fold on current line', () => {
+  const s1 = EditorState.create({ doc: 'hi ', selection: { anchor: 3 } })
+  const r1 = s1.update(autoPairMarkdown(s1, '$')!).state
+  assert.equal(r1.doc.toString(), 'hi $$')
+  assert.equal(r1.selection.main.head, 4)
+  // doubling inside empty pair $|$ -> $$|$$
+  const r2 = r1.update(autoPairMarkdown(r1, '$')!).state
+  assert.equal(r2.doc.toString(), 'hi $$$$')
+  assert.equal(r2.selection.main.head, 5)
+  // skip-over closing delimiter
+  const s3 = EditorState.create({ doc: '*word*', selection: { anchor: 5 } })
+  const r3 = s3.update(autoPairMarkdown(s3, '*')!).state
+  assert.equal(r3.doc.toString(), '*word*')
+  assert.equal(r3.selection.main.head, 6)
+
+  const doc = '# A|\ntext\n# B\nmore'
+  let st = make(doc, [markdown({ base: markdownLanguage }), codeFolding(), folding({ heading: true, indent: true })])
+  ensureSyntaxTree(st, st.doc.length, 5000)
+  st = st.update({ effects: toggleFoldEffects(st) }).state
+  let count = 0
+  foldedRanges(st).between(0, st.doc.length, () => void count++)
+  assert.equal(count, 1)
+  st = st.update({ effects: toggleFoldEffects(st) }).state
+  count = 0
+  foldedRanges(st).between(0, st.doc.length, () => void count++)
+  assert.equal(count, 0)
+})
+
+test('the editor markdown parser with Obsidian syntax builds (block parsers are ordered) and parses %%, $$', async () => {
+  const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
+  const { EditorState } = await import('@codemirror/state')
+  const { syntaxTree } = await import('@codemirror/language')
+  const { obsidianSyntax } = await import('../src/renderer/src/obsidianSyntax.ts')
+  const state = EditorState.create({ doc: 'a\n\n%%\nhidden\n%%\n\n$$\nx^2\n$$\n', extensions: markdown({ base: markdownLanguage, extensions: [obsidianSyntax] }) })
+  const names = new Set<string>()
+  syntaxTree(state).iterate({ enter: (n) => void names.add(n.name) })
+  assert.ok(names.has('BlockComment') && names.has('BlockMath'), [...names].join(','))
 })

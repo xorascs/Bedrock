@@ -5,7 +5,7 @@ import { X } from 'lucide'
 import type { AppCtx, Command } from './appContext'
 import { Icon } from './Icon'
 import { displayName, relink, resolveLink } from './links'
-import { extractReplacement, type ExtractMode, mergeInto } from './composerLogic'
+import { type ExtractMode, mergeInto } from './composerLogic'
 import { Palette } from './Palette'
 import { notify } from './notice'
 import type { Vault } from './vault'
@@ -176,8 +176,11 @@ function extract(ctx: AppCtx) {
         const id = vault.resolve(path) ?? vault.resolve(path, true)
         if (!id) return void notify(tx('Не удалось создать заметку с таким именем'))
         const s = composerSettings(vault)
-        vault.replaceText(id, mergeInto(vault.text(id), text, 'append', s.template, { fromTitle: displayName(source.path), newTitle: displayName(vault.entry(id)!.path) }))
-        view.dispatch({ changes: { from: range.from, to: range.to, insert: extractReplacement(s.extract, linkName(vault, id)) } })
+        const targetPath = vault.entry(id)!.path
+        vault.replaceText(id, mergeInto(vault.text(id), text, 'append', s.template, { fromTitle: displayName(source.path), newTitle: displayName(targetPath) }))
+        const link = vault.linkTo(targetPath, source.path)
+        const replacement = s.extract === 'link' ? link : s.extract === 'embed' ? `!${link}` : ''
+        view.dispatch({ changes: { from: range.from, to: range.to, insert: replacement } })
       }}
     />
   ))

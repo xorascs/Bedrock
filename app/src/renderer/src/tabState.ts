@@ -1,7 +1,7 @@
 // Tabs of the split workspace as plain data: every change is a pure function (tested in app/test/tabs.test.ts).
 import { insertSplit, type Layout, leaves, removePane } from './layout.ts'
 
-export type View = { kind: 'note'; id: string } | { kind: 'graph' } | { kind: 'local'; id: string } | { kind: 'web'; url: string }
+export type View = { kind: 'note'; id: string; sub?: string } | { kind: 'graph' } | { kind: 'local'; id: string } | { kind: 'web'; url: string }
 /** A tab with its own back/forward history; `null` is an empty "new tab". Pinned tabs keep their file. */
 export type Tab = { key: string; history: (View | null)[]; index: number; pinned?: boolean }
 /** `stacked`: Obsidian's "stacked tabs" — every tab of the pane shown side by side. */
@@ -28,11 +28,11 @@ export function navigateIn(p: PaneTabs, next: View | null, inNewTab: boolean): P
   return { ...p, tabs: tabs.map((x, i) => (i === active ? { ...x, history, index: history.length - 1 } : x)) }
 }
 
-/** Removes tab `i` of `pane`; the pane closes with its last tab when other panes remain. */
-export function closeTab(s: State, pane: string, i: number): { state: State; closed: Closed | null } {
+/** Removes tab `i` of `pane` (pinned tabs stay unless `force`); the pane closes with its last tab when other panes remain. */
+export function closeTab(s: State, pane: string, i: number, force = false): { state: State; closed: Closed | null } {
   const p = s.panes[pane]
   const tab = p?.tabs[i]
-  if (!p || !tab) return { state: s, closed: null }
+  if (!p || !tab || (!force && tab.pinned)) return { state: s, closed: null }
   const closed = tab.history[tab.index] ? { pane, index: i, tab } : null // an empty tab is not worth reopening
   if (p.tabs.length === 1 && leaves(s.layout).length > 1) return { state: withoutPane(s, pane), closed }
   const rest = p.tabs.filter((_, j) => j !== i)
@@ -75,7 +75,7 @@ export function transferTab(s: State, from: string, i: number, to: string, toInd
   const dst = s.panes[to]
   const tab = src?.tabs[i]
   if (!tab || !dst) return s
-  const { state: afterClose } = closeTab(s, from, i)
+  const { state: afterClose } = closeTab(s, from, i, true)
   const target = afterClose.panes[to]
   const onlyEmpty = target.tabs.length === 1 && !target.tabs[0].history[target.tabs[0].index]
   const tabs = onlyEmpty ? [] : target.tabs

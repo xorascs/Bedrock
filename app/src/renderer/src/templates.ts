@@ -1,37 +1,9 @@
-// Moment-style dates and Obsidian's template variables ({{title}}, {{date}}, {{time}}, {{date:FORMAT}}).
+// Obsidian's template variables ({{title}}, {{date}}, {{time}}, {{date:FORMAT}}) with Moment-style dates.
 
-const LOCALE = 'ru'
-const two = (n: number) => String(n).padStart(2, '0')
+import { formatDate } from './bases/expr.ts'
 
-/** Formats with Moment tokens: YYYY YY MMMM MMM MM M DD D dddd ddd HH H hh h mm m ss s A a; [text] is literal. */
-export function formatDate(date: Date, format: string): string {
-  const name = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(LOCALE, options).format(date)
-  const tokens: Record<string, () => string> = {
-    YYYY: () => String(date.getFullYear()),
-    YY: () => String(date.getFullYear()).slice(-2),
-    MMMM: () => new Intl.DateTimeFormat(LOCALE, { month: 'long', day: 'numeric' }).formatToParts(date).find((p) => p.type === 'month')!.value,
-    MMM: () => name({ month: 'short' }).replace('.', ''),
-    MM: () => two(date.getMonth() + 1),
-    M: () => String(date.getMonth() + 1),
-    DD: () => two(date.getDate()),
-    D: () => String(date.getDate()),
-    dddd: () => name({ weekday: 'long' }),
-    ddd: () => name({ weekday: 'short' }),
-    HH: () => two(date.getHours()),
-    H: () => String(date.getHours()),
-    hh: () => two(date.getHours() % 12 || 12),
-    h: () => String(date.getHours() % 12 || 12),
-    mm: () => two(date.getMinutes()),
-    m: () => String(date.getMinutes()),
-    ss: () => two(date.getSeconds()),
-    s: () => String(date.getSeconds()),
-    A: () => (date.getHours() < 12 ? 'AM' : 'PM'),
-    a: () => (date.getHours() < 12 ? 'am' : 'pm'),
-  }
-  return format.replace(/\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|h|mm|m|ss|s|A|a/g, (token, literal) =>
-    literal !== undefined ? literal : tokens[token](),
-  )
-}
+/** Moment tokens in the app's language (shared with Bases' date.format()). */
+export { formatDate }
 
 export type TemplateSettings = { dateFormat: string; timeFormat: string }
 
@@ -42,4 +14,30 @@ export function fillTemplate(template: string, title: string, settings: Template
     if (key === 'title') return title
     return formatDate(now, format?.trim() || (key === 'date' ? settings.dateFormat : settings.timeFormat))
   })
+}
+
+/** The day a name written in `format` stands for (numeric tokens YYYY YY MM M DD D, [literals]); null if it doesn't match. */
+export function parseDateName(name: string, format: string): Date | null {
+  // names of months, weekdays, times… can't be read back
+  if (/MMM|[^YMD\W\d_]/.test(format.replace(/\[[^\]]*\]/g, ''))) return null
+  const parts: string[] = []
+  const escape = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = format.replace(/\[([^\]]*)\]|YYYY|YY|MM|M|DD|D|[^YMD[]+/g, (t, lit) => {
+    if (lit !== undefined) return escape(lit)
+    if (!/^[YMD]/.test(t)) return escape(t)
+    parts.push(t)
+    return t === 'YYYY' ? '(\\d{4})' : t.length === 2 ? '(\\d{2})' : '(\\d{1,2})'
+  })
+  const m = new RegExp(`^${re}$`).exec(name)
+  if (!m) return null
+  let y = new Date().getFullYear(), mo = 1, d = 1
+  parts.forEach((t, i) => {
+    const n = Number(m[i + 1])
+    if (t === 'YYYY') y = n
+    else if (t === 'YY') y = 2000 + n
+    else if (t[0] === 'M') mo = n
+    else d = n
+  })
+  const date = new Date(y, mo - 1, d)
+  return date.getMonth() === mo - 1 && date.getDate() === d ? date : null
 }

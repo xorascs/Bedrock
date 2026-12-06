@@ -8,3 +8,6 @@
 .publish-list li label { display: flex; align-items: center; gap: 8px; padding: 4px 10px; cursor: pointer; }
 .publish-list li label:hover { background: var(--bg-soft); }
 .publish-list li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.publish-tools { display: flex; gap: 8px; align-items: center; }
+.publish-tools .publish-filter { flex: 1; width: auto; }
+.publish-tools button { white-space: nowrap; }

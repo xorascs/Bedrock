@@ -101,3 +101,12 @@ test('property types', () => {
   assert.equal(convertValue('2024-03-05', 'datetime'), '2024-03-05T00:00')
   assert.equal(convertValue(['a', 'b'], 'text'), 'a, b')
 })
+
+test('table setCell and PDF hash/quote helpers', async () => {
+  const t = T.parseTable(TABLE)!
+  assert.equal(T.setCell(t, 1, 0, 'x|y\nz').rows[1][0], 'x\\|y<br>z')
+  const { formatPdfLink, formatPdfQuote, parsePdfHash } = await import('../src/renderer/src/pdfHash.ts')
+  assert.deepEqual(parsePdfHash('#page=4&selection=1,2,3,4&height=500'), { page: 4, selection: [1, 2, 3, 4], height: 500 })
+  assert.equal(formatPdfLink('Docs/a.pdf', 4, [1, 2, 3, 4]), '[[Docs/a.pdf#page=4&selection=1,2,3,4]]')
+  assert.equal(formatPdfQuote('a.pdf', 2, 'line1\nline2'), '> line1\n> line2\n— [[a.pdf#page=2]]')
+})

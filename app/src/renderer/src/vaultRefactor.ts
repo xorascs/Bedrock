@@ -114,6 +114,16 @@ export function renameProperty(text: string, from: string, to: string): string {
   return withFrontmatter(text, doc.toString(YAML_STYLE))
 }
 
+/** The note with property `name` removed from frontmatter. */
+export function deleteProperty(text: string, name: string): string {
+  const fm = readFrontmatter(text)
+  if (!fm) return text
+  const doc = parseDocument(fm.yaml)
+  if (doc.errors.length || !isMap(doc.contents) || !doc.has(name)) return text
+  doc.delete(name)
+  return withFrontmatter(text, doc.contents.items.length ? doc.toString(YAML_STYLE) : '')
+}
+
 export type PropertyType = 'text' | 'list' | 'number' | 'checkbox' | 'date' | 'datetime' | 'tags'
 export const PROPERTY_TYPES: Record<PropertyType, string> = {
   text: tx('Текст'),

@@ -5,7 +5,8 @@ export type PropertiesMode = 'visible' | 'hidden' | 'source'
 export type RenderSettings = { propertiesMode: PropertiesMode; strictLineBreaks: boolean }
 
 const KEY = 'bedrock.render'
-const DEFAULTS: RenderSettings = { propertiesMode: 'visible', strictLineBreaks: false }
+export const RENDER_DEFAULTS: RenderSettings = { propertiesMode: 'visible', strictLineBreaks: false }
+const DEFAULTS = RENDER_DEFAULTS
 
 function load(): RenderSettings {
   try {

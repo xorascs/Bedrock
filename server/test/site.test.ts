@@ -61,3 +61,37 @@ test('password guessing on the site is limited per address', async () => {
   assert.equal((await login('right')).status, 429) // even the right password waits now
   assert.equal((await login('right', '5.6.7.8')).status, 303) // other visitors are not blocked
 })
+
+test('the site renders math, diagrams, tasks, footnotes, block embeds, foldable callouts, classes and a graph', async () => {
+  const { section } = await import('../src/site.ts')
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['/'], lang: 'en' },
+    attachments: new Map(),
+    notes: [
+      { path: 'A.md', text: '---\ncssclasses: [wide, "bad class!"]\n---\nEnergy $E=mc^2$ and\n\n$$\\int x$$\n\n- [ ] todo\n- [x] done\n\nText[^1]\n\n[^1]: The note.\n\n```mermaid\ngraph TD; a-->b\n```\n\n> [!faq]- Folded\n> inside\n\n![[B#^quote]]' },
+      { path: 'B.md', text: 'Intro\n\nThe quoted line. ^quote\n\nSee [[A]]' },
+    ],
+  })
+  const a = site.page('A')!
+  assert.match(a, /<html lang="en"/)
+  assert.match(a, /<article class="wide badclass">/)
+  assert.match(a, /<span class="math">E=mc\^2<\/span>/)
+  assert.match(a, /<span class="math math-display">\\int x<\/span>/)
+  assert.match(a, /<li class="task"><input type="checkbox" disabled> todo/)
+  assert.match(a, /<li class="task" data-task="x"><input type="checkbox" disabled checked> done/)
+  assert.match(a, /class="footnote-ref"/)
+  assert.match(a, /<pre class="mermaid">graph TD; a--&#62;b/)
+  assert.match(a, /<details class="callout callout-faq">\s*<summary class="callout-title">Folded<\/summary>[^]*<\/details>/)
+  assert.match(a, /<div class="embed"><p>The quoted line.<\/p>/)
+  assert.doesNotMatch(a, /Intro/)
+  assert.match(a, /<svg class="graph"/)
+  assert.match(a, /On this page|Connections/)
+  assert.equal(section('a\n\nline one\nline two\n^b1\n\nc', '^b1'), 'line one\nline two')
+  assert.equal(section('- x\n- item ^li\n- z', '^li'), 'item')
+  const b = site.page('B')!
+  assert.doesNotMatch(b, /\^quote/) // block ids are for embeds, not for readers
+  assert.match(b, /<h1 class="page-title">B<\/h1>/)
+  const titled = new Site({ base: '/s', settings: { enabled: true, includeFolders: ['/'] }, attachments: new Map(), notes: [{ path: 'Note.md', text: '# Note\nbody' }] })
+  assert.equal(titled.page('Note')!.match(/<h1/g)!.length, 1) // its own "# Note" is the title
+})

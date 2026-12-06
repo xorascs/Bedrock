@@ -8,6 +8,8 @@ import { tx } from './i18n.ts'
 
 let recorder: MediaRecorder | null = null
 let startedAt = 0
+let pausedAt: number | null = null
+let pausedFor = 0 // ms spent paused, left out of the shown time
 let latest: AppCtx | null = null // the context of the stop command: the note active when recording ends gets the embed
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((l) => l())
@@ -31,25 +33,47 @@ async function toggle(ctx: AppCtx) {
     emit()
     const ctx = latest!
     const bytes = new Uint8Array(await new Blob(chunks, { type: 'audio/webm' }).arrayBuffer())
-    const name = await ctx.vault.saveAttachment(tx("Запись {0}.webm", formatDate(new Date(startedAt), 'YYYY-MM-DD HH-mm-ss')), bytes)
+    const savedPath = await ctx.vault.saveAttachment(tx("Запись {0}.webm", formatDate(new Date(startedAt), 'YYYY-MM-DD HH-mm-ss')), bytes, ctx.activeFile?.path)
     const view = ctx.activeEditor()
-    if (!name || !view) return
+    if (!savedPath || !view) return
+    const insert = `!${ctx.vault.linkTo(savedPath, ctx.activeFile?.path ?? '')}`
     const at = view.state.selection.main.head
-    view.dispatch({ changes: { from: at, insert: `![[${name}]]` }, selection: { anchor: at + name.length + 5 } })
+    view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length } })
   }
   r.start()
   recorder = r
   startedAt = Date.now()
+  pausedAt = null
+  pausedFor = 0
   emit()
 }
 
+function pause() {
+  if (!recorder) return
+  if (pausedAt === null) {
+    recorder.pause()
+    pausedAt = Date.now()
+  } else {
+    recorder.resume()
+    pausedFor += Date.now() - pausedAt
+    pausedAt = null
+  }
+  emit()
+}
+
+const elapsed = () => Math.floor(((pausedAt ?? Date.now()) - startedAt - pausedFor) / 1000)
+
 export function audioCommands(ctx: AppCtx): Command[] {
-  return [{ id: 'audio-record', label: recorder ? tx('Остановить запись звука') : tx('Начать запись звука'), run: () => void toggle(ctx) }]
+  return [
+    { id: 'audio-record', label: recorder ? tx('Остановить запись звука') : tx('Начать запись звука'), run: () => void toggle(ctx) },
+    ...(recorder ? [{ id: 'audio-pause', label: pausedAt === null ? tx('Приостановить запись звука') : tx('Продолжить запись звука'), run: pause }] : []),
+  ]
 }
 
 /** Status bar: a pulsing dot and the time while recording; a click stops it. Renders nothing otherwise. */
 export function RecordingIndicator({ ctx }: { ctx: AppCtx }) {
   const active = useSyncExternalStore(subscribe, () => recorder !== null)
+  const paused = useSyncExternalStore(subscribe, () => pausedAt !== null)
   const [, tick] = useState(0)
   useEffect(() => {
     if (!active) return
@@ -57,11 +81,14 @@ export function RecordingIndicator({ ctx }: { ctx: AppCtx }) {
     return () => clearInterval(timer)
   }, [active])
   if (!active) return null
-  const s = Math.floor((Date.now() - startedAt) / 1000)
+  const s = elapsed()
   return (
-    <button className="rec-indicator" title={tx("Остановить запись")} onClick={() => void toggle(ctx)}>
-      <span className="rec-dot" />
-      {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}
-    </button>
+    <span className={`rec-indicator${paused ? ' is-paused' : ''}`}>
+      <button title={paused ? tx("Продолжить запись") : tx("Приостановить запись")} aria-label={paused ? tx("Продолжить запись") : tx("Приостановить запись")} onClick={pause}>{paused ? '▶' : '❚❚'}</button>
+      <button title={tx("Остановить запись")} aria-label={tx("Остановить запись")} onClick={() => void toggle(ctx)}>
+        <span className="rec-dot" />
+        {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}
+      </button>
+    </span>
   )
 }

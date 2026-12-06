@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { nestTag, renameProperty, renameTag, sortTagTree, tagTree, vaultProperties } from '../src/renderer/src/vaultRefactor.ts'
+import { deleteProperty, nestTag, renameProperty, renameTag, sortTagTree, tagTree, vaultProperties } from '../src/renderer/src/vaultRefactor.ts'
 import { moveSection } from '../src/renderer/src/outline.ts'
 import { countCharacters, countWords } from '../src/renderer/src/wordCount.ts'
 import { extractReplacement, fillComposerTemplate, mergeInto } from '../src/renderer/src/composerLogic.ts'
@@ -34,6 +34,8 @@ test('renaming a property keeps value and order', () => {
   assert.equal(renameProperty('---\na: 1\nold: [x, y]\nb: 2\n---\nbody', 'old', 'new'), '---\na: 1\nnew: [x, y]\nb: 2\n---\nbody')
   assert.equal(renameProperty('---\nold: 1\nnew: 2\n---\n', 'old', 'new'), '---\nold: 1\nnew: 2\n---\n')
   assert.equal(renameProperty('body', 'old', 'new'), 'body')
+  assert.equal(deleteProperty('---\na: 1\nold: 2\n---\nbody', 'old'), '---\na: 1\n---\nbody')
+  assert.equal(deleteProperty('---\nonly: 1\n---\nbody', 'only'), 'body')
 })
 
 test('vault properties with types', () => {

@@ -1,6 +1,7 @@
 import ForceGraph from 'force-graph'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildGraph, type GraphFilter, type GraphLink, type GraphNode, linkTargets, resolveLink } from './links'
+import { parseQuery, type SearchNote } from './search'
 import { Pause, Play, RotateCcw, Settings2, X } from 'lucide'
 import { Icon } from './Icon'
 import type { Vault } from './vault'
@@ -19,17 +20,21 @@ type Settings = GraphFilter & {
   linkDistance: number
   depth: number
   attachments: boolean
+  incoming: boolean
+  outgoing: boolean
+  neighborLinks: boolean
 }
 
-const DEFAULTS: Settings = {
+export const GRAPH_DEFAULTS: Settings = {
   search: '', tags: false, existingOnly: false, orphans: true, groups: [],
   arrows: false, textFade: 1, nodeSize: 1, linkWidth: 1,
   center: 0.5, repel: 10, linkForce: 1, linkDistance: 250, depth: 1, attachments: false,
+  incoming: true, outgoing: true, neighborLinks: true,
 }
+const DEFAULTS = GRAPH_DEFAULTS
 const GROUP_COLORS = ['#d1495b', '#e07b2c', '#c9a227', '#3d8f5a', '#0d7480', '#1f6fb2', '#5b6b8c', '#c2557f']
 
 type Node = GraphNode & { x?: number; y?: number; vx?: number; vy?: number; attachment?: boolean }
-/** Time-lapse: file ids in creation order, how many are on screen. */
 type Lapse = { order: string[]; shown: number; playing: boolean }
 
 function load(key: string): Settings {
@@ -41,37 +46,59 @@ function load(key: string): Settings {
 }
 
 /** Obsidian-style graph of notes and links. With `localId`, only the neighbourhood of that note. */
-export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: string; onOpen: (node: GraphNode) => void }) {
+export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; localId?: string; onOpen: (node: GraphNode) => void; compact?: boolean }) {
   const storageKey = localId ? 'bedrock.graph.local' : 'bedrock.graph'
   const [settings, setSettings] = useState(() => load(storageKey))
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(!compact)
   const host = useRef<HTMLDivElement>(null)
   const graph = useRef<ForceGraph<Node, GraphLink>>(null)
   const [lapse, setLapse] = useState<Lapse | null>(null)
-  const live = useRef({ settings, hover: null as Node | null, neighbours: new Set<string>(), peers: new Map<string, string>() })
+  const live = useRef({
+    settings,
+    hover: null as Node | null,
+    neighbours: new Set<string>(),
+    peers: new Map<string, string>(),
+    noteById: new Map<string, SearchNote>(),
+    groupMatchers: [] as { color: string; query: string; parsed: ReturnType<typeof parseQuery> }[],
+  })
   live.current.settings = settings
-  // colleagues' open files get a ring in their colour
   const peers = new Map(vault.peers().flatMap((p) => (p.doc ? [[p.doc, p.color] as const] : [])))
   live.current.peers = peers
   const peerKey = [...peers].join()
   const onOpenRef = useRef(onOpen)
   onOpenRef.current = onOpen
 
+  const notes = useMemo(
+    () => vault.notesWithText().filter((n) => !vault.isExcluded(n.path)),
+    [vault, vault.version], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  live.current.noteById = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes])
+  live.current.groupMatchers = useMemo(
+    () => settings.groups.map((g) => ({ color: g.color, query: g.query, parsed: parseQuery(g.query) })),
+    [settings.groups],
+  )
+
   const full = useMemo(() => {
-    const notes = vault.notesWithText().filter((n) => !vault.isExcluded(n.path))
-    const graph = buildGraph(notes, settings, localId ? { id: localId, depth: settings.depth } : undefined)
-    return settings.attachments ? withAttachments(graph, notes, vault.allFiles().filter((f) => f.hash && !vault.isExcluded(f.path)), settings, !!localId) : graph
-    // vault.version changes on every edit; the graph follows content, filters and the open note
-  }, [vault.version, settings.search, settings.tags, settings.existingOnly, settings.orphans, settings.depth, settings.attachments, localId]) // eslint-disable-line react-hooks/exhaustive-deps
+    const parsedSearch = parseQuery(settings.search)
+    const graphData = buildGraph(
+      notes,
+      { ...settings, matchNote: parsedSearch ? (n) => parsedSearch.test(live.current.noteById.get(n.id) ?? { ...n, props: {} }) : undefined },
+      localId ? { id: localId, depth: settings.depth, incoming: settings.incoming, outgoing: settings.outgoing, neighborLinks: settings.neighborLinks } : undefined,
+    )
+    return settings.attachments
+      ? withAttachments(graphData, notes, vault.allFiles().filter((f) => f.hash && !vault.isExcluded(f.path)), settings, !!localId)
+      : graphData
+  }, [notes, settings.search, settings.tags, settings.existingOnly, settings.orphans, settings.depth, settings.attachments, settings.incoming, settings.outgoing, settings.neighborLinks, localId]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const data = useMemo(() => (lapse ? lapseFrame(full, new Set(lapse.order.slice(0, lapse.shown))) : full), [full, lapse])
 
-  // Time-lapse: about 10 s whatever the vault size; at the end the whole graph stays.
   useEffect(() => {
     if (!lapse?.playing) return
     const step = Math.max(1, Math.ceil(lapse.order.length / 100))
     const timer = setInterval(() => setLapse((l) => (!l ? l : l.shown + step >= l.order.length ? null : { ...l, shown: l.shown + step })), 100)
     return () => clearInterval(timer)
   }, [lapse?.playing, lapse?.order]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const toggleLapse = async () => {
     if (lapse) return setLapse({ ...lapse, playing: !lapse.playing })
     const stats = await window.bedrock.stats()
@@ -80,11 +107,10 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
     setLapse({ order: files.sort((a, b) => ctime(a) - ctime(b)).map((n) => n.id), shown: 0, playing: true })
   }
 
-  // force-graph pauses redraws when idle: nudge it when colleagues move between files
   useEffect(() => {
     const g = graph.current
     g?.linkWidth(g.linkWidth())
-  }, [peerKey])
+  }, [peerKey, settings.groups])
 
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(settings))
@@ -110,7 +136,11 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
         ctx.globalAlpha = dim ? 0.25 : 1
         ctx.beginPath()
         ctx.arc(node.x!, node.y!, r, 0, 2 * Math.PI)
-        ctx.fillStyle = node.id === localId ? color('--accent') : groupColor(node, s) ?? color(node.attachment ? '--faint' : node.kind === 'note' ? '--graph-node' : node.kind === 'tag' ? '--graph-tag' : '--graph-unresolved')
+        ctx.fillStyle =
+          node.id === localId
+            ? color('--accent')
+            : matchGroupColor(node, live.current.groupMatchers, live.current.noteById) ??
+              color(node.attachment ? '--faint' : node.kind === 'note' ? '--graph-node' : node.kind === 'tag' ? '--graph-tag' : '--graph-unresolved')
         ctx.fill()
         const peer = live.current.peers.get(node.id)
         if (peer) {
@@ -144,10 +174,12 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
       .cooldownTicks(200)
     graph.current = g
 
-    const size = new ResizeObserver(() => g.width(el.clientWidth).height(el.clientHeight))
-    size.observe(el)
+    const fit = () => g.width(el.clientWidth).height(el.clientHeight)
+    fit()
+    const resize = new ResizeObserver(fit)
+    resize.observe(el)
     return () => {
-      size.disconnect()
+      resize.disconnect()
       g._destructor()
       graph.current = null
     }
@@ -158,7 +190,6 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
     }
   }, [localId])
 
-  // New data: keep positions of nodes that were already on screen.
   useEffect(() => {
     const g = graph.current
     if (!g) return
@@ -167,7 +198,6 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
     g.graphData({ nodes, links: data.links.map((l) => ({ ...l })) })
   }, [data])
 
-  // Forces and display.
   useEffect(() => {
     const g = graph.current
     if (!g) return
@@ -190,23 +220,30 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
             <button title={tx("Закрыть")} aria-label={tx("Закрыть")} onClick={() => setPanelOpen(false)}><Icon icon={X} size={14} /></button>
           </div>
           <Section title={tx("Фильтры")} open>
-            <input placeholder={tx("Поиск файлов…")} value={settings.search} onChange={(e) => set({ search: e.target.value })} />
+            <input placeholder={tx("Поиск: path:, tag:, -исключить, [свойство]…")} value={settings.search} onChange={(e) => set({ search: e.target.value })} />
             <Toggle label={tx("Теги")} value={settings.tags} set={(tags) => set({ tags })} />
             <Toggle label={tx("Вложения")} value={settings.attachments} set={(attachments) => set({ attachments })} />
             <Toggle label={tx("Только существующие файлы")} value={settings.existingOnly} set={(existingOnly) => set({ existingOnly })} />
             <Toggle label={tx("Сироты")} value={settings.orphans} set={(orphans) => set({ orphans })} />
-            {localId && <Slider label={tx("Глубина")} value={settings.depth} min={1} max={5} step={1} set={(depth) => set({ depth })} />}
+            {localId && (
+              <>
+                <Slider label={tx("Глубина")} value={settings.depth} min={1} max={5} step={1} set={(depth) => set({ depth })} />
+                <Toggle label={tx("Входящие связи")} value={settings.incoming} set={(incoming) => set({ incoming })} />
+                <Toggle label={tx("Исходящие связи")} value={settings.outgoing} set={(outgoing) => set({ outgoing })} />
+                <Toggle label={tx("Связи соседей")} value={settings.neighborLinks} set={(neighborLinks) => set({ neighborLinks })} />
+              </>
+            )}
           </Section>
           <Section title={tx("Группировка")}>
             {settings.groups.map((group, i) => (
               <div className="graph-group" key={i}>
                 <input type="color" value={group.color} onChange={(e) => set({ groups: settings.groups.map((g, j) => (j === i ? { ...g, color: e.target.value } : g)) })} />
-                <input placeholder={tx("путь или tag:#тег")} value={group.query} onChange={(e) => set({ groups: settings.groups.map((g, j) => (j === i ? { ...g, query: e.target.value } : g)) })} />
+                <input placeholder={tx("path:, tag:#тег, [свойство]…")} value={group.query} onChange={(e) => set({ groups: settings.groups.map((g, j) => (j === i ? { ...g, query: e.target.value } : g)) })} />
                 <button aria-label={tx("Удалить группу")} onClick={() => set({ groups: settings.groups.filter((_, j) => j !== i) })}><Icon icon={X} size={14} /></button>
               </div>
             ))}
             <button onClick={() => set({ groups: [...settings.groups, { query: '', color: GROUP_COLORS[settings.groups.length % GROUP_COLORS.length] }] })}>
-             {tx("Новая группа")}
+              {tx("Новая группа")}
             </button>
           </Section>
           <Section title={tx("Отображение")}>
@@ -233,7 +270,6 @@ export function Graph({ vault, localId, onOpen }: { vault: Vault; localId?: stri
   )
 }
 
-/** Adds attachment nodes and links from the notes that link or embed them; unlinked ones only with orphans on. */
 function withAttachments(
   graph: { nodes: GraphNode[]; links: GraphLink[] },
   notes: { id: string; text: string }[],
@@ -261,7 +297,6 @@ function withAttachments(
   return { nodes: [...nodes.values()], links }
 }
 
-/** The graph with only the files in `visible` (and tags or missing notes they link to). */
 function lapseFrame(graph: { nodes: GraphNode[]; links: GraphLink[] }, visible: Set<string>) {
   const linked = new Set(graph.links.flatMap((l) => (visible.has(l.source) ? [l.target] : visible.has(l.target) ? [l.source] : [])))
   const nodes = graph.nodes.filter((n) => visible.has(n.id) || (!(n.kind === 'note' && n.path) && linked.has(n.id)))
@@ -269,19 +304,27 @@ function lapseFrame(graph: { nodes: GraphNode[]; links: GraphLink[] }, visible: 
   return { nodes, links: graph.links.filter((l) => ids.has(l.source) && ids.has(l.target)) }
 }
 
-const end = (x: unknown) => (typeof x === 'object' && x ? (x as Node).id : String(x)) // force-graph swaps ids for node objects
+const end = (x: unknown) => (typeof x === 'object' && x ? (x as Node).id : String(x))
+const radius = (node: Node, s: Settings) => Math.sqrt(1 + node.degree) * 3 * s.nodeSize
 
-function radius(node: Node, s: Settings) {
-  return Math.sqrt(1 + node.degree) * 3 * s.nodeSize
-}
-
-function groupColor(node: Node, s: Settings): string | undefined {
-  for (const g of s.groups) {
-    const q = g.query.trim().toLowerCase()
-    if (!q) continue
-    if (q.startsWith('tag:')) {
-      if (node.kind === 'tag' && node.name.toLowerCase() === q.slice(4).replace(/^#?/, '#')) return g.color
-    } else if (node.path?.toLowerCase().includes(q)) return g.color
+function matchGroupColor(
+  node: Node,
+  groups: { color: string; query: string; parsed: ReturnType<typeof parseQuery> }[],
+  noteById: Map<string, SearchNote>,
+): string | undefined {
+  const note = node.kind === 'note' ? noteById.get(node.id) : undefined
+  for (const g of groups) {
+    if (!g.query.trim()) continue
+    if (note && g.parsed) {
+      if (g.parsed.test(note)) return g.color
+    } else {
+      const q = g.query.trim().toLowerCase()
+      if (q.startsWith('tag:')) {
+        const wanted = q.slice(4).replace(/^#/, '')
+        const t = node.name.toLowerCase().replace(/^#/, '')
+        if (node.kind === 'tag' && wanted && (t === wanted || t.startsWith(`${wanted}/`))) return g.color
+      } else if (node.path?.toLowerCase().includes(q)) return g.color
+    }
   }
 }
 

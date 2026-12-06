@@ -1,10 +1,20 @@
 // Frontmatter (YAML between --- lines at the top of a note) shown and edited as a properties table.
-import { Calendar, CalendarArrowUp, Clock, createElement, Hash, type IconNode, List, SquareCheck, Tags, Text } from 'lucide'
+import { Calendar, CalendarArrowUp, Clock, createElement, ExternalLink, Hash, type IconNode, List, SquareCheck, Tags, Text } from 'lucide'
 import { isMap, isScalar, parseDocument, Scalar } from 'yaml'
 import { convertValue, kindFor, PROPERTY_KINDS, type PropertyKind, propertyType, setPropertyType } from './propertyTypes.ts'
 import { tx } from './i18n.ts'
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/
+
+type PropertyHooks = {
+  openLink?: (target: string) => void
+  suggestions?: () => { keys: string[]; tags: string[]; values: Record<string, string[]> }
+}
+let hooks: PropertyHooks = {}
+/** Set by the app once per vault: enables clickable [[links]] and autocomplete in every properties panel. */
+export function setPropertyHooks(next: PropertyHooks) {
+  hooks = next
+}
 
 /** `end` is right after the closing --- line (its newline included). */
 /** Write YAML as Obsidian does: `[a, b]`, not the library's `[ a, b ]`. */
@@ -153,6 +163,22 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
 
   panel.append(el('div', 'properties-heading', tx('Свойства')))
 
+  const sugg = hooks.suggestions?.()
+  const makeDatalist = (id: string, values: string[]) => {
+    const dl = document.createElement('datalist')
+    dl.id = id
+    for (const v of values.slice(0, 100)) {
+      const opt = document.createElement('option')
+      opt.value = v
+      dl.append(opt)
+    }
+    panel.append(dl)
+    return id
+  }
+  const uid = Math.random().toString(36).slice(2, 7)
+  const keysListId = sugg?.keys.length ? makeDatalist(`prop-keys-${uid}`, sugg.keys) : undefined
+  const tagsListId = sugg?.tags.length ? makeDatalist(`prop-tags-${uid}`, sugg.tags) : undefined
+
   for (const pair of map?.items ?? []) {
     const key = String(isScalar(pair.key) ? pair.key.value : pair.key)
     const value = isScalar(pair.value) ? pair.value.value : (pair.value as { toJSON?: () => unknown })?.toJSON?.() ?? null
@@ -162,6 +188,7 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
     const name = el('input', 'property-key') as HTMLInputElement
     name.value = key
     name.title = tx('Имя свойства')
+    if (keysListId) name.setAttribute('list', keysListId)
     name.onchange = () => {
       const next = name.value.trim()
       if (!next || next === key || doc.has(next)) return void (name.value = key)
@@ -172,7 +199,8 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
     const typeButton = icon(kind)
     typeButton.onclick = (e) => void pickType(e, key, kind, value)
     const set = (v: unknown) => (doc.set(key, v), save())
-    row.append(typeButton, name, valueEditor(kind, value, set, enter, opts.openDate))
+    const valListId = kind === 'tags' ? tagsListId : sugg?.values[key]?.length ? makeDatalist(`prop-val-${uid}-${key.replace(/\W/g, '_')}`, sugg.values[key]) : undefined
+    row.append(typeButton, name, valueEditor(kind, value, set, enter, opts.openDate, valListId))
 
     const remove = el('button', 'property-remove', '×') as HTMLButtonElement
     remove.title = tx('Удалить свойство')
@@ -236,6 +264,7 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
     const row = el('div', 'property')
     const name = el('input', 'property-key') as HTMLInputElement
     name.placeholder = tx('имя')
+    if (keysListId) name.setAttribute('list', keysListId)
     const value = el('input', 'property-value') as HTMLInputElement
     value.placeholder = tx('значение')
     const done = () => {
@@ -256,18 +285,29 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
   }
 }
 
+const WIKI_VAL = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/
+
 function valueEditor(
   kind: PropertyKind,
   value: unknown,
   set: (v: unknown) => void,
   enter: (input: HTMLInputElement) => void,
   openDate?: (date: string) => void,
+  listId?: string,
 ): HTMLElement {
   if (kind === 'tags' || kind === 'list') {
     const items = (Array.isArray(value) ? value : value == null || value === '' ? [] : [value]).map(String)
     const box = el('div', 'property-value chips')
     items.forEach((item, i) => {
-      const chip = el('span', kind === 'tags' ? 'chip tag' : 'chip', kind === 'tags' ? item.replace(/^#/, '') : item)
+      const wiki = kind === 'list' ? WIKI_VAL.exec(item.trim()) : null
+      const chip = el('span', kind === 'tags' ? 'chip tag' : 'chip')
+      if (wiki && hooks.openLink) {
+        const a = el('a', 'internal-link', wiki[2] ?? wiki[1])
+        a.onclick = (e) => (e.stopPropagation(), hooks.openLink!(wiki[1]))
+        chip.append(a)
+      } else {
+        chip.append(kind === 'tags' ? item.replace(/^#/, '') : item)
+      }
       const x = el('button', 'chip-remove', '×') as HTMLButtonElement
       x.tabIndex = -1
       x.onclick = () => set(items.filter((_, j) => j !== i))
@@ -276,6 +316,7 @@ function valueEditor(
     })
     const input = el('input', 'chip-input') as HTMLInputElement
     input.placeholder = items.length ? '' : tx('добавить…')
+    if (listId) input.setAttribute('list', listId)
     input.onkeydown = (e) => {
       const v = input.value.trim()
       if (e.key === 'Enter' && v) set([...items, kind === 'tags' ? v.replace(/^#/, '') : v])
@@ -308,9 +349,22 @@ function valueEditor(
       return box
     }
   } else {
-    input.value = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    const str = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    input.value = str
     input.readOnly = typeof value === 'object' && value !== null // nested YAML: edit it in Source mode
+    if (listId) input.setAttribute('list', listId)
     input.onchange = () => set(parseValue(input.value))
+    const wiki = WIKI_VAL.exec(str.trim())
+    if (wiki && hooks.openLink) {
+      const box = el('div', 'property-value property-date')
+      const go = el('button', 'property-date-link') as HTMLButtonElement
+      go.tabIndex = -1
+      go.title = tx('Перейти по ссылке «{0}»', wiki[1])
+      go.append(createElement(ExternalLink, { width: 13, height: 13, 'stroke-width': 1.75 }))
+      go.onclick = () => hooks.openLink!(wiki[1])
+      box.append(input, go)
+      return box
+    }
   }
   return input
 }

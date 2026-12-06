@@ -84,6 +84,8 @@ test('link text: shortest, relative, absolute; wiki or markdown', () => {
   assert.equal(linkText('Notes/A 2.md', 'Notes/b.md', all, wiki('relative')), '[[A 2]]')
   assert.equal(linkText('Notes/A 2.md', 'root.md', all, wiki('absolute')), '[[Notes/A 2]]')
   assert.equal(linkText('Notes/A 2.md', 'Img/x.md', all, { linkFormat: 'relative', useWikilinks: '' }), '[A 2](../Notes/A%202.md)')
+  assert.equal(linkText('Notes/A 2.md', 'Img/x.md', all, { linkFormat: 'relative', useWikilinks: '' }, 'Custom', '#Top'), '[Custom](../Notes/A%202.md#Top)')
+  assert.equal(linkText('Notes/A 2.md', 'root.md', all, wiki('shortest'), 'Custom', '#Top'), '[[A 2#Top|Custom]]')
   assert.equal(relativePath('', 'a/b.md'), 'a/b.md')
   assert.equal(relativePath('a/b/c/', 'a/x.md'), '../../x.md')
 })

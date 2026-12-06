@@ -2,6 +2,7 @@ import { X } from 'lucide'
 import { hashSitePassword } from '../../../../shared/sitePassword.ts'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Icon } from './Icon'
+import { linkTargets } from './links'
 import { frontmatterProps } from './properties'
 import type { Vault } from './vault'
 import './PublishDialog.css'
@@ -17,6 +18,7 @@ type SiteSettings = {
   noindex?: boolean
   homepage?: string
   theme?: 'light' | 'dark' | 'auto'
+  lang?: 'ru' | 'en'
 }
 
 const folderOf = (f: string) => {
@@ -64,6 +66,8 @@ export function PublishDialog({ vault, siteUrl, onClose }: { vault: Vault; siteU
   const shown = notes.filter((n) => n.path.toLowerCase().includes(filter.toLowerCase()))
   // The property only where folders don't already decide it, so notes stay clean.
   const toggle = (id: string, path: string, on: boolean) => vault.setProperty(id, 'publish', on === byFolders(path, s) ? null : on)
+  /** "Add linked": notes the published ones link to, not published yet (unless marked publish: false). */
+  const linked = notes.filter((n) => !n.on && n.flag !== false && notes.some((p) => p.on && linkTargets(vault.text(p.id)).some((t) => vault.resolve(t) === n.id)))
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -100,6 +104,13 @@ export function PublishDialog({ vault, siteUrl, onClose }: { vault: Vault; siteU
           </select>
         </label>
         <label className="setting">
+          <span>{tx("Язык сайта")}</span>
+          <select value={s.lang ?? 'ru'} onChange={(e) => set('lang', e.target.value === 'ru' ? '' : e.target.value)}>
+            <option value="ru">Русский</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <label className="setting">
           <span>{tx("Не показывать в поисковиках")}</span>
           <input type="checkbox" checked={!!s.noindex} onChange={(e) => set('noindex', e.target.checked)} />
         </label>
@@ -123,7 +134,12 @@ export function PublishDialog({ vault, siteUrl, onClose }: { vault: Vault; siteU
           </span>
         </div>
         <h3>{tx("Заметки · ")}{notes.filter((n) => n.on).length}{tx(" из ")}{notes.length}</h3>
-        <input className="publish-filter" value={filter} placeholder={tx("Найти заметку")} onChange={(e) => setFilter(e.target.value)} />
+        <div className="publish-tools">
+          <input className="publish-filter" value={filter} placeholder={tx("Найти заметку")} onChange={(e) => setFilter(e.target.value)} />
+          <button disabled={!linked.length} title={linked.map((n) => n.path).join('\n')} onClick={() => linked.forEach((n) => toggle(n.id, n.path, true))}>
+            {tx("Добавить связанные")} ({linked.length})
+          </button>
+        </div>
         <ul className="publish-list">
           {shown.map((n) => (
             <li key={n.id}>

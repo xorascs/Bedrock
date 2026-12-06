@@ -105,31 +105,63 @@ export function SnippetsSection({ vault }: { vault: Vault }) {
 export function HotkeysSettings({ commands }: { commands: Command[] }) {
   const overrides = useSyncExternalStore(subscribeHotkeys, getOverrides)
   const [filter, setFilter] = useState('')
+  const [preset, setPreset] = useState<'all' | 'assigned' | 'custom' | 'conflicts'>('all')
+  const [capturingFilter, setCapturingFilter] = useState(false)
   const [recording, setRecording] = useState<string | null>(null)
   const clash = conflicts(commands, overrides)
   const mac = window.bedrock.platform === 'darwin'
 
   useEffect(() => {
-    if (!recording) return
+    if (!recording && !capturingFilter) return
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault()
       e.stopPropagation()
-      if (e.code === 'Escape') return setRecording(null)
+      if (e.code === 'Escape') {
+        setRecording(null)
+        setCapturingFilter(false)
+        return
+      }
       const key = hotkeyFromEvent(e)
       if (!key) return // a modifier alone: wait for the key
+      if (capturingFilter) {
+        setFilter(displayHotkey(key, mac))
+        setCapturingFilter(false)
+        return
+      }
       const cmd = commands.find((c) => c.id === recording)
       if (cmd) setHotkeys(cmd.id, [...hotkeysOf(cmd, getOverrides()), key])
       setRecording(null)
     }
     window.addEventListener('keydown', onKey, true) // before the app's own shortcuts
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [recording, commands])
+  }, [recording, capturingFilter, commands, mac])
 
   const q = filter.trim().toLowerCase()
-  const shown = commands.filter((c) => !q || c.label.toLowerCase().includes(q) || hotkeysOf(c, overrides).some((k) => displayHotkey(k, mac).toLowerCase().includes(q)))
+  const shown = commands.filter((c) => {
+    const keys = hotkeysOf(c, overrides)
+    if (preset === 'assigned' && !keys.length) return false
+    if (preset === 'custom' && !overrides[c.id]) return false
+    if (preset === 'conflicts' && !keys.some((k) => (clash.get(k)?.length ?? 0) > 1)) return false
+    return !q || c.label.toLowerCase().includes(q) || keys.some((k) => displayHotkey(k, mac).toLowerCase().includes(q))
+  })
   return (
     <>
-      <input className="hotkey-filter" placeholder={tx("Найти команду или сочетание")} value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus />
+      <div className="hotkey-toolbar">
+        <input className="hotkey-filter" placeholder={tx("Найти команду или сочетание")} value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus />
+        <button className={capturingFilter ? 'btn-primary' : ''} title={tx('Нажмите, чтобы отфильтровать по нажатию клавиши')} onClick={() => setCapturingFilter(!capturingFilter)}>
+          {capturingFilter ? tx('Нажмите клавишу…') : tx('По клавише')}
+        </button>
+      </div>
+      <div className="hotkey-presets">
+        {([
+          ['all', tx('Все')],
+          ['assigned', tx('Назначенные')],
+          ['custom', tx('Изменённые')],
+          ['conflicts', tx('Конфликты')],
+        ] as const).map(([id, label]) => (
+          <button key={id} className={`pill-btn${preset === id ? ' is-on' : ''}`} onClick={() => setPreset(id)}>{label}</button>
+        ))}
+      </div>
       <div className="hotkey-list">
         {shown.map((c) => {
           const keys = hotkeysOf(c, overrides)

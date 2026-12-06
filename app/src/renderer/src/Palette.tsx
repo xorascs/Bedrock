@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Pin } from 'lucide'
 import { Icon } from './Icon'
-import { displayName } from './links'
+import { displayName, linkTargets, resolveLink } from './links'
 import { fuzzyScore } from './search'
-import type { Vault } from './vault'
+import { docKind, type Vault } from './vault'
 import './views.css'
 import { tx } from './i18n.ts'
 
@@ -14,15 +14,15 @@ export type PaletteItem = {
   hotkey?: string
   /** Other names the item is found by (a note's frontmatter `aliases`); the matching one is shown. */
   aliases?: string[]
-  /** Listed after everything else (excluded files). */
+  /** Listed after everything else (excluded files / unresolved links). */
   demoted?: boolean
 }
 
 type Props = {
   placeholder: string
   items: PaletteItem[]
-  /** `inNewTab`: picked with Ctrl+Enter or Ctrl-click. */
-  onPick: (item: PaletteItem, inNewTab?: boolean) => void
+  /** `inNewTab`: picked with Ctrl+Enter or Ctrl-click; `split`: Ctrl+Alt+Enter. */
+  onPick: (item: PaletteItem, inNewTab?: boolean, split?: boolean) => void
   /** Shift+Enter: create from the typed text (quick switcher). */
   onCreate?: (text: string) => void
   onClose: () => void
@@ -46,18 +46,50 @@ export function rememberRecent(key: string, id: string) {
   localStorage.setItem(key, JSON.stringify([id, ...readIds(key).filter((x) => x !== id)].slice(0, 30)))
 }
 
-/** Quick switcher items: notes with their frontmatter aliases; excluded files demoted. */
-export function switcherItems(vault: Vault): PaletteItem[] {
-  return vault.notesWithText().map((n) => {
-    const a = n.props.aliases
-    return {
-      id: n.id,
-      label: displayName(n.path),
-      detail: n.path.includes('/') ? n.path.replace(/\.md$/, '') : undefined,
-      aliases: (Array.isArray(a) ? a : a ? [a] : []).map(String),
-      demoted: vault.isExcluded(n.path),
+const SWITCHER_OPTS_KEY = 'bedrock.switcher.opts'
+export type SwitcherOpts = { attachments: boolean; unresolved: boolean }
+export function getSwitcherOpts(): SwitcherOpts {
+  try {
+    return { attachments: true, unresolved: true, ...JSON.parse(localStorage.getItem(SWITCHER_OPTS_KEY) ?? '{}') }
+  } catch {
+    return { attachments: true, unresolved: true }
+  }
+}
+
+/** Quick switcher items: notes (with aliases), canvases, bases, attachments and unresolved links; excluded files demoted. */
+export function switcherItems(vault: Vault, opts: SwitcherOpts = getSwitcherOpts()): PaletteItem[] {
+  const notes = vault.notesWithText()
+  const noteMap = new Map(notes.map((n) => [n.id, n]))
+  const all = vault.allFiles()
+  const items: PaletteItem[] = []
+  for (const f of all) {
+    if (!vault.isShown(f.path)) continue
+    const kind = docKind(f.path)
+    if (!kind && !opts.attachments) continue
+    const n = noteMap.get(f.id)
+    const a = n?.props.aliases
+    const ext = f.path.includes('.') ? f.path.slice(f.path.lastIndexOf('.') + 1) : ''
+    items.push({
+      id: f.id,
+      label: kind === 'note' ? displayName(f.path) : f.path.split('/').pop()!,
+      detail: kind === 'note' ? (f.path.includes('/') ? f.path.replace(/\.md$/, '') : undefined) : f.path.includes('/') ? f.path : ext.toUpperCase(),
+      aliases: a ? (Array.isArray(a) ? a : [a]).map(String) : undefined,
+      demoted: vault.isExcluded(f.path),
+    })
+  }
+  if (opts.unresolved) {
+    const seen = new Set<string>()
+    for (const n of notes) {
+      if (vault.isExcluded(n.path)) continue
+      for (const t of linkTargets(n.text)) {
+        const key = t.toLowerCase()
+        if (seen.has(key) || resolveLink(t, all, n.path)) continue
+        seen.add(key)
+        items.push({ id: `unresolved:${t}`, label: t.split('/').pop()!, detail: tx('Несуществующая заметка'), demoted: true })
+      }
     }
-  })
+  }
+  return items
 }
 
 /** Modal list with fuzzy filtering: the quick switcher (Ctrl+O) and the command palette (Ctrl+P). */
@@ -103,14 +135,14 @@ export function Palette({ placeholder, items, onPick, onCreate, onClose, recentK
     setSelected(0)
   }, [query])
   useEffect(() => {
-    void list.current?.children[selected]?.scrollIntoView({ block: 'nearest' }) // returns a Promise in new Chromium: keep it out of the effect's return
+    void list.current?.children[selected]?.scrollIntoView({ block: 'nearest' })
   }, [selected])
 
-  const pick = (item: PaletteItem | undefined, inNewTab = false) => {
+  const pick = (item: PaletteItem | undefined, inNewTab = false, split = false) => {
     if (!item) return
-    if (recentKey) rememberRecent(recentKey, item.id)
+    if (recentKey && !item.id.startsWith('unresolved:')) rememberRecent(recentKey, item.id)
     onClose()
-    onPick(item, inNewTab)
+    onPick(item, inNewTab, split)
   }
   const togglePin = (id: string) => {
     if (!pinKey) return
@@ -134,7 +166,7 @@ export function Palette({ placeholder, items, onPick, onCreate, onClose, recentK
             else if (e.key === 'Enter' && e.shiftKey && onCreate && query.trim()) {
               onClose()
               onCreate(query.trim())
-            } else if (e.key === 'Enter') pick(shown[selected]?.item, e.ctrlKey || e.metaKey)
+            } else if (e.key === 'Enter') pick(shown[selected]?.item, (e.ctrlKey || e.metaKey) && !e.altKey, (e.ctrlKey || e.metaKey) && e.altKey)
             else return
             e.preventDefault()
           }}
@@ -145,7 +177,7 @@ export function Palette({ placeholder, items, onPick, onCreate, onClose, recentK
               key={item.id}
               className={[i === selected && 'selected', item.demoted && 'demoted'].filter(Boolean).join(' ') || undefined}
               onMouseMove={() => setSelected(i)}
-              onClick={(e) => pick(item, e.ctrlKey || e.metaKey)}
+              onClick={(e) => pick(item, (e.ctrlKey || e.metaKey) && !e.altKey, (e.ctrlKey || e.metaKey) && e.altKey)}
             >
               <span className="grow">
                 <span>{item.label}</span>
@@ -167,7 +199,7 @@ export function Palette({ placeholder, items, onPick, onCreate, onClose, recentK
           ))}
           {!shown.length && <li className="muted">{onCreate ? tx('Ничего не найдено. Shift+Enter — создать заметку') : tx('Ничего не найдено')}</li>}
         </ul>
-        {onCreate && <div className="palette-hint muted">{tx("↵ открыть · Ctrl+↵ в новой вкладке · Shift+↵ создать · Esc закрыть")}</div>}
+        {onCreate && <div className="palette-hint muted">{tx("↵ открыть · Ctrl+↵ новая вкладка · Ctrl+Alt+↵ справа · Shift+↵ создать · Esc закрыть")}</div>}
       </div>
     </div>
   )

@@ -8,8 +8,17 @@ import { pathToFileURL } from 'node:url'
 import type { Config, PdfRequest, UpdateStatus, VaultInfo } from '../preload/index.ts'
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, type Stored, type StoredVault } from './config.ts'
 import * as google from './google.ts'
+import { OBSIDIAN_LISTS, type ObsidianAccess, obsidianAllowed } from './obsidianPaths.ts'
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'bedrock-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
+protocol.registerSchemesAsPrivileged([{ scheme: 'bedrock-file', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
+
+/** Hosts the web viewer doesn't load (ads and trackers). */
+const AD_HOSTS = [
+  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com', 'adservice.google.com', 'google-analytics.com', 'googletagmanager.com',
+  'amazon-adsystem.com', 'adnxs.com', 'criteo.com', 'criteo.net', 'taboola.com', 'outbrain.com', 'scorecardresearch.com', 'quantserve.com',
+  'adsrvr.org', 'rubiconproject.com', 'pubmatic.com', 'openx.net', 'casalemedia.com', 'moatads.com', 'yandexadexchange.net', 'an.yandex.ru',
+  'mc.yandex.ru', 'ads.yahoo.com', 'advertising.com', 'zedo.com', 'hotjar.com', 'facebook.net', 'ads-twitter.com', 'adform.net',
+]
 
 const ID = /^[\w-]{1,64}$/
 // Run several "users" on one machine: BEDROCK_PROFILE=bob npm run app
@@ -46,7 +55,7 @@ const SYNCED = /\.(md|canvas|base|png|jpe?g|gif|webp|svg|avif|bmp|pdf|mp3|wav|m4
 const EXECUTABLE = /\.(exe|msi|msp|msc|bat|cmd|com|scr|pif|cpl|dll|sys|inf|ps1|psm1|psd1|ps1xml|vbs|vbe|js|jse|wsf|wsh|wsc|hta|chm|jar|lnk|url|reg|sh|app|dmg|pkg|appref-ms|application|gadget|settingcontent-ms|library-ms|scf|xll|iso|img|vhd|vhdx|msix|appx|appinstaller)$/i
 /** The vault's shared "show all file types": then any non-hidden, non-executable file is listed and synced. Set by the window. */
 let allTypes = false
-const accepted = (name: string) => (allTypes ? !EXECUTABLE.test(name) : SYNCED.test(name))
+const accepted = (name: string) => (allTypes ? !EXECUTABLE.test(name) : SYNCED.test(name) || /(?:^|\/)publish\.css$/i.test(name))
 const synced = (rel: string) => accepted(rel) && !hidden(rel)
 
 /** Resolves a vault-relative path; refuses anything outside the vault, hidden, or of a type the vault does not sync (paths come from the network). */
@@ -100,6 +109,15 @@ function startWatching() {
     watcher = watch(resolve(config.vaultPath), { recursive: true }, (_event, name) => {
       if (!name) return
       const rel = name.toString().split(sep).join('/')
+      // Obsidian's settings, snippets, themes and plugins: the window re-reads the file
+      if (rel.startsWith('.obsidian/') && obsidianAllowed(rel.slice('.obsidian/'.length), 'read')) {
+        clearTimeout(timers.get(rel))
+        timers.set(rel, setTimeout(() => {
+          timers.delete(rel)
+          win?.webContents.send('obsidian:changed', rel.slice('.obsidian/'.length))
+        }, 300))
+        return
+      }
       if (!synced(rel)) return
       clearTimeout(timers.get(rel))
       timers.set(rel, setTimeout(() => {
@@ -388,6 +406,44 @@ function vaultHandle(channel: string, fn: (...args: any[]) => unknown, write = f
     return fn(...args)
   })
 }
+
+// ---------- .obsidian/: Obsidian's settings, themes, snippets and plugins (this computer only, never synced) ----------
+function obsidianFile(rel: unknown, access: ObsidianAccess): string {
+  if (!config || typeof rel !== 'string' || !obsidianAllowed(rel, access)) throw new Error(`Refused .obsidian path: ${String(rel)}`)
+  const root = resolve(config.vaultPath, '.obsidian')
+  const abs = resolve(root, rel)
+  if (!abs.startsWith(root + sep)) throw new Error(`Refused .obsidian path: ${rel}`)
+  return abs
+}
+vaultHandle('obsidian:read', async (rel) => {
+  try {
+    return await readFile(obsidianFile(rel, 'read'), 'utf8')
+  } catch (e) {
+    if (isMissing(e)) return null
+    throw e
+  }
+})
+vaultHandle('obsidian:write', (rel, text) => writeAtomic(obsidianFile(rel, 'write'), String(text)), true)
+vaultHandle('obsidian:delete', (rel) => rm(obsidianFile(rel, 'delete'), { force: true }), true)
+/** Names in .obsidian/snippets (css files), themes or plugins (folders); null when the vault has no .obsidian folder. */
+vaultHandle('obsidian:list', async (dir) => {
+  if (!config || (dir !== '' && !OBSIDIAN_LISTS.includes(dir))) throw new Error('Refused .obsidian folder')
+  try {
+    const entries = await readdir(resolve(config.vaultPath, '.obsidian', dir), { withFileTypes: true })
+    return entries.filter((e) => !e.name.startsWith('.') && (dir === 'snippets' ? e.isFile() && /\.css$/i.test(e.name) : dir === '' || e.isDirectory())).map((e) => e.name)
+  } catch (e) {
+    if (isMissing(e)) return dir === '' ? null : []
+    throw e
+  }
+})
+
+/** requestUrl() of Obsidian community plugins: web addresses only, from the main process (pages' CORS rules don't apply). */
+vaultHandle('obsidian:request', async (req) => {
+  if (!req || typeof req.url !== 'string' || !isWeb(req.url)) throw new Error('Only web addresses')
+  const headers = req.headers && typeof req.headers === 'object' ? (req.headers as Record<string, string>) : undefined
+  const res = await net.fetch(req.url, { method: typeof req.method === 'string' ? req.method : 'GET', headers, body: req.body ?? undefined })
+  return { status: res.status, headers: Object.fromEntries(res.headers.entries()), body: await res.arrayBuffer() }
+})
 
 vaultHandle('vault:list', () => (config ? listFiles(resolve(config.vaultPath), resolve(config.vaultPath), accepted) : []))
 /** The vault's shared "show all file types" setting; the window passes it on start and on change. */
@@ -752,15 +808,51 @@ function createWindow(opts: { popout?: string; file?: string } = {}): BrowserWin
   })
   // Ctrl+wheel (the canvas cancels the wheel event for its own zoom, so this does not fire there).
   contents.on('zoom-changed', (_e, dir) => setZoom(contents, contents.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5)))
-  // Spelling suggestions (only for a misspelled word; other menus are the page's).
+  // Editor & spellcheck context menu (Obsidian-style: spelling suggestions + Cut/Copy/Paste + Format + Insert).
   contents.on('context-menu', (_e, p) => {
-    if (!p.misspelledWord) return
-    const fixes = p.dictionarySuggestions.slice(0, 6).map((s) => ({ label: s, click: () => contents.replaceMisspelling(s) }))
-    Menu.buildFromTemplate([
-      ...(fixes.length ? fixes : [{ label: stored.prefs.lang === 'en' ? 'No suggestions' : 'Нет вариантов', enabled: false }]),
-      { type: 'separator' },
-      { label: stored.prefs.lang === 'en' ? 'Add to dictionary' : 'Добавить в словарь', click: () => contents.session.addWordToSpellCheckerDictionary(p.misspelledWord) },
-    ]).popup({ window: w })
+    const en = stored.prefs.lang === 'en'
+    const items: Electron.MenuItemConstructorOptions[] = []
+    if (p.misspelledWord) {
+      const fixes = p.dictionarySuggestions.slice(0, 6).map((s) => ({ label: s, click: () => contents.replaceMisspelling(s) }))
+      items.push(
+        ...(fixes.length ? fixes : [{ label: en ? 'No suggestions' : 'Нет вариантов', enabled: false }]),
+        { label: en ? 'Add to dictionary' : 'Добавить в словарь', click: () => contents.session.addWordToSpellCheckerDictionary(p.misspelledWord) },
+        { type: 'separator' },
+      )
+    }
+    if (p.isEditable) {
+      const send = (action: string) => () => contents.send('editor:context-action', action)
+      items.push(
+        { label: en ? 'Cut' : 'Вырезать', role: 'cut', enabled: p.editFlags.canCut },
+        { label: en ? 'Copy' : 'Копировать', role: 'copy', enabled: p.editFlags.canCopy },
+        { label: en ? 'Paste' : 'Вставить', role: 'paste', enabled: p.editFlags.canPaste },
+        { label: en ? 'Paste as plain text' : 'Вставить без форматирования', role: 'pasteAndMatchStyle', enabled: p.editFlags.canPaste },
+        { type: 'separator' },
+        {
+          label: en ? 'Format' : 'Формат',
+          submenu: [
+            { label: en ? 'Bold' : 'Жирный', click: send('bold') },
+            { label: en ? 'Italic' : 'Курсив', click: send('italic') },
+            { label: en ? 'Strikethrough' : 'Зачёркнутый', click: send('strike') },
+            { label: en ? 'Highlight' : 'Выделение', click: send('highlight') },
+            { label: en ? 'Code' : 'Код', click: send('code') },
+            { label: en ? 'Underline' : 'Подчёркнутый', click: send('underline') },
+          ],
+        },
+        {
+          label: en ? 'Insert' : 'Вставить…',
+          submenu: [
+            { label: en ? 'Internal link' : 'Внутреннюю ссылку', click: send('link') },
+            { label: en ? 'Callout' : 'Callout', click: send('callout') },
+            { label: en ? 'Table' : 'Таблица', click: send('table') },
+            { label: en ? 'Property' : 'Свойство', click: send('property') },
+          ],
+        },
+      )
+    } else if (p.selectionText.trim()) {
+      items.push({ label: en ? 'Copy' : 'Копировать', role: 'copy' })
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: w })
   })
 
   // The menu bar is gone, so its shortcuts live here.
@@ -776,10 +868,10 @@ function createWindow(opts: { popout?: string; file?: string } = {}): BrowserWin
     event.preventDefault()
   })
 
-  // Give the window a moment to save pending edits before it goes away (pop-outs write nothing).
+  // Give the window a moment to save/flush pending edits before it goes away.
   let closing = false
   w.on('close', (e) => {
-    if (closing || quitting || opts.popout || (!config && !opts.file)) return
+    if (closing || quitting || (!config && !opts.file)) return
     e.preventDefault()
     closing = true
     void flush(w).then(() => !w.isDestroyed() && w.destroy())
@@ -812,6 +904,15 @@ ipcMain.on('app:closed', (e) => {
   if (done) done()
   else senderWindow(e)?.destroy()
 })
+// Mirror live Yjs edits across windows of the same vault (keeps pop-out edits synced offline so the main window persists them).
+ipcMain.on('vault:local-sync', (e, docId: string, update: Uint8Array) => {
+  if (loadedGeneration.get(e.sender.id) !== generation) return
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.webContents.id !== e.sender.id && loadedGeneration.get(w.webContents.id) === generation) {
+      w.webContents.send('vault:local-sync', docId, update)
+    }
+  }
+})
 ipcMain.on('window:theme', (e, theme, colors) => {
   if (process.platform === 'win32' && (theme === 'dark' || theme === 'light')) senderWindow(e)?.setTitleBarOverlay(overlayColours(theme === 'dark', colors))
 })
@@ -829,6 +930,12 @@ ipcMain.handle('window:open', (_e, view) => {
   if (typeof view !== 'string' || view.length > 100_000) throw new Error('Bad view')
   JSON.parse(view) // must be JSON; the pop-out validates the view itself
   createWindow({ popout: view })
+})
+
+/** x-callback-url: the program that sent a bedrock:// link gets its answer (the window asks the person first for non-web ones). */
+ipcMain.handle('shell:open-callback', (_e, url) => {
+  if (typeof url !== 'string' || url.length > 8192 || !/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(file|javascript|data|vbscript|ms-msdt|search-ms|search|ms-officecmd|ms-word|ms-excel|ms-powerpoint):/i.test(url)) throw new Error('Refused callback')
+  return shell.openExternal(url)
 })
 
 /** A web page in the system browser (whatever "open links in the built-in browser" says). */
@@ -922,7 +1029,10 @@ else {
     protocol.handle('bedrock-file', async (req) => {
       try {
         const rel = decodeURIComponent(new URL(req.url).pathname.slice(1))
-        return await net.fetch(pathToFileURL(vaultFile(rel)).toString())
+        const res = await net.fetch(pathToFileURL(vaultFile(rel)).toString())
+        const headers = new Headers(res.headers)
+        headers.set('Access-Control-Allow-Origin', '*')
+        return new Response(res.body, { status: res.status, headers })
       } catch {
         return new Response('Not found', { status: 404 })
       }
@@ -944,6 +1054,17 @@ else {
     watchIdle()
     // Web viewer pages: no camera, microphone, notifications etc.
     session.fromPartition('persist:webviewer').setPermissionRequestHandler((_wc, _perm, allow) => allow(false))
+    // Web viewer ad blocking: requests to well-known ad and tracking hosts are cancelled.
+    // shortcut: a fixed host list, not EasyList filters; load a filter list if pages still show ads
+    session.fromPartition('persist:webviewer').webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      let host = ''
+      try {
+        host = new URL(details.url).hostname
+      } catch {
+        // not a URL we can read: let it through
+      }
+      callback({ cancel: details.resourceType !== 'mainFrame' && AD_HOSTS.some((h) => host === h || host.endsWith(`.${h}`)) })
+    })
     startWatching()
     // A .md double-clicked outside the vault opens just that file; anything else shows the main window.
     const startFile = process.argv.slice(1).find((a) => /\.(md|markdown)$/i.test(a))

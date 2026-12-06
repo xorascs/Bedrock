@@ -73,6 +73,38 @@ export class DateValue {
   }
 }
 
+/** A span of time: date − date, duration("3d"). Counts as milliseconds in arithmetic. */
+export class Duration {
+  ms: number
+  constructor(ms: number) {
+    this.ms = ms
+  }
+  toString() {
+    const units: [string, number][] = [['d', 864e5], ['h', 36e5], ['m', 6e4], ['s', 1e3]]
+    let rest = Math.abs(this.ms)
+    const out: string[] = []
+    for (const [u, k] of units) {
+      const n = Math.floor(rest / k)
+      if (n) out.push(`${n}${u}`)
+      rest -= n * k
+    }
+    return (this.ms < 0 ? '-' : '') + (out.join(' ') || '0s')
+  }
+}
+
+/** image(), icon(), html(): rendered by the view instead of shown as text. */
+export class Rich {
+  kind: 'image' | 'icon' | 'html'
+  src: string
+  constructor(kind: Rich['kind'], src: string) {
+    this.kind = kind
+    this.src = src
+  }
+  toString() {
+    return this.src
+  }
+}
+
 const FORMULA = Symbol('formula')
 
 // --- tokens ---
@@ -273,6 +305,10 @@ function member(obj: unknown, name: string, env: Env): unknown {
     return prop(obj.info.props, name)
   }
   if (obj instanceof FileRef) return fileField(obj.info, name, env)
+  if (obj instanceof Duration) {
+    const per: Record<string, number> = { years: 365.25 * 864e5, months: 30.44 * 864e5, weeks: 6048e5, days: 864e5, hours: 36e5, minutes: 6e4, seconds: 1e3, milliseconds: 1 }
+    return name in per ? Math.trunc(obj.ms / per[name]) : null
+  }
   if (obj instanceof DateValue) {
     const d = obj.d
     const fields: Record<string, number> = { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds(), millisecond: d.getMilliseconds() }
@@ -393,16 +429,22 @@ function globalFn(name: string, a: unknown[], env: Env): unknown {
       const nums = a.flat().map(toNumber).filter((x) => !Number.isNaN(x))
       return nums.length ? Math[name](...nums) : null
     }
-    case 'duration':
-      return durationMs(String(a[0] ?? ''))
+    case 'duration': {
+      if (a[0] instanceof Duration) return a[0]
+      const ms = typeof a[0] === 'number' ? a[0] : durationMs(String(a[0] ?? ''))
+      return ms == null ? null : new Duration(ms)
+    }
     case 'random':
       return Math.random()
     case 'escapeHTML':
       return display(a[0]).replace(/[&<>"']/g, (c) => `&${{ '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": '#39' }[c]};`)
-    case 'image':
+    case 'image': {
+      const v = a[0] instanceof Link ? a[0].path : a[0] instanceof FileRef ? a[0].info.path : a[0]
+      return v == null || v === '' ? null : new Rich('image', String(v))
+    }
     case 'icon':
     case 'html':
-      return a[0] ?? null // shortcut: shown as text, not rendered
+      return a[0] == null || a[0] === '' ? null : new Rich(name, display(a[0]))
   }
   throw new Error(tx("Неизвестная функция {0}()", name))
 }
@@ -445,6 +487,10 @@ function method(recv: unknown, name: string, a: unknown[], env: Env): unknown {
       const target = linkPath(a[0], env)
       return !!target && !!env.file(recv.path)?.links.includes(target)
     }
+  }
+  if (recv instanceof Duration) {
+    if (name === 'abs') return new Duration(Math.abs(recv.ms))
+    if (name === 'format') return recv.toString()
   }
   if (recv instanceof DateValue) {
     switch (name) {
@@ -571,6 +617,7 @@ function typeName(v: unknown): string {
   if (v == null) return 'null'
   if (Array.isArray(v)) return 'list'
   if (v instanceof DateValue) return 'date'
+  if (v instanceof Duration) return 'duration'
   if (v instanceof Link) return 'link'
   if (v instanceof FileRef) return 'file'
   if (v instanceof RegExp) return 'regexp'
@@ -581,6 +628,7 @@ export function toNumber(v: unknown): number {
   if (typeof v === 'number') return v
   if (typeof v === 'boolean') return v ? 1 : 0
   if (v instanceof DateValue) return v.d.getTime()
+  if (v instanceof Duration) return v.ms
   if (typeof v === 'string' && v.trim() !== '') return Number(v)
   return Number.NaN
 }
@@ -596,7 +644,7 @@ export function display(v: unknown): string {
   return String(v)
 }
 
-const key = (v: unknown) => (v instanceof DateValue ? v.d.getTime() : v instanceof Link ? v.path.toLowerCase() : v instanceof FileRef ? v.info.path.toLowerCase() : v)
+const key = (v: unknown) => (v instanceof DateValue ? v.d.getTime() : v instanceof Duration ? v.ms : v instanceof Link ? v.path.toLowerCase() : v instanceof FileRef ? v.info.path.toLowerCase() : v)
 
 export function equal(a: unknown, b: unknown): boolean {
   ;[a, b] = coerceDates(a, b)
@@ -641,13 +689,16 @@ function binary(op: string, a: unknown, b: unknown): unknown {
   }
   // dates: date ± "1 week", date − date (milliseconds)
   if (a instanceof DateValue && (op === '+' || op === '-')) {
-    if (b instanceof DateValue && op === '-') return a.d.getTime() - b.d.getTime()
+    if (b instanceof DateValue && op === '-') return new Duration(a.d.getTime() - b.d.getTime())
+    const wholeDays = b instanceof Duration && b.ms % 864e5 === 0
+    if (b instanceof Duration) b = b.ms
     const shifted = typeof b === 'string' ? shift(a.d, b, op === '-' ? -1 : 1) : typeof b === 'number' ? new Date(a.d.getTime() + (op === '-' ? -b : b)) : null
-    const withTime = typeof b === 'number' || !!parts(b as string)?.some(([, u]) => 'hms'.includes(u))
+    const withTime = typeof b === 'number' ? !wholeDays : !!parts(b as string)?.some(([, u]) => 'hms'.includes(u))
     return shifted ? new DateValue(shifted, a.time || withTime) : null
   }
   if (op === '+' && (typeof a === 'string' || typeof b === 'string')) return display(a) + display(b)
   if (op === '+' && Array.isArray(a)) return a.concat(b)
+  if ((op === '+' || op === '-') && a instanceof Duration && b instanceof Duration) return new Duration(a.ms + (op === '-' ? -b.ms : b.ms))
   const x = toNumber(a), y = toNumber(b)
   if (Number.isNaN(x) || Number.isNaN(y)) return null
   switch (op) {
@@ -710,13 +761,35 @@ function durationMs(s: string): number | null {
   return p ? p.reduce((t, [n, u]) => t + n * ms[u], 0) : null
 }
 
-function formatDate(d: Date, f: string): string {
+/** Moment.js tokens (as in Obsidian): YYYY Q MMMM MMM MM M Do DD D DDDD dddd ddd dd d E w ww HH H hh h mm m ss s SSS A a X x Z ZZ, [literal]. */
+export function formatDate(d: Date, f: string): string {
   const p = (n: number, w = 2) => String(n).padStart(w, '0')
-  const map: Record<string, string> = {
-    YYYY: String(d.getFullYear()), YY: p(d.getFullYear() % 100), MM: p(d.getMonth() + 1), M: String(d.getMonth() + 1),
-    DD: p(d.getDate()), D: String(d.getDate()), HH: p(d.getHours()), H: String(d.getHours()), mm: p(d.getMinutes()), ss: p(d.getSeconds()),
+  const name = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(LOCALE, o).format(d)
+  // "5 декабря" but "декабрь 2026": after a day the month takes the genitive (Moment's Russian locale does the same)
+  const genitive = /D[oD]?(\[[^\]]*\]|\s)+MMMM?/.test(f)
+  const month = (style: 'long' | 'short') =>
+    genitive ? new Intl.DateTimeFormat(LOCALE, { month: style, day: 'numeric' }).formatToParts(d).find((x) => x.type === 'month')!.value : name({ month: style })
+  const start = new Date(d.getFullYear(), 0, 1)
+  const doy = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - start.getTime()) / 864e5) + 1
+  const iso = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+  iso.setUTCDate(iso.getUTCDate() + 4 - (iso.getUTCDay() || 7))
+  const week = Math.ceil(((iso.getTime() - Date.UTC(iso.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7)
+  const tz = -d.getTimezoneOffset()
+  const zone = (sep: string) => `${tz < 0 ? '-' : '+'}${p(Math.floor(Math.abs(tz) / 60))}${sep}${p(Math.abs(tz) % 60)}`
+  const h12 = d.getHours() % 12 || 12
+  const ordinal = (n: number) => (LOCALE === 'ru' ? `${n}-е` : n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')))
+  const map: Record<string, () => string> = {
+    YYYY: () => String(d.getFullYear()), YY: () => p(d.getFullYear() % 100), Q: () => String(Math.floor(d.getMonth() / 3) + 1),
+    MMMM: () => month('long'), MMM: () => month('short').replace('.', ''), MM: () => p(d.getMonth() + 1), M: () => String(d.getMonth() + 1),
+    Do: () => ordinal(d.getDate()), DDDD: () => p(doy, 3), DDD: () => String(doy), DD: () => p(d.getDate()), D: () => String(d.getDate()),
+    dddd: () => name({ weekday: 'long' }), ddd: () => name({ weekday: 'short' }), dd: () => name({ weekday: 'short' }).slice(0, 2), d: () => String(d.getDay()), E: () => String(d.getDay() || 7),
+    ww: () => p(week), w: () => String(week), WW: () => p(week), W: () => String(week),
+    HH: () => p(d.getHours()), H: () => String(d.getHours()), hh: () => p(h12), h: () => String(h12),
+    mm: () => p(d.getMinutes()), m: () => String(d.getMinutes()), ss: () => p(d.getSeconds()), s: () => String(d.getSeconds()), SSS: () => p(d.getMilliseconds(), 3),
+    A: () => (d.getHours() < 12 ? 'AM' : 'PM'), a: () => (d.getHours() < 12 ? 'am' : 'pm'),
+    X: () => String(Math.floor(d.getTime() / 1000)), x: () => String(d.getTime()), ZZ: () => zone(''), Z: () => zone(':'),
   }
-  return f.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss/g, (t) => map[t])
+  return f.replace(/\[([^\]]*)\]|YYYY|YY|Q|MMMM|MMM|MM|M|Do|DDDD|DDD|DD|D|dddd|ddd|dd|d|E|ww|w|WW|W|HH|H|hh|h|mm|m|ss|s|SSS|A|a|X|x|ZZ|Z/g, (t, lit) => (lit !== undefined ? lit : map[t]()))
 }
 
 function relative(d: Date): string {

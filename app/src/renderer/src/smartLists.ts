@@ -134,7 +134,7 @@ export const smartListKeymap: KeyBinding[] = [
   { key: 'Shift-Tab', run: outdentListItem },
 ]
 
-const PAIRED = ['*', '_', '=', '~', '`']
+const PAIRED = ['*', '_', '=', '~', '`', '$']
 
 /** Typing a Markdown syntax character over a selection wraps it (typing twice makes ** or ==). */
 export function wrapSelection(state: EditorState, ch: string): TransactionSpec | null {
@@ -148,8 +148,32 @@ export function wrapSelection(state: EditorState, ch: string): TransactionSpec |
   }
 }
 
+/** Auto-pairs Markdown syntax at an empty cursor (skips closing char; doubles `*`/`_`/`~`/`=`/`$` inside a pair). */
+export function autoPairMarkdown(state: EditorState, ch: string): TransactionSpec | null {
+  if (!PAIRED.includes(ch) || state.readOnly || state.selection.ranges.length !== 1) return null
+  const r = state.selection.main
+  if (!r.empty) return null
+  const line = state.doc.lineAt(r.from)
+  const before = r.from > line.from ? state.doc.sliceString(r.from - 1, r.from) : ''
+  const after = r.from < line.to ? state.doc.sliceString(r.from, r.from + 1) : ''
+  // Inside an empty pair ch|ch: typing ch again makes chch|chch (e.g. **|** or $$|$$) except backticks
+  if (before === ch && after === ch && ch !== '`') {
+    return { changes: { from: r.from, insert: ch + ch }, selection: { anchor: r.from + 1 }, userEvent: 'input.type' }
+  }
+  // Skip over an already-present closing delimiter
+  if (after === ch && before && !/\s/.test(before)) {
+    return { selection: { anchor: r.from + 1 }, userEvent: 'input.type' }
+  }
+  // Don't auto-pair inside a word (e.g. snake_case or 2*3) or before non-space/punctuation
+  if (before && /[\p{L}\p{N}]/u.test(before)) return null
+  if (after && /[\p{L}\p{N}]/u.test(after)) return null
+  // Don't auto-pair `* ` bullet at line start
+  if (ch === '*' && !line.text.slice(0, r.from - line.from).trim()) return null
+  return { changes: { from: r.from, insert: ch + ch }, selection: { anchor: r.from + 1 }, userEvent: 'input.type' }
+}
+
 export const markdownPairs = EditorView.inputHandler.of((view, _from, _to, text) => {
-  const spec = view.composing ? null : wrapSelection(view.state, text)
+  const spec = view.composing ? null : (wrapSelection(view.state, text) ?? autoPairMarkdown(view.state, text))
   if (spec) view.dispatch(spec)
   return !!spec
 })

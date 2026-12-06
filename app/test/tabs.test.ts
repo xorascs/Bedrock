@@ -13,6 +13,15 @@ test('a pinned tab keeps its file: links open next to it', () => {
   const q = navigateIn({ tabs: [tab('a')], active: 0 }, note('b'), false)
   assert.equal(q.tabs.length, 1) // unpinned: replaced, with history
   assert.equal(q.tabs[0].history.length, 2)
+
+  // closing a pinned tab is ignored, but dragging it to another pane still moves it
+  let s: State = { layout: { pane: 'p1' }, panes: { p1: { tabs: [tab('a', true), tab('b')], active: 0 } }, active: 'p1' }
+  assert.deepEqual(titles(closeTab(s, 'p1', 0).state, 'p1'), ['a', 'b'])
+  s = splitPane(s, 'p1', 'row', null)
+  const p2 = s.active
+  s = transferTab(s, 'p1', 0, p2)
+  assert.deepEqual(titles(s, 'p1'), ['b'])
+  assert.deepEqual(titles(s, p2), ['a'])
 })
 
 test('closing and reopening a tab, closing a pane with its last tab', () => {

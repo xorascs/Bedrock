@@ -35,3 +35,17 @@
   background-size: 100% 0.7em; background-position: 0 55%; background-repeat: no-repeat; border-radius: 3px;
 }
 .cv-hide-text .cv-node :is(p, li, td, h1, h2, h3, h4, h5, h6) * { color: transparent !important; background: none !important; }
+
+/* Phase 3: CodeMirror text cards, notes edited in their cards, edge ends, own colour, find */
+.cv-cm { display: flex; flex-direction: column; min-height: 0; padding: 0; font-family: inherit; overflow: hidden; user-select: text; }
+.cv-cm .cm-editor { flex: 1; min-height: 0; outline: none; }
+.cv-cm .cm-scroller { padding: 6px 4px; font: 15px/1.5 var(--font-text, inherit); }
+.cv-file-edit { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; user-select: text; cursor: auto; }
+.cv-file-edit > * { flex: 1; min-height: 0; }
+.cv-end { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; pointer-events: all; cursor: grab; }
+.cv-toolbar .cv-hex { position: relative; overflow: hidden; background: conic-gradient(#e93147, #ec7500, #e0ac00, #08b94e, #00bfbc, #086ddd, #7852ee, #e93147); cursor: pointer; }
+.cv-hex input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.cv-find { display: flex; align-items: center; gap: 8px; }
+.cv-find input { min-width: 220px; }
+webview.cv-web-frame { flex: 1; min-height: 0; display: flex; }
+.cv-exporting webview { visibility: hidden; }

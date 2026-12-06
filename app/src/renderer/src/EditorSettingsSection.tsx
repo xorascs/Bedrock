@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { type EditorSettings, setEditorSettings, useEditorSettings } from './editorSettings'
+import { RenderSettingsSection } from './RenderOptions'
 import { tx } from './i18n.ts'
 
 type Flag = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings]
@@ -42,9 +43,11 @@ export function EditorSettingsSection() {
       {check('showModeInStatus', tx('Показывать режим в строке состояния'))}
       {check('alwaysFocus', tx('Фокус на новой вкладке'), tx('Курсор сразу в тексте новой вкладки'))}
       {check('inlineTitle', tx('Заголовок в тексте'), tx('Имя заметки над текстом, его можно править'))}
+      {check('backlinksInDoc', tx('Обратные ссылки внизу заметки'), tx('Показывать бэклинки прямо в конце документа'))}
       {check('spellcheck', tx('Проверка орфографии'))}
       {check('vim', tx('Клавиши Vim'))}
       <h3>{tx("Отображение")}</h3>
+      <RenderSettingsSection />
       {check('lineNumbers', tx('Номера строк'))}
       {check('indentGuides', tx('Направляющие отступов'))}
       {check('foldHeading', tx('Сворачивание заголовков'))}

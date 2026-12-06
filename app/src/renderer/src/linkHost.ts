@@ -3,11 +3,12 @@ import type { LinkHost } from './livePreview'
 import { noteAliases } from './properties'
 import type { Vault } from './vault'
 
-export function vaultLinkHost(vault: Vault): Pick<LinkHost, 'notes' | 'editLine' | 'fileLink'> {
+export function vaultLinkHost(vault: Vault, activePath: () => string | undefined): Pick<LinkHost, 'notes' | 'editLine' | 'fileLink' | 'formatLink'> {
   return {
     notes: () => {
-      const names = vault.linkNames() // same order as allFiles(): the name each file is linked with
-      return vault.allFiles().flatMap((f, i) => {
+      const visible = vault.allFiles().filter((f) => !vault.isExcluded(f.path))
+      const names = vault.linkNames()
+      return visible.flatMap((f, i) => {
         if (!f.path.endsWith('.md')) return []
         const text = vault.text(f.id)
         return [{ id: f.id, name: names[i], text, aliases: noteAliases(text) }]
@@ -15,8 +16,14 @@ export function vaultLinkHost(vault: Vault): Pick<LinkHost, 'notes' | 'editLine'
     },
     editLine: (id, line, edit) => vault.editLine(id, line, edit),
     fileLink: (id) => {
-      const i = vault.allFiles().findIndex((f) => f.id === id)
-      return i < 0 ? null : vault.linkNames()[i]
+      const path = vault.entry(id)?.path
+      return path ? vault.linkTo(path, activePath() ?? '') : null
+    },
+    formatLink: (target, alias, sub) => {
+      const id = vault.resolve(target, false, activePath())
+      const path = id ? vault.entry(id)?.path : undefined
+      if (!path) return `[[${target}${sub ?? ''}${alias ? `|${alias}` : ''}]]`
+      return vault.linkTo(path, activePath() ?? '', alias ?? '', sub ?? '')
     },
   }
 }

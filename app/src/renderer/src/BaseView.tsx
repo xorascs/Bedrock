@@ -4,9 +4,10 @@ import './bases/bases-extra.css'
 import { type Document, parseDocument } from 'yaml'
 import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
-import { type BaseConfig, type BaseView as View, columnLabel, groupId, normalize, parseBase, parseCoords, placeCard, type Row, runView, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
+import { type BaseConfig, type BaseView as View, columnLabel, groupId, newNoteDefaults, normalize, parseBase, parseCoords, placeCard, type Row, runView, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
 import { BaseMap } from './bases/BaseMap'
-import { DateValue, display, FileRef, Link } from './bases/expr'
+import DOMPurify from 'dompurify'
+import { DateValue, display, Duration, FileRef, Link, Rich } from './bases/expr'
 import { FilterEditor } from './bases/FilterEditor'
 import { Kanban } from './bases/Kanban'
 import { confirmDialog } from './ConfirmDialog'
@@ -14,7 +15,9 @@ import { notify } from './notice'
 import { showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
+import { iconByName } from './plugins'
 import { YAML_STYLE } from './properties'
+import { inferKind, propertyType } from './propertyTypes'
 import { useDocVersion } from './useDoc'
 import { fileUrl, mediaKind, type Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -59,8 +62,6 @@ export function BaseFile({ doc, ...rest }: Omit<Props, 'text' | 'setText'> & { d
 
 /** Obsidian Bases: the vault's files as a table, cards or a list, filtered and computed by the base's YAML. */
 export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, open, openFile }: Props) {
-  // shortcut: settings of an embedded base are changed in its own tab, not inline (keeps note embeds compact)
-  if (embedded) setText = undefined
   const version = useSyncExternalStore(vault.subscribe, () => vault.version)
   const stats = useStats(vault)
   const { config, error } = useMemo(() => parseBase(text), [text])
@@ -126,7 +127,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
           <Icon icon={collapsed.has(id) ? ChevronRight : ChevronDown} size={13} />
         </button>
         {withLabel && <><span className="muted">{columnLabel(config, normalize(view.groupBy!.property))}:</span> </>}
-        <Value value={key} open={open} openPath={openPath} empty={tx("(пусто)")} /> <span className="base-count muted">{count}</span>
+        <Value value={key} vault={vault} open={open} openPath={openPath} empty={tx("(пусто)")} /> <span className="base-count muted">{count}</span>
         {edit && <button className="icon-btn base-hide" title={tx("Скрыть группу")} aria-label={tx("Скрыть группу")} onClick={() => setHidden([...hidden, id])}><Icon icon={EyeOff} size={12} /></button>}
       </>
     )
@@ -153,9 +154,10 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
 
   const mapPoints = view.type === 'map' && view.coordinates
     ? visible.flatMap((g) => g.rows).flatMap((r) => {
-        // shortcut: coordinates come from a note property, not a formula
-        const at = parseCoords(r.file.props[normalize(view.coordinates!).slice('note.'.length)])
-        return at ? [{ path: r.file.path, title: display(new FileRef(r.file)), at }] : []
+        const at = parseCoords(r.values[normalize(view.coordinates!)])
+        const icon = view.markerIcon ? display(r.values[normalize(view.markerIcon)]) : ''
+        const color = view.markerColor ? display(r.values[normalize(view.markerColor)]) : ''
+        return at ? [{ path: r.file.path, title: display(new FileRef(r.file)), at, icon: icon || undefined, color: color || undefined }] : []
       })
     : []
 
@@ -184,13 +186,19 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
       if (left && !left.items?.length) d.deleteIn(viewPath('summaries'))
     })
 
+  const kindOf = (key: string, value: unknown) => propertyType(key) ?? inferKind(key, value)
   const commitCell = (row: Row, column: string, input: string) => {
     setEditing(null)
     const id = vault.idByPath(row.file.path)
     if (!id) return
     const key = column.slice('note.'.length)
-    const before = row.file.props[key]
-    vault.setProperty(id, key, parseInput(input, Array.isArray(before)))
+    const kind = kindOf(key, row.file.props[key])
+    const t = input.trim()
+    const value = kind === 'list' || kind === 'tags' ? parseInput(input, true)
+      : kind === 'number' ? (t === '' || Number.isNaN(Number(t)) ? null : Number(t))
+      : kind === 'date' || kind === 'datetime' || kind === 'text' ? t || null
+      : parseInput(input, false)
+    vault.setProperty(id, key, value)
   }
 
   const addView = (type: ViewType) => {
@@ -202,9 +210,12 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     setChosen(config.views.length)
   }
 
-  const newNote = () => {
-    const folder = /file\.inFolder\(\s*["']([^"']+)["']\s*\)/.exec(JSON.stringify([config.filters, view.filters]) ?? '')?.[1]
-    openFile(vault.newNote(folder ? `${folder.replace(/\/+$/, '')}/` : ''))
+  /** A note that lands in this view: folder and properties from its filters (and the kanban column, if any). */
+  const newNote = (extra: Record<string, unknown> = {}) => {
+    const { folder, props } = newNoteDefaults(config, view)
+    const id = vault.newNote(folder ? `${folder}/` : '')
+    for (const [k, v] of Object.entries({ ...props, ...extra })) vault.setProperty(id, k, v)
+    openFile(id)
   }
 
   const csv = () => {
@@ -225,11 +236,15 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     const editable = column.startsWith('note.') && row.file.path.endsWith('.md')
     if (editing === key) {
       const raw = row.file.props[column.slice(5)]
+      const kind = kindOf(column.slice(5), raw)
+      const type = kind === 'number' ? 'number' : kind === 'date' ? 'date' : kind === 'datetime' ? 'datetime-local' : 'text'
+      const text = Array.isArray(raw) ? raw.join(', ') : raw == null ? '' : String(raw)
       return (
         <input
           className="base-cell-input"
           autoFocus
-          defaultValue={Array.isArray(raw) ? raw.join(', ') : raw == null ? '' : String(raw)}
+          type={type}
+          defaultValue={type === 'date' ? text.slice(0, 10) : type === 'datetime-local' ? text.replace(' ', 'T').slice(0, 16) : text}
           onBlur={(e) => commitCell(row, column, e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur()
@@ -248,7 +263,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     }
     return (
       <span className={editable ? 'base-editable' : undefined} onDoubleClick={editable ? () => setEditing(key) : undefined} title={editable ? tx('Двойной щелчок — изменить') : undefined}>
-        <Value value={value} open={open} openPath={openPath} />
+        <Value value={value} vault={vault} open={open} openPath={openPath} />
       </span>
     )
   }
@@ -297,7 +312,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
         <input className="base-search" placeholder={tx("Найти…")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <button className="icon-btn" title={copied ? tx('Скопировано') : tx('Скопировать как CSV')} aria-label={tx("Скопировать как CSV")} onClick={copyCsv}><Icon icon={ClipboardCopy} size={15} /></button>
         <button className="icon-btn" title={tx("Сохранить как CSV")} aria-label={tx("Сохранить как CSV")} onClick={saveCsv}><Icon icon={Download} size={15} /></button>
-        <button className="icon-btn" title={tx("Новая заметка")} aria-label={tx("Новая заметка")} onClick={newNote}><Icon icon={FilePlus} size={15} /></button>
+        <button className="icon-btn" title={tx("Новая заметка")} aria-label={tx("Новая заметка")} onClick={() => newNote()}><Icon icon={FilePlus} size={15} /></button>
         {edit && (
           <button className={`icon-btn${settings ? ' is-on' : ''}`} title={tx("Настроить вид")} aria-label={tx("Настроить вид")} onClick={() => setSettings(!settings)}><Icon icon={Settings2} size={15} /></button>
         )}
@@ -366,6 +381,11 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
                         {columns.map((c) => <td key={c} dir="auto">{cellOf(r, c)}</td>)}
                       </tr>
                     ))}
+                  {g.summaries && !isFolded(g.key) && (
+                    <tr className="base-group-summary">
+                      {columns.map((c) => <td key={c}>{c in g.summaries! && <span className="base-summary-value">{display(g.summaries![c])}</span>}</td>)}
+                    </tr>
+                  )}
                 </Fragment>
               ))}
             </tbody>
@@ -433,11 +453,22 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
             <Kanban
               columns={visible}
               cardOrder={view.cardOrder}
-              head={(key) => <Value value={key} open={open} openPath={openPath} empty={tx("(пусто)")} />}
+              head={(key) => <Value value={key} vault={vault} open={open} openPath={openPath} empty={tx("(пусто)")} />}
               card={cardBody}
               onMove={moveCard}
               onHide={edit ? (id) => setHidden([...hidden, id]) : undefined}
               onAddColumn={edit ? (name) => edit((d) => d.setIn(viewPath('groupOrder'), d.createNode([...new Set([...allGroupIds, name])]))) : undefined}
+              collapsed={collapsed}
+              onToggle={toggleCollapsed}
+              onMoveColumn={edit ? (id, before) => {
+                const next = allGroupIds.filter((g) => g !== id)
+                next.splice(before == null ? next.length : Math.max(0, next.indexOf(before)), 0, id)
+                edit((d) => d.setIn(viewPath('groupOrder'), d.createNode(next)))
+              } : undefined}
+              onNew={normalize(view.groupBy!.property).startsWith('note.') ? (key, sample) => {
+                const prop = normalize(view.groupBy!.property).slice('note.'.length)
+                newNote(key === '' ? {} : { [prop]: sample ? sample.file.props[prop] : parseInput(key, false) })
+              } : undefined}
             />
           ) : (
             <div className="base-empty muted">{tx("Выберите свойство для колонок: «Настроить вид» → «Группировка».")}</div>
@@ -446,7 +477,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
         {view.type === 'map' &&
           (view.coordinates ? (
             <>
-              <BaseMap points={mapPoints} openPath={openPath} />
+              <BaseMap points={mapPoints} openPath={openPath} tiles={view.mapTiles} />
               {shown > 0 && mapPoints.length < shown && <div className="base-map-note muted">{tx("Без координат: ")}{shown - mapPoints.length}</div>}
             </>
           ) : (
@@ -459,15 +490,17 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   )
 }
 
-function Value({ value, open, openPath, empty = '' }: { value: unknown; open: (t: string) => void; openPath: (p: string) => void; empty?: string }) {
+function Value({ value, vault, open, openPath, empty = '' }: { value: unknown; vault: Vault; open: (t: string) => void; openPath: (p: string) => void; empty?: string }) {
   if (value == null || value === '' || (Array.isArray(value) && !value.length)) return <span className="muted">{empty}</span>
   if (Array.isArray(value)) {
     return (
       <span className="base-chips">
-        {value.map((v, i) => <span key={i} className="base-chip"><Value value={v} open={open} openPath={openPath} /></span>)}
+        {value.map((v, i) => <span key={i} className="base-chip"><Value value={v} vault={vault} open={open} openPath={openPath} /></span>)}
       </span>
     )
   }
+  if (value instanceof Rich) return <RichValue value={value} vault={vault} />
+  if (value instanceof Duration) return <span className="base-num">{display(value)}</span>
   if (value instanceof Link) return <a className="internal-link" onClick={() => open(value.path.replace(/\.md$/, ''))}>{display(value)}</a>
   if (value instanceof FileRef) return <a className="internal-link" onClick={() => openPath(value.info.path)}>{display(value)}</a>
   if (typeof value === 'boolean') return <input type="checkbox" checked={value} readOnly disabled />
@@ -477,14 +510,29 @@ function Value({ value, open, openPath, empty = '' }: { value: unknown; open: (t
   return <>{display(value)}</>
 }
 
-/** Cards' cover: a property holding an image link, a vault path or a web address. */
+/** image(), icon(), html() from a formula. */
+function RichValue({ value, vault }: { value: Rich; vault: Vault }) {
+  if (value.kind === 'icon') return <Icon icon={iconByName(value.src)} size={15} />
+  if (value.kind === 'html') return <span className="base-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(value.src) }} />
+  const src = /^(https?|data|blob):/.test(value.src) ? value.src : vaultImage(value.src, vault)
+  return src ? <img className="base-image" src={src} alt="" loading="lazy" /> : <>{value.src}</>
+}
+
+/** Cards' cover: a note property or formula holding an image link, a vault path or a web address. */
 function imageUrl(row: Row, property: string, vault: Vault): string | null {
-  const raw = row.file.props[normalize(property).slice(5)]
+  const key = normalize(property)
+  const raw = key in row.values ? row.values[key] : row.file.props[key.slice(5)]
   let v = Array.isArray(raw) ? raw[0] : raw
+  if (v instanceof Link) v = v.path
+  else if (v instanceof FileRef) v = v.info.path
+  else if (v instanceof Rich) v = v.src
   if (typeof v !== 'string') return null
-  v = v.trim().replace(/^!?\[\[([^\]|#]+).*\]\]$/, '$1')
-  if (/^https?:\/\//.test(v)) return v
-  const id = vault.resolve(v)
+  return /^https?:\/\//.test(v.trim()) ? v.trim() : vaultImage(v, vault)
+}
+
+/** [[image.png]], ![[image.png]] or a vault path -> the image's URL. */
+function vaultImage(target: string, vault: Vault): string | null {
+  const id = vault.resolve(target.trim().replace(/^!?\[\[([^\]|#]+).*\]\]$/, '$1'))
   const path = id ? vault.entry(id)?.path : undefined
   return path && mediaKind(path) === 'image' ? fileUrl(path) : null
 }
@@ -542,6 +590,8 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
     set(['groupOrder'], next)
   }
   const [newFormula, setNewFormula] = useState('')
+  const [newSummary, setNewSummary] = useState('')
+  const setSummaryFormula = (name: string, src: string | undefined) => edit((d) => (src === undefined ? d.deleteIn(['summaries', name]) : d.setIn(['summaries', name], src)))
   const options = (current?: string) => (
     <>
       {current && !available.some((a) => normalize(a) === normalize(current)) && <option value={current}>{current}</option>}
@@ -578,7 +628,19 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
       <div className="base-columns">
         {order.map((c, i) => (
           <span key={c} className="base-column">
-            {label(c)}
+            <input
+              className="base-column-name"
+              defaultValue={label(c)}
+              size={Math.max(4, label(c).length)}
+              title={tx('Отображаемое имя колонки')}
+              onBlur={(e) => {
+                const name = e.target.value.trim()
+                if (name === label(c)) return
+                const key = c.replace(/^note\./, '')
+                edit((d) => (name ? d.setIn(['properties', key, 'displayName'], name) : d.deleteIn(['properties', key, 'displayName'])))
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            />
             <button className="icon-btn" disabled={i === 0} title={tx("Левее")} aria-label={tx("Левее")} onClick={() => move(i, i - 1)}><Icon icon={ArrowUp} size={12} /></button>
             <button className="icon-btn" disabled={order.length < 2} title={tx("Убрать")} aria-label={tx("Убрать")} onClick={() => set(['order'], order.filter((_, j) => j !== i))}><Icon icon={X} size={12} /></button>
           </span>
@@ -640,9 +702,32 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
           <div className="base-settings-row">
             <select value={view.coordinates ?? ''} onChange={(e) => set(['coordinates'], e.target.value || undefined)}>
               <option value="">{tx("выберите свойство")}</option>
-              {available.filter((c) => !/^(file|formula)\./.test(c)).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+              {available.filter((c) => !c.startsWith('file.')).map((c) => <option key={c} value={c}>{label(c)}</option>)}
             </select>
             <span className="muted">{tx("[широта, долгота] или «55.75, 37.62»")}</span>
+          </div>
+          <div className="base-settings-row">
+            <label>{tx("Иконка маркера")}
+              <select value={view.markerIcon ?? ''} onChange={(e) => set(['markerIcon'], e.target.value || undefined)}>
+                <option value="">{tx("нет")}</option>
+                {available.filter((c) => !c.startsWith('file.')).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+              </select>
+            </label>
+            <label>{tx("Цвет маркера")}
+              <select value={view.markerColor ?? ''} onChange={(e) => set(['markerColor'], e.target.value || undefined)}>
+                <option value="">{tx("акцентный")}</option>
+                {available.filter((c) => !c.startsWith('file.')).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+              </select>
+            </label>
+            <label>{tx("Подложка")}
+              <input
+                list="base-map-tiles"
+                placeholder={tx("OpenStreetMap")}
+                defaultValue={view.mapTiles ?? ''}
+                onBlur={(e) => set(['mapTiles'], e.target.value.trim() || undefined)}
+              />
+              <datalist id="base-map-tiles"><option value="dark" /><option value="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" /></datalist>
+            </label>
           </div>
         </>
       )}
@@ -670,6 +755,22 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
           })
           setNewFormula('')
         }}>{tx("+ Добавить формулу")}</button>
+      </div>
+
+      <h4>{tx("Свои сводки (общие для всех видов)")}</h4>
+      {Object.entries(config.summaries ?? {}).map(([name, src]) => (
+        <div key={`${name}-${src}`} className="base-settings-row">
+          <code>{name}</code>
+          <input className="base-expr" defaultValue={String(src)} title={tx("values — значения колонки")} onBlur={(e) => e.target.value.trim() && setSummaryFormula(name, e.target.value.trim())} />
+          <button className="icon-btn" title={tx("Удалить сводку")} aria-label={tx("Удалить сводку")} onClick={() => setSummaryFormula(name, undefined)}><Icon icon={X} size={13} /></button>
+        </div>
+      ))}
+      <div className="base-settings-row">
+        <input placeholder={tx("Имя сводки")} value={newSummary} onChange={(e) => setNewSummary(e.target.value)} />
+        <button className="base-link-btn" disabled={!newSummary.trim() || SUMMARIES.includes(newSummary.trim() as never)} onClick={() => {
+          setSummaryFormula(newSummary.trim(), 'values.length')
+          setNewSummary('')
+        }}>{tx("+ Добавить сводку")}</button>
       </div>
 
       {canDelete && (

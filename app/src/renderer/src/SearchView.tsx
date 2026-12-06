@@ -17,15 +17,23 @@ const SORT_KEY = 'bedrock.search.sort'
 const CASE_KEY = 'bedrock.search.matchCase'
 const MAX_SNIPPETS = 5
 
-/** Everything search looks at: notes and canvases (the text of their cards and group labels), minus excluded files. */
+/** Everything search looks at: notes, canvases (cards and group labels) and bases (YAML), minus excluded files. */
 export function searchDocs(vault: Vault): SearchNote[] {
-  const canvases = vault.allFiles().flatMap((f) => {
-    const doc = docKind(f.path) === 'canvas' ? vault.doc(f.id) : undefined
-    if (!doc) return []
-    const text = [...canvasNodes(doc).values()].map((n) => (n.type === 'group' ? n.label : n.text) ?? '').filter(Boolean).join('\n\n')
-    return [{ id: f.id, path: f.path, text, tags: inlineTags(text), props: {} }]
+  const extras = vault.allFiles().flatMap((f) => {
+    const kind = docKind(f.path)
+    if (kind === 'canvas') {
+      const doc = vault.doc(f.id)
+      if (!doc) return []
+      const text = [...canvasNodes(doc).values()].map((n) => (n.type === 'group' ? n.label : n.text) ?? '').filter(Boolean).join('\n\n')
+      return [{ id: f.id, path: f.path, text, tags: inlineTags(text), props: {} }]
+    }
+    if (kind === 'base') {
+      const text = vault.text(f.id)
+      return [{ id: f.id, path: f.path, text, tags: [], props: {} }]
+    }
+    return []
   })
-  return [...vault.notesWithText(), ...canvases].filter((n) => !vault.isExcluded(n.path))
+  return [...vault.notesWithText(), ...extras].filter((n) => !vault.isExcluded(n.path))
 }
 
 type Result = SearchNote & { score: number; hits: number[] }
@@ -210,11 +218,15 @@ export function SearchView({ vault, query, setQuery, onOpen }: Props) {
               {r.hits.length > 0 && <span className="count">{r.hits.length}</span>}
             </div>
             {!closed &&
-              snippets(r.hits, context, lines.length).map(([a, b]) => (
-                <div key={a} className={`result-line${context ? ' context' : ''}`} onClick={(e) => open(e, r.id, isNote ? r.hits.find((h) => h >= a) : undefined)}>
-                  {context ? lines.slice(a, b + 1).join('\n').trim() || ' ' : lines[a].trim() || ' '}
-                </div>
-              ))}
+              snippets(r.hits, context, lines.length).map(([a, b]) => {
+                const raw = context ? lines.slice(a, b + 1).join('\n').trim() || ' ' : lines[a].trim() || ' '
+                const parts = parsed ? parsed.highlight(raw) : [{ text: raw, hit: false }]
+                return (
+                  <div key={a} className={`result-line${context ? ' context' : ''}`} onClick={(e) => open(e, r.id, isNote ? r.hits.find((h) => h >= a) : undefined)}>
+                    {parts.map((p, k) => (p.hit ? <mark key={k} className="search-hit">{p.text}</mark> : p.text))}
+                  </div>
+                )
+              })}
           </div>
         )
       })}
@@ -222,27 +234,52 @@ export function SearchView({ vault, query, setQuery, onOpen }: Props) {
   )
 }
 
-/** Renders the results of a ```query block into `el` (a snapshot: the note re-renders it when it changes). */
+/** Renders the results of a ```query block into `el`, refreshing automatically when the vault changes. */
 export function renderQueryBlock(el: HTMLElement, query: string, deps: { vault: Vault; openNote: (id: string, line?: number) => void }) {
-  el.replaceChildren()
   el.classList.add('query-block')
-  const div = (cls: string, text: string, onClick?: () => void) => {
-    const d = document.createElement('div')
-    d.className = cls
-    d.textContent = text
-    if (onClick) d.addEventListener('click', onClick)
-    return d
+  const draw = () => {
+    el.replaceChildren()
+    const div = (cls: string, text: string, onClick?: () => void) => {
+      const d = document.createElement('div')
+      d.className = cls
+      d.textContent = text
+      if (onClick) d.addEventListener('click', onClick)
+      return d
+    }
+    const q = parseQuery(query)
+    if (!q) return el.append(div('muted', tx('Пустой запрос')))
+    const results = sortResults(runSearch(deps.vault, query), 'relevance')
+    el.append(div('panel-count', tx("Найдено: {0}", results.length)))
+    for (const r of results) {
+      const box = div('result', '')
+      const lines = r.text.split('\n')
+      box.append(div('result-title', r.path.replace(/\.md$/, ''), () => deps.openNote(r.id)))
+      for (const i of r.hits.slice(0, 3)) {
+        const row = div('result-line', '', () => deps.openNote(r.id, r.path.endsWith('.md') ? i : undefined))
+        for (const p of q.highlight(lines[i].trim() || ' ')) {
+          if (p.hit) {
+            const m = document.createElement('mark')
+            m.className = 'search-hit'
+            m.textContent = p.text
+            row.append(m)
+          } else row.append(p.text)
+        }
+        box.append(row)
+      }
+      el.append(box)
+    }
   }
-  if (!parseQuery(query)) return el.append(div('muted', tx('Пустой запрос')))
-  const results = sortResults(runSearch(deps.vault, query), 'relevance')
-  el.append(div('panel-count', tx("Найдено: {0}", results.length)))
-  for (const r of results) {
-    const box = div('result', '')
-    const lines = r.text.split('\n')
-    box.append(div('result-title', r.path.replace(/\.md$/, ''), () => deps.openNote(r.id)))
-    for (const i of r.hits.slice(0, 3)) box.append(div('result-line', lines[i].trim() || ' ', () => deps.openNote(r.id, r.path.endsWith('.md') ? i : undefined)))
-    el.append(box)
-  }
+  draw()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const off = deps.vault.subscribe(() => {
+    if (!el.isConnected) {
+      clearTimeout(timer)
+      off()
+      return
+    }
+    clearTimeout(timer)
+    timer = setTimeout(() => el.isConnected && draw(), 250)
+  })
 }
 
 /** Commands: search for the editor's selection. */

@@ -1,6 +1,7 @@
 // Public site of a vault (Obsidian Publish analogue): published notes rendered to HTML on the server.
 import MarkdownIt from 'markdown-it'
 import type { StateCore, StateInline, Token } from 'markdown-it'
+import footnote from 'markdown-it-footnote'
 import { checkSitePassword } from '../../shared/sitePassword.ts'
 import { sameText } from './auth.ts'
 import { linkResolver, markdownLinks, outgoing, parseWikiLink, splitFrontmatter, type WikiLink } from './notes.ts'
@@ -15,7 +16,15 @@ export type SiteSettings = {
   noindex?: boolean
   homepage?: string
   theme?: 'light' | 'dark' | 'auto'
+  /** The site's language (its own words: search, contents, backlinks, login). */
+  lang?: 'ru' | 'en'
 }
+
+const WORDS = {
+  ru: { search: 'Поиск', theme: 'Тема', outline: 'Оглавление', backlinks: 'Ссылки на эту страницу', graph: 'Связи', wrong: 'Неверный пароль', password: 'Пароль', enter: 'Войти' },
+  en: { search: 'Search', theme: 'Theme', outline: 'On this page', backlinks: 'Links to this page', graph: 'Connections', wrong: 'Wrong password', password: 'Password', enter: 'Sign in' },
+}
+const words = (s: SiteSettings) => WORDS[s.lang === 'en' ? 'en' : 'ru']
 
 export type SiteInput = {
   base: string // "/site/<vault>"
@@ -58,21 +67,36 @@ const MIME: Record<string, string> = {
 /** Text without Markdown syntax, for search and descriptions. */
 const plain = (body: string) =>
   body
+    .replace(/(^|[ \t])\^[\w-]+[ \t]*$/gm, '') // block ids
     .replace(/!?\[\[([^\]|\n]*\|)?([^\]\n]*)\]\]/g, '$2')
     .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
     .replace(/[#*_>`~=|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 
-/** The part of a note under one heading (the whole note when the heading isn't found). */
-function section(body: string, heading: string): string {
-  if (!heading || heading.startsWith('^')) return body
+/** The part of a note under one heading or the block marked `^id` (the whole note when it isn't found). */
+export function section(body: string, heading: string): string {
+  if (heading.startsWith('^')) return block(body, heading.slice(1)) ?? body
+  if (!heading) return body
   const lines = body.split('\n')
   const level = (l: string) => /^(#{1,6})\s/.exec(l)?.[1].length ?? 0
   const start = lines.findIndex((l) => level(l) && slug(l.replace(/^#+\s+/, '')) === slug(heading))
   if (start < 0) return body
   const end = lines.findIndex((l, i) => i > start && level(l) && level(l) <= level(lines[start]))
   return lines.slice(start, end < 0 ? undefined : end).join('\n')
+}
+
+/** The paragraph (or list item) ending with `^id`; a `^id` on a line of its own marks the block above it. */
+function block(body: string, id: string): string | null {
+  const lines = body.split('\n')
+  const marker = new RegExp(`(^|\\s)\\^${id.replace(/[^\w-]/g, '')}\\s*$`)
+  let at = lines.findIndex((l) => marker.test(l))
+  if (at < 0) return null
+  if (/^\s*\^[\w-]+\s*$/.test(lines[at])) at-- // the marker line belongs to the block above
+  if (/^\s*([-*+]|\d+[.)])\s/.test(lines[at] ?? '')) return (lines[at] ?? '').replace(marker, '').replace(/^\s*([-*+]|\d+[.)])\s+/, '')
+  let start = at
+  while (start > 0 && lines[start - 1].trim()) start--
+  return lines.slice(start, at + 1).join('\n').replace(marker, '')
 }
 
 /**
@@ -88,6 +112,7 @@ export class Site {
   private pages = new Map<string, Page>() // slug -> page
   private byPath = new Map<string, Page>()
   private backlinks = new Map<string, Page[]>()
+  private links = new Map<string, Page[]>() // published pages a page links to
   private attachments: Map<string, string>
   private resolve: (target: string) => string | undefined
   private md: InstanceType<typeof MarkdownIt>
@@ -116,7 +141,10 @@ export class Site {
       const text = texts.get(page.path)!
       for (const target of outgoing(text, this.resolve)) {
         const to = this.byPath.get(target)
-        if (to && to !== page) this.backlinks.set(target, [...(this.backlinks.get(target) ?? []), page])
+        if (to && to !== page) {
+          this.backlinks.set(target, [...(this.backlinks.get(target) ?? []), page])
+          this.links.set(page.path, [...(this.links.get(page.path) ?? []), to])
+        }
         const hash = this.attachments.get(target)
         if (hash) this.files.set(hash, target)
       }
@@ -143,7 +171,38 @@ export class Site {
   }
 
   private markdown(): InstanceType<typeof MarkdownIt> {
-    const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
+    const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).use(footnote)
+    // Math: $…$ and $$…$$ stay TeX in the page; the page's script typesets them (KaTeX) only where they occur.
+    md.inline.ruler.before('escape', 'math', (state: StateInline, silent: boolean) => {
+      const m = /^\$\$([\s\S]+?)\$\$|^\$(?=\S)([^$\n]*?\S)\$(?!\d)/.exec(state.src.slice(state.pos, state.posMax))
+      if (!m) return false
+      if (!silent) {
+        const t = state.push('math', '', 0)
+        t.content = m[1] ?? m[2]
+        t.markup = m[1] !== undefined ? '$$' : '$'
+      }
+      state.pos += m[0].length
+      return true
+    })
+    md.renderer.rules.math = (tokens, i) => (tokens[i].markup === '$$' ? `<span class="math math-display">${esc(tokens[i].content)}</span>` : `<span class="math">${esc(tokens[i].content)}</span>`)
+    // ```mermaid: drawn by the page's script; other code keeps its language class for highlighting
+    const fence = md.renderer.rules.fence!
+    md.renderer.rules.fence = (tokens, i, o, e, self) => (tokens[i].info.trim() === 'mermaid' ? `<pre class="mermaid">${esc(tokens[i].content)}</pre>` : fence(tokens, i, o, e, self))
+    // Task lists: "- [ ] a", "- [x] b" (any status character) as checkboxes
+    md.core.ruler.after('inline', 'tasks', (state: StateCore) => {
+      const t = state.tokens
+      for (let i = 2; i < t.length; i++) {
+        const m = /^\[(.)\]\s/.exec(t[i].content)
+        const kids = t[i].children
+        if (t[i].type !== 'inline' || t[i - 1].type !== 'paragraph_open' || t[i - 2].type !== 'list_item_open' || !m || !kids?.length) continue
+        t[i - 2].attrSet('class', 'task')
+        if (m[1] !== ' ') t[i - 2].attrSet('data-task', m[1])
+        kids[0].content = kids[0].content.slice(m[0].length)
+        const box = new state.Token('html_inline', '', 0)
+        box.content = `<input type="checkbox" disabled${m[1] === ' ' ? '' : ' checked'}> `
+        kids.unshift(box)
+      }
+    })
     md.inline.ruler.before('link', 'wikilink', (state: StateInline, silent: boolean) => {
       const m = /^(!?)\[\[([^\]\n]+)\]\]/.exec(state.src.slice(state.pos, state.posMax))
       if (!m) return false
@@ -173,14 +232,32 @@ export class Site {
       const t = state.tokens
       for (let i = 0; i + 2 < t.length; i++) {
         if (t[i].type !== 'blockquote_open' || t[i + 1].type !== 'paragraph_open' || t[i + 2].type !== 'inline') continue
-        const m = /^\[!([\w-]+)\][+-]?[ \t]*(.*)(?:\n|$)/.exec(t[i + 2].content)
+        const m = /^\[!([\w-]+)\]([+-]?)[ \t]*(.*)(?:\n|$)/.exec(t[i + 2].content)
         if (!m) continue
         t[i].attrSet('class', `callout callout-${m[1].toLowerCase()}`)
+        const name = esc(m[3] || m[1][0].toUpperCase() + m[1].slice(1).toLowerCase())
+        // "[!x]-" folded, "[!x]+" unfolded: a <details> box
+        let close = i + 1
+        for (let depth = 1; close < t.length; close++) {
+          if (t[close].type === 'blockquote_open') depth++
+          if (t[close].type === 'blockquote_close' && --depth === 0) break
+        }
+        if (m[2] && close < t.length) {
+          t[i].tag = t[close].tag = 'details'
+          if (m[2] === '+') t[i].attrSet('open', '')
+        }
         const title = new state.Token('html_block', '', 0)
-        title.content = `<div class="callout-title">${esc(m[2] || m[1][0].toUpperCase() + m[1].slice(1).toLowerCase())}</div>\n`
+        title.content = m[2] ? `<summary class="callout-title">${name}</summary>\n` : `<div class="callout-title">${name}</div>\n`
         t[i + 2].content = t[i + 2].content.slice(m[0].length)
         if (t[i + 2].content.trim()) t.splice(i + 1, 0, title)
         else t.splice(i + 1, 3, title)
+      }
+    })
+    // Block ids ("text ^quote", or "^quote" on its own line) mark blocks for embeds; readers don't see them
+    md.core.ruler.after('inline', 'block_ids', (state: StateCore) => {
+      for (const t of state.tokens) {
+        const last = t.type === 'inline' ? t.children?.[t.children.length - 1] : undefined
+        if (last?.type === 'text') last.content = last.content.replace(/(^|\s+)\^[\w-]+\s*$/, '')
       }
     })
     md.core.ruler.push('heading_ids', (state: StateCore) => {
@@ -266,18 +343,34 @@ export class Site {
       .map((h) => `<a href="#${esc(h.id)}" style="padding-left:${(h.level - 1) * 12}px">${esc(h.text)}</a>`)
       .join('')
     const back = this.backlinks.get(page.path) ?? []
+    const w = words(this.settings)
+    const raw = page.props.cssclasses ?? page.props.cssclass
+    const classes = (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,]+/) : []).map((c) => String(c).replace(/[^\w-]/g, '')).filter(Boolean)
+    const graph = this.graph(page)
     const out = this.shell({
       title: page.title,
       url: page.url,
       description: typeof page.props.description === 'string' ? page.props.description : plain(page.body).slice(0, 160),
       image: this.ogImage(page),
-      main: `<article><h1 class="page-title">${esc(page.title)}</h1>${html}</article>${
-        back.length ? `<section class="backlinks"><h2>Ссылки на эту страницу</h2><ul>${back.map((b) => `<li><a href="${b.url}">${esc(b.title)}</a></li>`).join('')}</ul></section>` : ''
+      // the note's own "# Title" already is the page title: not twice
+      main: `<article${classes.length ? ` class="${classes.join(' ')}"` : ''}>${env.headings[0]?.level === 1 && env.headings[0].text.trim() === page.title ? '' : `<h1 class="page-title">${esc(page.title)}</h1>`}${html}</article>${
+        back.length ? `<section class="backlinks"><h2>${w.backlinks}</h2><ul>${back.map((b) => `<li><a class="internal" href="${b.url}">${esc(b.title)}</a></li>`).join('')}</ul></section>` : ''
       }`,
-      aside: outline ? `<h2>Оглавление</h2>${outline}` : '',
+      aside: (outline ? `<h2>${w.outline}</h2>${outline}` : '') + (graph ? `<h2>${w.graph}</h2>${graph}` : ''),
     })
     this.rendered.set(s, out)
     return out
+  }
+
+  /** The page's local graph: it in the middle, the pages it links to and that link to it around (an SVG). */
+  private graph(page: Page): string {
+    const around = [...new Set([...(this.links.get(page.path) ?? []), ...(this.backlinks.get(page.path) ?? [])])].slice(0, 24)
+    if (!around.length) return ''
+    const c = 110, r = 80
+    const at = around.map((p, i) => ({ p, x: c + r * Math.cos((2 * Math.PI * i) / around.length - Math.PI / 2), y: c + r * Math.sin((2 * Math.PI * i) / around.length - Math.PI / 2) }))
+    const lines = at.map((a) => `<line x1="${c}" y1="${c}" x2="${a.x.toFixed(1)}" y2="${a.y.toFixed(1)}"/>`).join('')
+    const dots = at.map((a) => `<a class="internal" href="${a.p.url}"><circle cx="${a.x.toFixed(1)}" cy="${a.y.toFixed(1)}" r="5"><title>${esc(a.p.title)}</title></circle></a>`).join('')
+    return `<svg class="graph" viewBox="0 0 220 220" role="img" aria-label="${esc(page.title)}">${lines}${dots}<circle class="self" cx="${c}" cy="${c}" r="7"/></svg>`
   }
 
   /** The start page: the homepage note, or a list of all pages. */
@@ -302,14 +395,15 @@ export class Site {
     const title = p.title ? `${p.title} — ${this.title}` : this.title
     const nav = this.nav.replace(`href="${p.url}"`, `href="${p.url}" aria-current="page"`)
     const theme = this.settings.theme ?? 'auto'
-    return `<!doctype html><html lang="ru" data-theme="${esc(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    const w = words(this.settings)
+    return `<!doctype html><html lang="${this.settings.lang === 'en' ? 'en' : 'ru'}" data-theme="${esc(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>${this.settings.noindex ? '<meta name="robots" content="noindex,nofollow">' : ''}
 <meta name="description" content="${esc(p.description)}"><meta property="og:type" content="article"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(p.description)}"><meta property="og:url" content="${esc(p.url)}">${
       p.image ? `<meta property="og:image" content="${esc(p.image)}"><meta name="twitter:card" content="summary_large_image">` : ''
     }
 <link rel="alternate" type="application/rss+xml" href="${this.base}/rss.xml"><style>${CSS}</style>${this.css ? `<link rel="stylesheet" href="${this.base}/publish.css">` : ''}
 <script>{const t=localStorage.getItem('bedrock-theme');if(t)document.documentElement.dataset.theme=t}</script></head>
-<body><header><a class="site-title" href="${this.base}/">${esc(this.title)}</a><input id="q" type="search" placeholder="Поиск" autocomplete="off"><button id="theme" title="Тема">◐</button><div id="results"></div></header>
+<body><header><a class="site-title" href="${this.base}/">${esc(this.title)}</a><input id="q" type="search" placeholder="${w.search}" autocomplete="off"><button id="theme" title="${w.theme}">◐</button><div id="results"></div></header>
 <div class="layout"><nav>${nav}</nav><main>${p.main}</main><aside>${p.aside}</aside></div>
 <script>${script(this.base)}</script></body></html>`
   }
@@ -347,7 +441,19 @@ const b=document.getElementById('theme'),h=document.documentElement;
 b.onclick=()=>{const d=h.dataset.theme==='dark'||(h.dataset.theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);h.dataset.theme=d?'light':'dark';localStorage.setItem('bedrock-theme',h.dataset.theme)};
 const q=document.getElementById('q'),r=document.getElementById('results');let idx;
 q.oninput=async()=>{idx??=await fetch(${JSON.stringify(base + '/search.json')}).then(x=>x.json());const w=q.value.toLowerCase().split(/\\s+/).filter(Boolean);
-r.replaceChildren(...(w.length?idx.filter(p=>w.every(x=>(p.t+' '+p.x).toLowerCase().includes(x))).slice(0,20):[]).map(p=>{const a=document.createElement('a');a.href=p.u;a.textContent=p.t;return a}))};`
+r.replaceChildren(...(w.length?idx.filter(p=>w.every(x=>(p.t+' '+p.x).toLowerCase().includes(x))).slice(0,20):[]).map(p=>{const a=document.createElement('a');a.href=p.u;a.textContent=p.t;return a}))};
+const dark=()=>h.dataset.theme==='dark'||(h.dataset.theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);
+const CDN='https://cdn.jsdelivr.net/npm/';
+const load=(src,css)=>new Promise(ok=>{if(css){const l=document.createElement('link');l.rel='stylesheet';l.href=css;document.head.append(l)}const s=document.createElement('script');s.src=src;s.onload=ok;document.head.append(s)});
+if(document.querySelector('.math'))load(CDN+'katex@${KATEX}/dist/katex.min.js',CDN+'katex@${KATEX}/dist/katex.min.css').then(()=>document.querySelectorAll('.math').forEach(e=>katex.render(e.textContent,e,{displayMode:e.classList.contains('math-display'),throwOnError:false})));
+if(document.querySelector('pre.mermaid'))import(CDN+'mermaid@${MERMAID}/dist/mermaid.esm.min.mjs').then(m=>{m.default.initialize({startOnLoad:false,theme:dark()?'dark':'default'});m.default.run({querySelector:'pre.mermaid'})});
+if(document.querySelector('pre code[class*=language-]'))load(CDN+'@highlightjs/cdn-assets@11.10.0/highlight.min.js',CDN+'@highlightjs/cdn-assets@11.10.0/styles/'+(dark()?'github-dark':'github')+'.min.css').then(()=>hljs.highlightAll());
+const cache={};let pop;
+document.addEventListener('mouseover',async e=>{const a=e.target.closest&&e.target.closest('main a.internal, aside a.internal');if(!a)return;const u=a.href.split('#')[0];if(u===location.href.split('#')[0])return;cache[u]??=fetch(u).then(x=>x.text()).then(t=>new DOMParser().parseFromString(t,'text/html').querySelector('article')?.innerHTML||'');const html=await cache[u];if(!html||!a.matches(':hover'))return;pop?.remove();pop=document.createElement('div');pop.className='preview';pop.innerHTML=html;const b=a.getBoundingClientRect();pop.style.left=Math.max(8,Math.min(b.left,innerWidth-460))+'px';pop.style.top=(b.bottom+6+scrollY)+'px';document.body.append(pop)});
+document.addEventListener('mouseout',e=>{if(pop&&!e.relatedTarget?.closest?.('.preview'))pop.remove()});`
+// pinned to the versions the app renders with
+const KATEX = '0.19.1'
+const MERMAID = '12.4.1'
 
 const CSS = `:root{color-scheme:light dark;--bg:light-dark(#fff,#1e1e1e);--bg2:light-dark(#f6f6f6,#262626);--fg:light-dark(#222,#dadada);--muted:light-dark(#777,#999);--accent:light-dark(#7c3aed,#a78bfa);--border:light-dark(#e3e3e3,#363636);--mark:light-dark(#fff3a3,#6b5d00)}
 [data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
@@ -368,6 +474,12 @@ blockquote{margin:0;padding:2px 16px;border-left:3px solid var(--border);color:v
 .callout{border-left-color:var(--accent);background:var(--bg2);color:var(--fg);border-radius:4px;padding:8px 16px}.callout-title{font-weight:600;color:var(--accent)}
 .callout-warning,.callout-caution,.callout-attention{border-left-color:#e9973f}.callout-danger,.callout-error,.callout-bug,.callout-failure{border-left-color:#e93147}.callout-tip,.callout-success,.callout-check,.callout-done{border-left-color:#08b94e}
 .embed{border-left:2px solid var(--accent);padding-left:16px;margin:12px 0}.backlinks{margin-top:48px;border-top:1px solid var(--border);font-size:14px}.backlinks h2{font-size:14px;color:var(--muted)}
+li.task{list-style:none;margin-left:-1.3em}li.task>p{margin:0}li.task[data-task=x],li.task[data-task=X]{color:var(--muted);text-decoration:line-through}
+details.callout>summary{cursor:pointer;list-style:none}details.callout>summary::before{content:'▸ ';display:inline-block;transition:transform .15s}details.callout[open]>summary::before{transform:rotate(90deg)}
+.math-display{display:block;text-align:center;margin:12px 0;overflow-x:auto}pre.mermaid{background:none;text-align:center}
+.footnotes{font-size:14px;color:var(--muted);border-top:1px solid var(--border);margin-top:32px}
+.graph{width:100%;max-width:220px}.graph line{stroke:var(--border);stroke-width:1.5}.graph circle{fill:var(--muted)}.graph a:hover circle{fill:var(--accent)}.graph .self{fill:var(--accent)}
+.preview{position:absolute;z-index:5;width:440px;max-height:320px;overflow:auto;padding:4px 16px;background:var(--bg);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0/.18);font-size:14px}
 .login{max-width:320px;margin:15vh auto;display:flex;flex-direction:column;gap:12px}.login input{padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--fg)}
 @media (max-width:1000px){.layout{grid-template-columns:minmax(0,1fr)}nav,aside{position:static;max-height:none}aside{display:none}}`
 
@@ -398,9 +510,10 @@ async function loggedIn(req: Request, site: Site, secret: string): Promise<boole
 }
 
 function loginPage(site: Site, next: string, failed: boolean): Response {
-  const html = `<!doctype html><html lang="ru" data-theme="${esc(site.settings.theme ?? 'auto')}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(site.settings.title || 'Bedrock')}</title><style>${CSS}</style></head>
-<body><form class="login" method="post" action="${site.base}/login"><h1>${esc(site.settings.title || 'Bedrock')}</h1>${failed ? '<p>Неверный пароль</p>' : ''}
-<input type="hidden" name="next" value="${esc(next)}"><input type="password" name="password" placeholder="Пароль" autofocus required><button>Войти</button></form></body></html>`
+  const w = words(site.settings)
+  const html = `<!doctype html><html lang="${site.settings.lang === 'en' ? 'en' : 'ru'}" data-theme="${esc(site.settings.theme ?? 'auto')}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(site.settings.title || 'Bedrock')}</title><style>${CSS}</style></head>
+<body><form class="login" method="post" action="${site.base}/login"><h1>${esc(site.settings.title || 'Bedrock')}</h1>${failed ? `<p>${w.wrong}</p>` : ''}
+<input type="hidden" name="next" value="${esc(next)}"><input type="password" name="password" placeholder="${w.password}" autofocus required><button>${w.enter}</button></form></body></html>`
   return new Response(html, { status: 401, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
 }
 

@@ -158,20 +158,26 @@ export function relativePath(fromFolder: string, target: string): string {
 
 export type LinkSettings = { linkFormat: string; useWikilinks: string }
 
+/** Path string for `targetPath` as linked from `fromPath` under `linkFormat` ('shortest' | 'relative' | 'absolute'). */
+export function linkTargetPath(targetPath: string, fromPath: string, files: { path: string }[], linkFormat: string): string {
+  if (linkFormat === 'relative') return relativePath(folderOf(fromPath), targetPath)
+  if (linkFormat !== 'absolute') {
+    const name = baseName(targetPath).toLowerCase()
+    if (files.filter((f) => baseName(f.path).toLowerCase() === name).length <= 1) return baseName(targetPath)
+  }
+  return targetPath
+}
+
 /**
  * The link to insert into the file at `fromPath` for `targetPath` (Settings → Files and links): [[…]] or […](…),
  * shortest / relative / absolute path. Prefix it with "!" to embed.
  */
-export function linkText(targetPath: string, fromPath: string, files: { path: string }[], s: LinkSettings): string {
+export function linkText(targetPath: string, fromPath: string, files: { path: string }[], s: LinkSettings, alias = '', sub = ''): string {
   const isNote = /\.md$/i.test(targetPath)
-  let target = targetPath
-  if (s.linkFormat === 'relative') target = relativePath(folderOf(fromPath), targetPath)
-  else if (s.linkFormat !== 'absolute') {
-    const name = baseName(targetPath).toLowerCase()
-    if (files.filter((f) => baseName(f.path).toLowerCase() === name).length <= 1) target = baseName(targetPath)
-  }
-  if (s.useWikilinks) return `[[${isNote ? target.replace(/\.md$/i, '') : target}]]`
-  return `[${shownName(targetPath)}](${target.split('/').map(encodeURIComponent).join('/')})`
+  const target = linkTargetPath(targetPath, fromPath, files, s.linkFormat)
+  if (s.useWikilinks) return `[[${isNote ? target.replace(/\.md$/i, '') : target}${sub}${alias ? `|${alias}` : ''}]]`
+  const encoded = target.split('/').map(encodeURIComponent).join('/')
+  return `[${alias || shownName(targetPath)}](${encoded}${sub ? encodeURI(sub) : ''})`
 }
 
 export type LocationSettings = {

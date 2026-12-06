@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { headings, linkMention, linkingLines, mentionLines, relink, resolveLink } from '../src/renderer/src/links.ts'
+import { buildGraph, findSubpathLine, headings, linkMention, linkingLines, mentionLines, relink, resolveLink, splitTarget } from '../src/renderer/src/links.ts'
 import { fuzzyScore, parseQuery, type SearchNote } from '../src/renderer/src/search.ts'
 
 const notes = [
@@ -17,6 +17,11 @@ test('renaming rewrites every link form that points at the note, and only those'
   )
   assert.equal(relink('[[Palette]]', pointsHere, 'Two words', 'Two words.md'), '[[Two words]]')
   assert.equal(relink('[a](Art/Palette.md)', pointsHere, 'Two words', 'Two words.md'), '[a](Two%20words.md)')
+  const withImg = [...notes, { id: 'c', path: 'Img/pic.png' }]
+  assert.equal(
+    relink('![pic](Img/pic.png) and [web](https://example.com/pic.png)', (t) => resolveLink(t, withImg)?.id === 'c', 'photo.png', 'Img/photo.png'),
+    '![pic](Img/photo.png) and [web](https://example.com/pic.png)',
+  )
 })
 
 test('backlinks and unlinked mentions', () => {
@@ -71,11 +76,40 @@ test('fuzzy matching prefers word starts and adjacent letters', () => {
 
 test('embeds take the heading section or the block', async () => {
   const { extractSection } = await import('../src/renderer/src/links.ts')
-  const text = '# A\nintro\n## B\nb text ^b1\n### C\nc text\n## D\nd\n- x\n- y\n\n^list'
+  const text = '# A\nintro\n## B\nb text ^b1\n### C\nc text\n## D\nd\n- x\n- y\n\n^list\n# E\n## B\nother b'
   assert.equal(extractSection(text, '#B'), '## B\nb text ^b1\n### C\nc text')
   assert.equal(extractSection(text, '#A#B'), '## B\nb text ^b1\n### C\nc text')
+  assert.equal(extractSection(text, '#E#B'), '## B\nother b')
   assert.equal(extractSection(text, '^b1'), 'b text')
+  assert.equal(extractSection(text, '#^b1'), 'b text')
   assert.equal(extractSection(text, '^list'), '- x\n- y')
+  assert.equal(extractSection(text, '#^list'), '- x\n- y')
   assert.equal(extractSection(text, '#Nope'), null)
   assert.equal(extractSection(text, ''), text)
+  assert.equal(findSubpathLine(text, '#E#B'), 13)
+  assert.equal(findSubpathLine(text, '#^b1'), 3)
+  assert.equal(findSubpathLine(text, '#^list'), 11)
+  assert.deepEqual(splitTarget('Note#H1#H2|Alias'), { target: 'Note', sub: '#H1#H2' })
+  assert.deepEqual(splitTarget('#Local'), { target: '', sub: '#Local' })
+  assert.deepEqual(splitTarget('Note#^b1'), { target: 'Note', sub: '#^b1' })
+})
+
+test('graph note nodes carry tags for tag:#x colour groups', () => {
+  const g = buildGraph(
+    [{ id: 'a', path: 'A.md', text: 'hello #work/dev', tags: ['proj'] }],
+    { search: '', tags: true, existingOnly: false, orphans: true },
+  )
+  const noteNode = g.nodes.find((n) => n.id === 'a')!
+  assert.deepEqual(noteNode.tags?.sort(), ['proj', 'work/dev'])
+
+  // Local graph incoming / outgoing / neighborLinks filtering
+  const trio = [
+    { id: 'in', path: 'In.md', text: '[[Center]] [[Out]]', tags: [] },
+    { id: 'center', path: 'Center.md', text: '[[Out]]', tags: [] },
+    { id: 'out', path: 'Out.md', text: '', tags: [] },
+  ]
+  const outOnly = buildGraph(trio, { search: '', tags: false, existingOnly: true, orphans: true }, { id: 'center', depth: 1, incoming: false, outgoing: true })
+  assert.deepEqual(outOnly.nodes.map((n) => n.id).sort(), ['center', 'out'])
+  const noNeighbors = buildGraph(trio, { search: '', tags: false, existingOnly: true, orphans: true }, { id: 'center', depth: 1, neighborLinks: false })
+  assert.ok(!noNeighbors.links.some((l) => l.source === 'in' && l.target === 'out'))
 })

@@ -116,5 +116,11 @@ export function alignColumn(t: Table, c: number, align: Align): Table {
   return { ...t, align: t.align.map((a, j) => (j === c ? align : a)) }
 }
 
+/** Updates one cell (escapes unescaped `|` and collapses newlines to `<br>`). */
+export function setCell(t: Table, row: number, col: number, value: string): Table {
+  const clean = value.replace(/\r?\n/g, '<br>').replace(/(?<!\\)\|/g, '\\|').trim()
+  return { ...t, rows: t.rows.map((r, i) => (i === row ? r.map((v, j) => (j === col ? clean : v)) : r)) }
+}
+
 /** The skeleton "Insert table" puts in: 3 columns, a header and two rows. */
 export const NEW_TABLE = formatTable({ rows: [['', '', ''], ['', '', ''], ['', '', '']], align: [null, null, null] })

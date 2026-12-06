@@ -1,9 +1,12 @@
 // Markdown -> HTML for Reading view and for blocks rendered inside Live Preview (tables, callouts).
 import DOMPurify from 'dompurify'
-import { Bug, Check, CircleCheck, CircleHelp, ClipboardList, createElement, Flame, type IconNode, Info, List, Pencil, Quote, TriangleAlert, X, Zap } from 'lucide'
+import { languages } from '@codemirror/language-data'
+import { classHighlighter, highlightTree } from '@lezer/highlight'
+import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, createElement, Flame, type IconNode, Info, List, Pencil, Quote, TriangleAlert, X, Zap } from 'lucide'
 import MarkdownIt from 'markdown-it'
 import footnote from 'markdown-it-footnote'
 import mark from 'markdown-it-mark'
+import { openImageLightbox } from './lightbox'
 import './markdown-extra.css'
 import { findInlineMath, renderMath } from './math'
 import { renderSettings } from './renderSettings'
@@ -13,13 +16,26 @@ import { tx } from './i18n.ts'
 // breaks: Obsidian keeps single line breaks by default (renderMarkdown follows the "strict line breaks" setting)
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true }).use(mark).use(footnote)
 
-// ![](https://youtube…) / Vimeo / a tweet: the player instead of a picture; ![](x.png#invert) inverts in the dark theme
+// ![](https://youtube…) / Vimeo / a tweet: the player instead of a picture; ![](x.png#invert) inverts in the dark theme; ![alt|200x100](url) sets size
 const renderImage = md.renderer.rules.image!
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
-  const src = String(tokens[idx].attrGet('src') ?? '')
+  const token = tokens[idx]
+  const src = String(token.attrGet('src') ?? '')
   const frame = embedFrameUrl(src)
   if (frame) return `<iframe class="embed-frame embed-${frame.kind}" src="${md.utils.escapeHtml(frame.url)}" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`
-  if (/#invert$/.test(src)) tokens[idx].attrJoin('class', 'invert')
+  if (/#invert$/.test(src)) token.attrJoin('class', 'invert')
+  const alt = token.content ?? ''
+  const sizeMatch = /^(.*?)\|(\d+)(?:x(\d+))?$/.exec(alt.trim())
+  if (sizeMatch) {
+    token.attrSet('width', sizeMatch[2])
+    if (sizeMatch[3]) token.attrSet('height', sizeMatch[3])
+    token.content = sizeMatch[1].trim()
+    if (token.children) {
+      for (const c of token.children) {
+        if (c.type === 'text') c.content = c.content.replace(/\|\d+(?:x\d+)?\s*$/, '').trimEnd()
+      }
+    }
+  }
   return renderImage(tokens, idx, options, env, self)
 }
 
@@ -40,21 +56,43 @@ md.inline.ruler.before('link', 'wikilink', (state, silent) => {
   if (close < 0 || state.src.slice(open + 2, close).includes('\n')) return false
   if (!silent) {
     const inner = state.src.slice(open + 2, close)
-    const [target, alias] = inner.split('|')
+    const parts = inner.split('|').map((p) => p.trim())
+    const target = parts[0]
+    const last = parts.length > 1 ? parts[parts.length - 1] : ''
+    const size = embed && /^\d+(?:x\d+)?$/.test(last) ? last : ''
+    const alias = parts.length > 1 ? parts[1] : undefined
     const token = state.push('wikilink', '', 0)
-    token.meta = { target: target.trim(), text: (alias ?? target).trim(), embed }
+    token.meta = { target, text: alias || target, embed, size }
   }
   state.pos = close + 2
   return true
 })
 md.renderer.rules.wikilink = (tokens, idx) => {
-  const { target, text, embed } = tokens[idx].meta as { target: string; text: string; embed: boolean }
+  const { target, text, embed, size } = tokens[idx].meta as { target: string; text: string; embed: boolean; size: string }
   const t = md.utils.escapeHtml(target)
-  const size = /^\d+(x\d+)?$/.test(text) && text !== target ? ` data-size="${text}"` : '' // ![[image.png|200x100]]
-  return embed ? `<span class="embed" data-embed="${t}"${size}></span>` : `<a class="internal-link" data-target="${t}">${md.utils.escapeHtml(text)}</a>`
+  const sizeAttr = size ? ` data-size="${size}"` : '' // ![[image.png|200x100]] or ![[image.png|alt|200x100]]
+  return embed ? `<span class="embed" data-embed="${t}"${sizeAttr}></span>` : `<a class="internal-link" data-target="${t}">${md.utils.escapeHtml(text)}</a>`
 }
 
-// %%comment%% is hidden when reading
+// %%comment%% is hidden when reading (inline and multiline blocks)
+md.block.ruler.before('fence', 'comment_block', (state, startLine, endLine, silent) => {
+  const line = (n: number) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n])
+  const first = line(startLine)
+  if (!first.startsWith('%%')) return false
+  if (first.indexOf('%%', 2) >= 0) return false
+  let last = startLine + 1
+  for (; last < endLine; last++) {
+    if (line(last).includes('%%')) break
+  }
+  if (silent) return true
+  state.line = Math.min(last + 1, endLine)
+  const token = state.push('comment_block', '', 0)
+  token.block = true
+  token.map = [startLine, state.line]
+  return true
+})
+md.renderer.rules.comment_block = () => ''
+
 md.inline.ruler.before('emphasis', 'comment', (state, silent) => {
   if (state.src.slice(state.pos, state.pos + 2) !== '%%') return false
   const close = state.src.indexOf('%%', state.pos + 2)
@@ -154,8 +192,8 @@ export function renderMarkdown(source: string, lineOffset = 0): string {
   return clean.replace(/data-line="(\d+)"/g, (_m, n) => `data-line="${Number(n) + lineOffset}"`)
 }
 
-/** A live view inside a note: an embedded base (a .base file, or the YAML of a ```base block) or canvas. */
-export type WidgetSpec = { kind: 'base'; path?: string; yaml?: string; view?: string } | { kind: 'canvas'; path: string }
+/** A live view inside a note: an embedded base, canvas, or PDF viewer. */
+export type WidgetSpec = { kind: 'base'; path?: string; yaml?: string; view?: string } | { kind: 'canvas'; path: string } | { kind: 'pdf'; path: string; sub?: string }
 /** What ![[target]] shows: a note or section ("Note#Heading"), an attachment, a base or canvas; null when there is none. */
 export type EmbedSource = (target: string) => { markdown: string } | { url: string; media: 'image' | 'audio' | 'video' | 'pdf' } | { widget: WidgetSpec } | null
 
@@ -163,6 +201,11 @@ let mountWidget: ((el: HTMLElement, spec: WidgetSpec) => void) | null = null
 /** Set by the app: renders bases and canvases (React) into embeds. */
 export function setWidgetMounter(mount: typeof mountWidget) {
   mountWidget = mount
+}
+let openLinkHandler: ((target: string) => void) | null = null
+/** Set by the app: lets Mermaid `class node internal-link` open vault notes. */
+export function setLinkOpener(fn: typeof openLinkHandler) {
+  openLinkHandler = fn
 }
 /** Renders a ```lang block (reading view and Live Preview) into `el`, which replaces the code block. */
 export type CodeBlockRenderer = (el: HTMLElement, source: string) => void
@@ -221,57 +264,116 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
     for (const box of body.querySelectorAll<HTMLInputElement>('input.task-checkbox')) box.disabled = true
     span.replaceChildren(link, body)
   }
-  for (const code of root.querySelectorAll<HTMLElement>('pre > code[class*="language-"]')) {
+  for (const pre of [...root.querySelectorAll<HTMLElement>('pre')]) {
+    const code = pre.querySelector<HTMLElement>(':scope > code')
+    if (!code) continue
     const lang = /language-(\S+)/.exec(code.className)?.[1] ?? ''
-    const render = codeBlocks.get(lang.toLowerCase())
-    if (!render) continue
-    const box = document.createElement('div')
-    box.className = 'code-block-rendered'
-    code.parentElement!.replaceWith(box)
-    try {
-      render(box, code.textContent ?? '')
-    } catch (e) {
-      box.classList.add('is-error')
-      box.textContent = tx("Ошибка в блоке {0}: {1}", lang, (e as Error).message)
+    const render = lang ? codeBlocks.get(lang.toLowerCase()) : undefined
+    if (render) {
+      const box = document.createElement('div')
+      box.className = 'code-block-rendered'
+      pre.replaceWith(box)
+      try {
+        render(box, code.textContent ?? '')
+      } catch (e) {
+        box.classList.add('is-error')
+        box.textContent = tx("Ошибка в блоке {0}: {1}", lang, (e as Error).message)
+      }
+      continue
     }
+    const raw = code.textContent ?? ''
+    if (lang) void highlightCode(code, lang, raw)
+    pre.classList.add('has-copy')
+    const copy = document.createElement('button')
+    copy.type = 'button'
+    copy.className = 'code-copy-btn'
+    copy.title = tx('Копировать код')
+    copy.append(createElement(Copy, { width: 13, height: 13, 'stroke-width': 2 }))
+    copy.onclick = (e) => {
+      e.stopPropagation()
+      void navigator.clipboard.writeText(raw)
+      copy.replaceChildren(createElement(Check, { width: 13, height: 13, 'stroke-width': 2 }))
+      setTimeout(() => copy.replaceChildren(createElement(Copy, { width: 13, height: 13, 'stroke-width': 2 })), 1400)
+    }
+    pre.append(copy)
   }
-  // ![alt](image.png) pointing into the vault
+  // ![alt](image.png) pointing into the vault + click to open Lightbox
   for (const img of root.querySelectorAll<HTMLImageElement>('img[src]')) {
     const src = img.getAttribute('src')!
     if (/#invert$/.test(src)) img.classList.add('invert')
-    if (/^[a-z][a-z0-9+.-]*:/i.test(src) || !embed) continue
-    let target = src
-    try {
-      target = decodeURIComponent(src)
-    } catch {
-      // keep as written
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(src) && embed) {
+      let target = src
+      try {
+        target = decodeURIComponent(src)
+      } catch {
+        // keep as written
+      }
+      const source = embed(target)
+      if (source && 'url' in source) img.src = source.url
     }
-    const source = embed(target)
-    if (source && 'url' in source) img.src = source.url
+    if (!img.dataset.lightbox) {
+      img.dataset.lightbox = '1'
+      img.style.cursor = 'zoom-in'
+      img.addEventListener('click', (e) => {
+        if (img.closest('.cm-rendered')) return
+        e.stopPropagation()
+        openImageLightbox(img.currentSrc || img.src, img.alt)
+      })
+    }
   }
   const callouts: HTMLElement[] = []
   for (const quote of root.querySelectorAll('blockquote')) {
     const first = quote.firstElementChild
     const head = first?.firstChild
     if (!first || head?.nodeType !== Node.TEXT_NODE) continue
-    const m = /^\[!([\w-]+)\]([+-]?)[ \t]*([^\n]*)\n?/.exec(head.textContent!)
+    const m = /^\[!([\w-]+)\]([+-]?)[ \t]*/.exec(head.textContent!)
     if (!m) continue
     const raw = m[1].toLowerCase()
     const type = CALLOUT_TYPES.has(raw) ? raw : (CALLOUT_ALIASES[raw] ?? raw) // unknown: own name, styled as note unless CSS says otherwise
     head.textContent = head.textContent!.slice(m[0].length)
-    if (!head.textContent && head.nextSibling?.nodeName === 'BR') head.nextSibling.remove() // line break after the title
+    // Collect everything on the first line (including **bold**, links, inline code) into the callout title.
+    const titleNodes: Node[] = []
+    while (first.firstChild) {
+      const n = first.firstChild
+      if (n.nodeName === 'BR') {
+        n.remove()
+        break
+      }
+      if (n.nodeType === Node.TEXT_NODE) {
+        const nl = n.textContent!.indexOf('\n')
+        if (nl >= 0) {
+          const before = n.textContent!.slice(0, nl)
+          if (before) titleNodes.push(document.createTextNode(before))
+          n.textContent = n.textContent!.slice(nl + 1)
+          break
+        }
+      }
+      titleNodes.push(n)
+    }
     const callout = document.createElement(m[2] ? 'details' : 'div')
     callout.className = 'callout'
     callout.dataset.callout = type
     if (m[2] !== '-') callout.setAttribute('open', '')
     const title = document.createElement(m[2] ? 'summary' : 'div')
     title.className = 'callout-title'
-    title.append(calloutIcon(CALLOUT_ICONS[type] ?? Pencil), m[3] || raw[0].toUpperCase() + raw.slice(1))
+    const titleText = document.createElement('span')
+    titleText.className = 'callout-title-inner'
+    const hasTitle = titleNodes.some((n) => (n.textContent ?? '').trim().length > 0)
+    if (hasTitle) titleText.append(...titleNodes)
+    else titleText.textContent = raw[0].toUpperCase() + raw.slice(1)
+    title.append(calloutIcon(CALLOUT_ICONS[type] ?? Pencil), titleText)
+    if (m[2]) {
+      const fold = document.createElement('span')
+      fold.className = 'callout-fold'
+      fold.append(createElement(ChevronDown, { width: 15, height: 15, 'stroke-width': 2 }))
+      title.append(fold)
+    }
     const content = document.createElement('div')
     content.className = 'callout-content'
+    if (!first.textContent!.trim() && !first.querySelector('img, svg, iframe, input')) first.remove()
     content.append(...quote.childNodes)
-    if (!first.textContent!.trim()) first.remove()
-    callout.append(title, content)
+    if (content.childNodes.length) callout.append(title, content)
+    else callout.append(title)
     quote.replaceWith(callout)
     callouts.push(callout)
   }
@@ -290,11 +392,27 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
     const box = document.createElement('input')
     box.type = 'checkbox'
     box.className = 'task-checkbox'
+    box.dataset.task = m[1]
     box.checked = m[1] !== ' '
     li.classList.add('task-item')
+    li.dataset.task = m[1]
     if (box.checked) li.classList.add('is-checked')
     li.prepend(box)
   }
+  for (const p of postProcessors) {
+    try {
+      p(root)
+    } catch (e) {
+      console.error('Markdown post-processor failed', e)
+    }
+  }
+}
+
+const postProcessors = new Set<(el: HTMLElement) => void>()
+/** Runs after a note is rendered (reading view, embeds, hover previews): Obsidian plugins' registerMarkdownPostProcessor. */
+export function registerPostProcessor(fn: (el: HTMLElement) => void): () => void {
+  postProcessors.add(fn)
+  return () => void postProcessors.delete(fn)
 }
 
 const calloutIcon = (icon: IconNode) => createElement(icon, { width: 16, height: 16, 'stroke-width': 2 })
@@ -321,14 +439,120 @@ function styleCallouts(callouts: HTMLElement[]) {
 }
 
 let mermaidId = 0
+let mermaidObserverStarted = false
+
+function watchMermaidTheme() {
+  if (mermaidObserverStarted || typeof MutationObserver === 'undefined') return
+  mermaidObserverStarted = true
+  new MutationObserver(() => {
+    for (const el of document.querySelectorAll<HTMLElement>('.mermaid-diagram[data-mermaid-source]')) {
+      if (el.closest('[data-theme="light"]')) continue
+      void renderMermaid(el, el.dataset.mermaidSource!)
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+}
+
+async function highlightCode(el: HTMLElement, lang: string, source: string) {
+  const desc = languages.find((l) => l.name.toLowerCase() === lang.toLowerCase() || l.alias.some((a) => a.toLowerCase() === lang.toLowerCase()))
+  if (!desc) return
+  try {
+    const support = await desc.load()
+    if (!el.isConnected) return
+    const tree = support.language.parser.parse(source)
+    const frag = document.createDocumentFragment()
+    let pos = 0
+    highlightTree(tree, classHighlighter, (from, to, cls) => {
+      if (from > pos) frag.append(source.slice(pos, from))
+      const span = document.createElement('span')
+      span.className = cls
+      span.textContent = source.slice(from, to)
+      frag.append(span)
+      pos = to
+    })
+    if (pos < source.length) frag.append(source.slice(pos))
+    el.replaceChildren(frag)
+  } catch {
+    // leave plain text when a grammar fails to load
+  }
+}
+
 /** Mermaid is large: loaded the first time a note has a diagram. */
 async function renderMermaid(box: HTMLElement, source: string) {
+  box.dataset.mermaidSource = source
+  watchMermaidTheme()
   try {
     const { default: mermaid } = await import('mermaid')
-    const dark = document.documentElement.dataset.theme === 'dark'
+    const dark = !box.closest('[data-theme="light"]') && document.documentElement.dataset.theme === 'dark'
     mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--font-text)' })
     const { svg } = await mermaid.render(`mermaid-${++mermaidId}`, source)
-    box.innerHTML = svg
+    const stage = document.createElement('div')
+    stage.className = 'mermaid-stage'
+    stage.innerHTML = svg
+    for (const node of stage.querySelectorAll<SVGElement>('.internal-link')) {
+      node.style.cursor = 'pointer'
+      node.addEventListener('click', (e) => {
+        e.stopPropagation()
+        const target = (node.getAttribute('data-href') ?? node.textContent ?? '').trim()
+        if (target) openLinkHandler?.(target)
+      })
+    }
+    if (box.closest('[data-theme="light"]')) {
+      box.replaceChildren(stage)
+      return
+    }
+    let scale = 1
+    let txPos = 0
+    let tyPos = 0
+    let pan = false
+    let sx = 0
+    let sy = 0
+    const apply = () => {
+      stage.style.transform = `translate(${txPos}px, ${tyPos}px) scale(${scale})`
+    }
+    const bar = document.createElement('div')
+    bar.className = 'mermaid-controls'
+    const btn = (label: string, title: string, onClick: () => void) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      b.title = title
+      b.onmousedown = (e) => e.stopPropagation()
+      b.onclick = (e) => (e.stopPropagation(), onClick())
+      return b
+    }
+    bar.append(
+      btn('−', tx('Уменьшить'), () => ((scale = Math.max(0.4, scale / 1.2)), apply())),
+      btn('100%', tx('Сбросить масштаб'), () => ((scale = 1), (txPos = 0), (tyPos = 0), apply())),
+      btn('+', tx('Увеличить'), () => ((scale = Math.min(4, scale * 1.2)), apply())),
+    )
+    const viewport = document.createElement('div')
+    viewport.className = 'mermaid-viewport'
+    viewport.append(stage, bar)
+    viewport.onmousedown = (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest('.internal-link, button')) return
+      if (scale <= 1 && !e.shiftKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      pan = true
+      sx = e.clientX - txPos
+      sy = e.clientY - tyPos
+    }
+    viewport.onmousemove = (e) => {
+      if (!pan) return
+      txPos = e.clientX - sx
+      tyPos = e.clientY - sy
+      apply()
+    }
+    viewport.onmouseup = viewport.onmouseleave = () => {
+      pan = false
+    }
+    viewport.onwheel = (e) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      scale = Math.max(0.4, Math.min(4, scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))
+      apply()
+    }
+    box.replaceChildren(viewport)
   } catch (e) {
     box.classList.add('is-error')
     box.textContent = tx("Ошибка в диаграмме: {0}", (e as Error).message)

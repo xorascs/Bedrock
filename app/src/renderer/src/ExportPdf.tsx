@@ -41,11 +41,12 @@ async function renderNote(vault: Vault, id: string): Promise<string> {
   const text = vault.text(id)
   const body = document.createElement('div')
   body.className = 'markdown-body'
+  body.dataset.theme = 'light'
   body.style.cssText = 'position: fixed; left: -10000px; top: 0; width: 800px;'
   body.innerHTML = renderMarkdown(text.slice(readFrontmatter(text)?.end ?? 0))
   document.body.append(body)
   try {
-    enhance(body, (target) => vault.embedSource(target))
+    enhance(body, (target) => vault.embedSource(target, id))
     // Mermaid and embedded bases/canvases draw asynchronously.
     for (let i = 0; i < 30 && body.querySelector('.mermaid-diagram:empty'); i++) await new Promise((r) => setTimeout(r, 100))
     await new Promise((r) => setTimeout(r, 200))

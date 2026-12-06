@@ -1,7 +1,8 @@
 import { RotateCcw, X } from 'lucide'
+import { ObsidianSection } from './ObsidianSettings'
 import { PluginsSection } from './PluginsSettings'
 import { Icon } from './Icon'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Command } from './appContext'
 import { EditorSettingsSection } from './EditorSettingsSection'
 import { FilesSettingsSection } from './FilesSettings'
@@ -11,10 +12,12 @@ import { THEMES, themeCss, themePreview, titleBarColours } from './theme'
 import type { Vault, VaultSettings } from './vault'
 import { type Lang, LANG, setLanguage, tx } from './i18n.ts'
 
-type Settings = { theme: 'system' | 'light' | 'dark'; colours: string; accent: string; textFont: string; monoFont: string; fontSize: number; readableWidth: boolean }
+export type AppearanceSettings = { theme: 'system' | 'light' | 'dark'; colours: string; accent: string; textFont: string; monoFont: string; interfaceFont: string; fontSize: number; readableWidth: boolean; cssTheme: string }
+type Settings = AppearanceSettings
 
 const KEY = 'bedrock.appearance' // personal: kept on this computer, not in the vault
-const DEFAULTS: Settings = { theme: 'system', colours: '', accent: '', textFont: '', monoFont: '', fontSize: 16, readableWidth: true }
+export const APPEARANCE_DEFAULTS: Settings = { theme: 'system', colours: '', accent: '', textFont: '', monoFont: '', interfaceFont: '', fontSize: 16, readableWidth: true, cssTheme: '' }
+const DEFAULTS = APPEARANCE_DEFAULTS
 const FONTS = ['Segoe UI', 'Inter', 'Arial', 'Georgia', 'Times New Roman', 'Verdana', 'Roboto', 'Open Sans', 'PT Sans', 'PT Serif']
 const MONO = ['Consolas', 'Cascadia Code', 'JetBrains Mono', 'Fira Code', 'Courier New']
 const ACCENTS = ['#0d7480', '#0f7f62', '#3d7a3a', '#1f63c9', '#4a5bd4', '#7651c8', '#b8336a', '#c62828', '#c2410c', '#9a6407', '#a4572a', '#5d6b72']
@@ -28,6 +31,12 @@ function read(): Settings {
   } catch {
     return DEFAULTS
   }
+}
+
+export const getAppearance = () => settings
+export const subscribeAppearance = (l: () => void) => (listeners.add(l), () => void listeners.delete(l))
+export function updateAppearance(patch: Partial<Settings>) {
+  update(patch)
 }
 
 function update(patch: Partial<Settings>) {
@@ -56,6 +65,10 @@ export function useAppearance() {
     window.bedrock.setTheme(theme, titleBarColours(s.colours, theme === 'dark'))
     root.style.setProperty('--font-text', `${quote(s.textFont)}var(--font-default)`)
     root.style.setProperty('--font-mono', `${quote(s.monoFont)}var(--font-mono-default)`)
+    root.style.setProperty('--font-interface', `${quote(s.interfaceFont)}var(--font-default)`)
+    // Obsidian themes and plugins style .theme-dark / .theme-light on <body>
+    document.body.classList.toggle('theme-dark', theme === 'dark')
+    document.body.classList.toggle('theme-light', theme !== 'dark')
     root.style.setProperty('--font-size', `${s.fontSize}px`)
     root.style.setProperty('--line-width', s.readableWidth ? '760px' : 'none')
   }, [s, systemDark])
@@ -132,6 +145,10 @@ function AppearanceSection() {
         <input list="fonts" placeholder={tx("По умолчанию")} value={s.textFont} onChange={(e) => update({ textFont: e.target.value })} />
       </label>
       <label className="setting">
+        <span>{tx("Шрифт интерфейса ")}<Scope /></span>
+        <input list="fonts" placeholder={tx("По умолчанию")} value={s.interfaceFont} onChange={(e) => update({ interfaceFont: e.target.value })} />
+      </label>
+      <label className="setting">
         <span>{tx("Моноширинный шрифт ")}<Scope /></span>
         <input list="mono-fonts" placeholder={tx("По умолчанию")} value={s.monoFont} onChange={(e) => update({ monoFont: e.target.value })} />
       </label>
@@ -150,17 +167,37 @@ function AppearanceSection() {
   )
 }
 
-type Section = 'appearance' | 'server' | 'snippets' | 'hotkeys' | 'plugins' | 'community' | 'browser' | 'updates'
+type Section = 'appearance' | 'server' | 'snippets' | 'hotkeys' | 'plugins' | 'community' | 'obsidian' | 'browser' | 'updates'
 
 /** Settings: appearance and editor; with `vault` also CSS snippets and core plugins; with `commands` also hotkeys. */
 export function Appearance({ onClose, vault, commands, initial }: { onClose: () => void; vault?: Vault; commands?: Command[]; initial?: Section }) {
   const [section, setSection] = useState<Section>(initial ?? 'appearance')
+  const [search, setSearch] = useState('')
+  const bodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  useEffect(() => {
+    const root = bodyRef.current
+    if (!root) return
+    const q = search.trim().toLowerCase()
+    for (const row of root.querySelectorAll<HTMLElement>('.setting')) {
+      row.hidden = !!q && !row.textContent!.toLowerCase().includes(q)
+    }
+  }, [search, section])
+
   const sections: [Section, string][] = [
     ['appearance', tx('Внешний вид и редактор')],
     ['server', tx('Сервер')],
     ...(vault ? ([['snippets', tx('CSS-сниппеты')]] as [Section, string][]) : []),
     ...(commands ? ([['hotkeys', tx('Горячие клавиши')]] as [Section, string][]) : []),
-    ...(vault ? ([['plugins', tx('Модули')], ['community', tx('Плагины')]] as [Section, string][]) : []),
+    ...(vault ? ([['plugins', tx('Модули')], ['community', tx('Плагины')], ['obsidian', 'Obsidian']] as [Section, string][]) : []),
     ['browser', tx('Браузер')],
     ['updates', tx('Обновления')],
   ]
@@ -169,6 +206,12 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
       <div className="modal wide settings-modal">
         <div className="modal-head">
           <h2>{tx("Настройки")}</h2>
+          <input
+            className="settings-search"
+            placeholder={tx('Поиск по настройкам…')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
           <button onClick={onClose} title={tx("Закрыть")} aria-label={tx("Закрыть")}><Icon icon={X} /></button>
         </div>
         <nav className="settings-nav">
@@ -176,22 +219,25 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
             <button key={id} className={section === id ? 'is-on' : ''} onClick={() => setSection(id)}>{label}</button>
           ))}
         </nav>
-        {section === 'appearance' && (
-          <>
-            <AppearanceSection />
-            <p className="muted modal-note">{tx("Настройки редактора ниже — ")}<Scope />{tx(": только на этом компьютере.")}</p>
-            <EditorSettingsSection />
-            <h3>{tx("Орфография")}</h3>
-            <SpellcheckSection />
-          </>
-        )}
-        {section === 'server' && <ServerSection />}
-        {section === 'snippets' && vault && <SnippetsSection vault={vault} />}
-        {section === 'hotkeys' && commands && <HotkeysSettings commands={commands} />}
-        {section === 'plugins' && vault && <CorePluginsSection vault={vault} />}
-        {section === 'community' && vault && <PluginsSection />}
-        {section === 'browser' && <BrowserSection />}
-        {section === 'updates' && <UpdatesSection />}
+        <div ref={bodyRef}>
+          {section === 'appearance' && (
+            <>
+              <AppearanceSection />
+              <p className="muted modal-note">{tx("Настройки редактора ниже — ")}<Scope />{tx(": только на этом компьютере.")}</p>
+              <EditorSettingsSection />
+              <h3>{tx("Орфография")}</h3>
+              <SpellcheckSection />
+            </>
+          )}
+          {section === 'server' && <ServerSection />}
+          {section === 'snippets' && vault && <SnippetsSection vault={vault} />}
+          {section === 'hotkeys' && commands && <HotkeysSettings commands={commands} />}
+          {section === 'plugins' && vault && <CorePluginsSection vault={vault} />}
+          {section === 'community' && vault && <PluginsSection />}
+          {section === 'obsidian' && vault && <ObsidianSection vault={vault} />}
+          {section === 'browser' && <BrowserSection />}
+          {section === 'updates' && <UpdatesSection />}
+        </div>
       </div>
     </div>
   )
@@ -199,6 +245,13 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
 
 /** Templates, daily and unique notes, files and links: shared settings, the same for everyone in the vault. */
 export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
   const s = vault.settings()
   const templates = vault.templates()
   const field = (key: keyof VaultSettings, label: string, hint?: string) => (
@@ -213,7 +266,8 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
   const template = (key: 'dailyTemplate' | 'uniqueTemplate', label: string) => (
     <label className="setting">
       <span>{label} <Scope shared /></span>
-      <select value={s[key]} onChange={(e) => vault.setSetting(key, e.target.value)}>
+      {/* a path written without ".md" (Obsidian's daily-notes.json, typed by hand) still selects its template */}
+      <select value={templates.some((t) => t.path === s[key]) ? s[key] : (templates.find((t) => t.path === `${s[key]}.md`)?.path ?? s[key])} onChange={(e) => vault.setSetting(key, e.target.value)}>
         <option value="">{tx("Без шаблона")}</option>
         {templates.map((t) => <option key={t.id} value={t.path}>{t.path.replace(/\.md$/, '')}</option>)}
       </select>
@@ -237,9 +291,16 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
         {field('dailyFormat', tx('Формат имени'), formatDate(now, s.dailyFormat))}
         {template('dailyTemplate', tx('Шаблон'))}
         {field('timezone', tx('Часовой пояс команды'), tx('«Сегодня» для заметок, которые дописывают REST API и MCP'))}
+        <label className="setting">
+          <span>{tx("Открывать при запуске")} <Scope shared /></span>
+          <input type="checkbox" checked={!!s.dailyOnStartup} onChange={(e) => vault.setSetting('dailyOnStartup', e.target.checked ? '1' : '')} />
+        </label>
         <h3>{tx("Уникальные заметки")}</h3>
         {field('uniqueFolder', tx('Папка'), s.uniqueFolder ? undefined : tx('(корень)'))}
+        {field('uniqueFormat', tx('Формат имени'), formatDate(now, s.uniqueFormat || 'YYYYMMDDHHmm'))}
         {template('uniqueTemplate', tx('Шаблон'))}
+        <h3>{tx("При запуске")}</h3>
+        {field('startupFile', tx('Открывать заметку'), tx('путь или имя; пусто — последние открытые'))}
         <FilesSettingsSection vault={vault} />
       </div>
     </div>

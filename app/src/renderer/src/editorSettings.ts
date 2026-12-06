@@ -12,6 +12,8 @@ export type EditorSettings = {
   inlineTitle: boolean
   /** App shell: focus the editor of a newly opened tab. */
   alwaysFocus: boolean
+  /** App shell: show Backlinks section at the bottom of every note. */
+  backlinksInDoc: boolean
   foldHeading: boolean
   foldIndent: boolean
   lineNumbers: boolean
@@ -33,6 +35,7 @@ export const EDITOR_DEFAULTS: EditorSettings = {
   showModeInStatus: true,
   inlineTitle: true,
   alwaysFocus: true,
+  backlinksInDoc: false,
   foldHeading: true,
   foldIndent: true,
   lineNumbers: false,

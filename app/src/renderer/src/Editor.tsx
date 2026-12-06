@@ -38,7 +38,7 @@ import './editor-extra.css'
 import { tx } from './i18n.ts'
 
 // Markdown tokens stay quiet (Live Preview styles them); code inside fences gets colours.
-const highlightStyle = HighlightStyle.define([
+export const highlightStyle = HighlightStyle.define([
   { tag: t.heading, fontWeight: '700' },
   { tag: t.emphasis, fontStyle: 'italic' },
   { tag: t.strong, fontWeight: '700' },
@@ -180,7 +180,7 @@ export function Editor({ id, doc, awareness, mode, host, notesKey, onView, comma
       }),
     })
     awareness.setLocalStateField('doc', id)
-    view.current.focus()
+    if (settings.alwaysFocus) view.current.focus()
     onView?.(view.current)
     return () => {
       onView?.(null)

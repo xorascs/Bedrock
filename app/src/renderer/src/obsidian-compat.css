@@ -1,0 +1,32 @@
+/* What Obsidian community plugins draw (Setting rows, modals, suggestions, views), in Bedrock's look. */
+.setting-item { gap: 16px; }
+.setting-item-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.setting-item-description { font-size: 12.5px; }
+.setting-item-control { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.setting-item-heading .setting-item-name { font-weight: 600; font-size: 15px; }
+.setting-item.is-disabled { opacity: 0.55; pointer-events: none; }
+.setting-item-control textarea { min-width: 240px; min-height: 70px; }
+button.mod-cta { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button.mod-warning { background: var(--danger); color: #fff; border-color: var(--danger); }
+.clickable-icon { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: none; background: transparent; color: var(--muted); cursor: pointer; border-radius: var(--r-sm); }
+.clickable-icon:hover { background: var(--bg-soft); color: var(--text); }
+
+.obsidian-modal .modal { max-height: 85vh; display: flex; flex-direction: column; }
+.obsidian-modal .modal-content { overflow: auto; min-height: 0; }
+.obsidian-modal .modal-close-button { border: none; background: none; font-size: 20px; line-height: 1; color: var(--muted); cursor: pointer; }
+.obsidian-modal .modal.prompt { width: min(640px, 92vw); padding: 0; }
+.prompt-input { width: 100%; padding: 12px 14px; border: none; border-bottom: 1px solid var(--border); background: transparent; font-size: 15px; outline: none; color: var(--text); }
+.prompt-results { overflow: auto; max-height: 55vh; padding: 6px; }
+.suggestion-item { padding: 6px 10px; border-radius: var(--r-sm); cursor: pointer; }
+.suggestion-item.is-selected { background: var(--accent-soft); }
+.suggestion-empty { padding: 10px; color: var(--muted); }
+.suggestion-highlight { color: var(--accent-text); font-weight: 600; }
+.prompt-instructions { display: flex; gap: 14px; padding: 6px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.obsidian-input-suggest { z-index: 80; max-height: 300px; overflow: auto; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); box-shadow: var(--shadow); }
+
+.obsidian-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.obsidian-view .view-header { display: flex; justify-content: flex-end; padding: 2px 6px; }
+.obsidian-view .view-header:empty, .obsidian-view .view-actions:empty { display: none; }
+.obsidian-view .view-content { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; }
+.status-bar-item { display: inline-flex; align-items: center; gap: 4px; }
+.svg-icon { vertical-align: middle; }

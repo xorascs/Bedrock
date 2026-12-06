@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { orderGroups, orderRows, parseBase, parseCoords, placeCard, runView } from '../src/renderer/src/bases/base.ts'
+import { newNoteDefaults, orderGroups, orderRows, parseBase, parseCoords, placeCard, replaceCodeBlock, runView } from '../src/renderer/src/bases/base.ts'
 import { appendTo, buildCond, fromTree, moveWithin, parseCond, removeAt, toTree, updateAt } from '../src/renderer/src/bases/filters.ts'
-import { display, evaluate, type Env, type FileInfo } from '../src/renderer/src/bases/expr.ts'
+import { display, Duration, evaluate, formatDate, Rich, type Env, type FileInfo } from '../src/renderer/src/bases/expr.ts'
 
 const file = (path: string, props: Record<string, unknown> = {}, extra: Partial<FileInfo> = {}): FileInfo => ({
   path, ctime: Date.UTC(2025, 0, 1), mtime: Date.UTC(2025, 5, 1), size: 100, tags: [], links: [], embeds: [], props, ...extra,
@@ -139,6 +139,21 @@ views:
   assert.deepEqual(r.groups.map((g) => [g.key, g.rows.length]), [['todo', 1], ['doing', 0], ['reading', 1], ['read', 1]])
 })
 
+test('cards view evaluates formula cover image even when not in column order', () => {
+  const { config } = parseBase(`
+formulas:
+  cover: '"https://example.com/" + file.basename + ".png"'
+views:
+  - type: cards
+    name: Gallery
+    image: formula.cover
+    order: [file.name]
+    filters: file.inFolder("Books")
+`)
+  const r = runView(config, config.views[0], { files, resolve: () => null })
+  assert.equal(r.groups[0].rows[0].values['formula.cover'], 'https://example.com/Dune.png')
+})
+
 test('filter tree: YAML shape, edits, simple conditions', () => {
   const yaml = { and: ['file.inFolder("Books")', { or: ['status == "read"', 'rating > 3'] }, { not: ['file.hasTag("draft")'] }] }
   const tree = toTree(yaml)
@@ -162,4 +177,42 @@ test('filter tree: YAML shape, edits, simple conditions', () => {
   assert.equal(parseCond('a > 1 && b'), null)
   assert.equal(parseCond('status.hasTag("x")'), null)
   assert.equal(buildCond({ property: 'status', op: '==', value: 'say "hi"' }), 'status == "say \\"hi\\""')
+})
+
+test('phase 3: durations, rich values, moment tokens', () => {
+  const d = run('date("2025-03-08 06:30") - finished')
+  assert.ok(d instanceof Duration)
+  assert.equal(run('(date("2025-03-08") - finished).days'), 7)
+  assert.equal(display(d), '7d 6h 30m')
+  assert.equal(display(run('finished + duration("2d")')), '2025-03-03')
+  assert.equal(run('duration("1h") > duration("30m")'), true)
+  const img = run('image(author)')
+  assert.ok(img instanceof Rich && img.kind === 'image' && img.src === 'Frank Herbert')
+  assert.equal((run('icon("star")') as Rich).kind, 'icon')
+  const at = new Date(2025, 2, 1, 15, 4, 5)
+  assert.equal(formatDate(at, 'YYYY-MM-DD HH:mm:ss'), '2025-03-01 15:04:05')
+  assert.equal(formatDate(at, '[Q]Q, DDDD, hh:mm A, d, E, w'), 'Q1, 060, 03:04 PM, 6, 6, 9')
+  assert.equal(formatDate(new Date(2025, 0, 2), 'Do'), formatDate(new Date(2025, 0, 2), 'Do')) // locale dependent, no throw
+})
+
+test('phase 3: group summaries, new-note defaults, code block write-back', () => {
+  const { config } = parseBase(`
+views:
+  - type: table
+    name: T
+    filters:
+      and:
+        - file.inFolder("Books")
+        - 'status == "todo"'
+        - file.hasTag("book")
+        - or: ['rating == 1', 'rating == 2']
+    groupBy: { property: status }
+    summaries: { price: Sum }
+`)
+  const r = runView(config, { ...config.views[0], filters: 'file.inFolder("Books")' }, { files, resolve: () => null })
+  assert.deepEqual(r.groups.map((g) => g.summaries?.['note.price']), [12.5, 8, 3])
+  assert.deepEqual(newNoteDefaults(config, config.views[0]), { folder: 'Books', props: { status: 'todo', tags: ['book'] } })
+  const note = 'Intro\n\n```base\nviews: []\n```\n\nEnd'
+  assert.equal(replaceCodeBlock(note, 'base', 'views: []\n', 'filters: x\nviews: []\n'), 'Intro\n\n```base\nfilters: x\nviews: []\n```\n\nEnd')
+  assert.equal(replaceCodeBlock(note, 'base', 'other', 'x'), null)
 })

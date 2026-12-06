@@ -62,6 +62,15 @@ export function foldLessEffects(state: EditorState): StateEffect<unknown>[] {
   return done.filter((f) => !done.some((g) => g !== f && g.from <= f.from && f.to <= g.to)).map((r) => unfoldEffect.of(r))
 }
 
+/** Toggles fold on the cursor's current line (unfolds if folded, otherwise folds its range). */
+export function toggleFoldEffects(state: EditorState): StateEffect<unknown>[] {
+  const line = state.doc.lineAt(state.selection.main.head)
+  const done = folded(state, line.from, line.to)
+  if (done.length) return done.map((r) => unfoldEffect.of(r))
+  const range = foldRangeAt(state, line)
+  return range ? [foldEffect.of(range)] : []
+}
+
 /** Palette commands acting on the active editor. */
 export function foldCommands(getView: () => EditorView | null): Command[] {
   const run = (effects: (state: EditorState) => StateEffect<unknown>[]) => () => {
@@ -70,6 +79,7 @@ export function foldCommands(getView: () => EditorView | null): Command[] {
     if (view && list.length) view.dispatch({ effects: list })
   }
   return [
+    { id: 'toggle-fold', label: tx('Свернуть / развернуть текущую строку'), hotkey: 'Mod+Alt+[', run: run(toggleFoldEffects) },
     { id: 'fold-all', label: tx('Свернуть всё'), run: run(foldAllEffects) },
     { id: 'unfold-all', label: tx('Развернуть всё'), run: run(unfoldAllEffects) },
     { id: 'fold-more', label: tx('Свернуть больше'), run: run(foldMoreEffects) },

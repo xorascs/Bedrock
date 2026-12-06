@@ -23,6 +23,9 @@ export const CORE_PLUGINS = [
   { id: 'webviewer', label: tx('Встроенный браузер') },
   { id: 'history', label: tx('История версий и корзина') },
   { id: 'publish', label: tx('Публикация') },
+  { id: 'random', label: tx('Случайная заметка') },
+  { id: 'switcher', label: tx('Быстрый переход') },
+  { id: 'workspaces', label: tx('Раскладки') },
 ] as const
 
 export type CorePluginId = (typeof CORE_PLUGINS)[number]['id']

@@ -1,7 +1,9 @@
 import { useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { BaseFile, BaseView } from './BaseView'
+import { replaceCodeBlock } from './bases/base'
 import { CanvasView } from './CanvasView'
+import { PdfViewer } from './PdfViewer'
 import type { WidgetSpec } from './markdown'
 import type { Vault } from './vault'
 
@@ -30,11 +32,23 @@ function Embed({ el, spec, vault, open, openFile }: Deps & { el: HTMLElement; sp
   const host = useHostPath(el)
   const id = spec.path ? vault.idByPath(spec.path) : undefined
   const doc = id ? vault.doc(id) : undefined
+  if (spec.kind === 'pdf') {
+    return <PdfViewer path={spec.path} sub={spec.sub} embedded />
+  }
   if (spec.kind === 'canvas') {
     return id && doc ? <div className="canvas-embed"><CanvasView id={id} doc={doc} vault={vault} awareness={vault.client.awareness} open={open} openFile={openFile} embedded /></div> : null
   }
   // `this` in an embedded base is the note it sits in (Obsidian), else the base itself
-  if (spec.yaml !== undefined) return <BaseView vault={vault} text={spec.yaml} selfPath={host} embedded open={open} openFile={openFile} />
+  if (spec.yaml !== undefined) {
+    const hostId = host ? vault.idByPath(host) : undefined
+    const setText = hostId
+      ? (next: string) => {
+          const text = replaceCodeBlock(vault.text(hostId), 'base', spec.yaml!, next)
+          if (text !== null) vault.replaceText(hostId, text)
+        }
+      : undefined
+    return <BaseView vault={vault} text={spec.yaml} setText={setText} selfPath={host} embedded open={open} openFile={openFile} />
+  }
   return doc ? <BaseFile doc={doc} vault={vault} selfPath={host ?? spec.path} fixedView={spec.view} embedded open={open} openFile={openFile} /> : null
 }
 

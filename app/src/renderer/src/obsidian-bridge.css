@@ -1,0 +1,105 @@
+/* Obsidian's CSS variables, so Obsidian snippets, themes and plugins see Bedrock's colours and fonts. */
+:root {
+  --background-primary: var(--bg);
+  --background-primary-alt: var(--surface);
+  --background-secondary: var(--bg-side);
+  --background-secondary-alt: var(--bg-soft);
+  --background-modifier-border: var(--border);
+  --background-modifier-border-hover: var(--border-strong);
+  --background-modifier-border-focus: var(--accent);
+  --background-modifier-hover: var(--bg-soft);
+  --background-modifier-active-hover: var(--accent-soft);
+  --background-modifier-form-field: var(--surface);
+  --background-modifier-error: var(--danger);
+  --background-modifier-success: #08b94e;
+  --background-modifier-cover: rgb(0 0 0 / 0.4);
+  --text-normal: var(--text);
+  --text-muted: var(--muted);
+  --text-faint: var(--faint);
+  --text-accent: var(--accent-text);
+  --text-accent-hover: var(--accent);
+  --text-on-accent: var(--accent-ink);
+  --text-error: var(--danger-text);
+  --text-success: #08b94e;
+  --text-selection: var(--accent-soft);
+  --text-highlight-bg: var(--highlight);
+  --interactive-normal: var(--surface);
+  --interactive-hover: var(--bg-soft);
+  --interactive-accent: var(--accent);
+  --interactive-accent-hover: var(--accent-text);
+  --color-accent: var(--accent);
+  --font-monospace: var(--font-mono);
+  --font-text-size: var(--font-size);
+  --font-ui-small: 13px;
+  --font-ui-medium: 15px;
+  --code-background: var(--code-bg);
+  --code-normal: var(--text);
+  --link-color: var(--accent-text);
+  --link-external-color: var(--accent-text);
+  --tag-color: var(--accent-text);
+  --tag-background: var(--accent-soft);
+  --divider-color: var(--border);
+  --modal-background: var(--surface);
+  --modal-border-color: var(--border);
+  --radius-s: var(--r-sm);
+  --radius-m: var(--r-md);
+  --radius-l: var(--r-lg);
+  --icon-size: 16px;
+  --size-4-1: 4px;
+  --size-4-2: 8px;
+  --size-4-3: 12px;
+  --size-4-4: 16px;
+  --size-4-6: 24px;
+}
+
+/* A custom Obsidian theme is on (.obsidian/themes): its variables, set on body or .theme-dark/.theme-light, drive Bedrock's. */
+body.obsidian-theme {
+  --bg: var(--background-primary);
+  --surface: var(--background-primary-alt);
+  --bg-side: var(--background-secondary);
+  --bg-soft: var(--background-secondary-alt);
+  --border: var(--background-modifier-border);
+  --border-strong: var(--background-modifier-border-hover);
+  --text: var(--text-normal);
+  --muted: var(--text-muted);
+  --faint: var(--text-faint);
+  --accent: var(--interactive-accent);
+  --accent-text: var(--text-accent);
+  --accent-ink: var(--text-on-accent);
+  --code-bg: var(--code-background);
+  --font-mono: var(--font-monospace);
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* With a custom theme: Obsidian's own defaults (zero specificity), which the theme's rules then override. */
+:where(body.obsidian-theme) {
+  --accent-h: 254;
+  --accent-s: 80%;
+  --accent-l: 68%;
+  --color-accent: hsl(var(--accent-h), var(--accent-s), var(--accent-l));
+  --background-primary: var(--color-base-00);
+  --background-primary-alt: var(--color-base-10);
+  --background-secondary: var(--color-base-20);
+  --background-secondary-alt: var(--color-base-05);
+  --background-modifier-border: var(--color-base-30);
+  --background-modifier-border-hover: var(--color-base-35);
+  --background-modifier-hover: rgba(var(--mono-rgb-100), 0.075);
+  --text-normal: var(--color-base-100);
+  --text-muted: var(--color-base-70);
+  --text-faint: var(--color-base-50);
+  --text-accent: var(--color-accent);
+  --text-on-accent: white;
+  --interactive-accent: var(--color-accent);
+  --code-background: var(--background-primary-alt);
+}
+:where(body.obsidian-theme.theme-light) {
+  --mono-rgb-100: 0, 0, 0;
+  --color-base-00: #ffffff; --color-base-05: #fcfcfc; --color-base-10: #fafafa; --color-base-20: #f6f6f6; --color-base-25: #e3e3e3; --color-base-30: #e0e0e0;
+  --color-base-35: #d4d4d4; --color-base-40: #bdbdbd; --color-base-50: #ababab; --color-base-60: #707070; --color-base-70: #5c5c5c; --color-base-100: #222222;
+}
+:where(body.obsidian-theme.theme-dark) {
+  --mono-rgb-100: 255, 255, 255;
+  --color-base-00: #1e1e1e; --color-base-05: #212121; --color-base-10: #242424; --color-base-20: #262626; --color-base-25: #2a2a2a; --color-base-30: #363636;
+  --color-base-35: #3f3f3f; --color-base-40: #555555; --color-base-50: #666666; --color-base-60: #999999; --color-base-70: #bababa; --color-base-100: #dadada;
+}

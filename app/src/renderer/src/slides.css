@@ -3,3 +3,13 @@
 .slide h1 { font-size: 2.2em; } .slide h2 { font-size: 1.7em; }
 .slide img { max-height: 60vh; object-fit: contain; }
 .slides-bar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* fragments, speaker notes, overview */
+.slide .slide-hidden { visibility: hidden; }
+.slide li:has(> .slide-fragment), .slide .slide-fragment { transition: opacity 0.2s; }
+.slides-notes { max-height: 22vh; overflow: auto; padding: 12px 10vw; border-top: 1px solid var(--border); background: var(--bg-soft); font-size: 16px; white-space: pre-wrap; }
+.slides-overview { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 18px; padding: 28px; }
+.slides-thumb { position: relative; aspect-ratio: 16 / 9; overflow: hidden; padding: 0; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); cursor: pointer; text-align: left; }
+.slides-thumb.active { outline: 3px solid var(--accent); }
+.slides-thumb-page { width: 400%; height: 400%; transform: scale(0.25); transform-origin: 0 0; padding: 6% 8%; font-size: 26px; pointer-events: none; }
+.slides-thumb-label { position: absolute; right: 8px; bottom: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

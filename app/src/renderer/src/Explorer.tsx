@@ -1,5 +1,5 @@
 // File explorer: folder tree with sorting, filter, multi-select, drag & drop, context menus; move dialog; file commands.
-import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, ExternalLink, File, FilePlus, FolderInput, FolderOpen, FolderPlus, FolderSearch, History, LayoutDashboard, Link, Pencil, Table, Trash2, X } from 'lucide'
+import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, ExternalLink, File, FilePlus, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitMerge, History, LayoutDashboard, Link, Pencil, Table, Trash2, X } from 'lucide'
 import { useEffect, useRef, useState } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
@@ -9,6 +9,7 @@ import { type MenuItem, showContextMenu } from './ContextMenu'
 import { ancestors, baseName, buildTree, folderOf, type FileRef, type FolderNode, outermost, pathFilter, rangeKeys, type SortMode, sortFiles, sortFolders, type Stats, visibleKeys } from './fileOps'
 import { Icon } from './Icon'
 import { displayName } from './links'
+import { pickMergeTarget } from './NoteComposer'
 import { Palette } from './Palette'
 import { docKind, mediaKind, type Peer, type Vault } from './vault'
 import './explorer.css'
@@ -58,6 +59,20 @@ export function moveKeys(vault: Vault, keys: string[], folder: string) {
   if (errors.size) notify([...errors].join('\n'))
 }
 
+/** Offers to delete the attachments that only the deleted notes used (they go to the trash too). */
+export async function removeOrphans(vault: Vault, ids: string[]) {
+  if (!ids.length) return
+  const names = ids.map((i) => vault.entry(i)?.path ?? '').filter(Boolean)
+  const ok = await confirmDialog({
+    title: tx('Удалить и вложения?'),
+    message: tx("Эти вложения больше нигде не используются: {0}. Удалить их тоже? Их можно восстановить из корзины.", names.slice(0, 6).join(', ') + (names.length > 6 ? '…' : '')),
+    confirmLabel: tx('Удалить вложения'),
+    cancelLabel: tx('Оставить'),
+    danger: true,
+  })
+  if (ok) vault.meta.transact(() => ids.forEach((i) => vault.remove(i)))
+}
+
 /** Deletes files and folders for everyone (to the shared trash) after one confirmation. */
 async function deleteKeys(vault: Vault, keys: string[]): Promise<boolean> {
   const top = outermost(keys, (k) => pathOfKey(vault, k))
@@ -70,9 +85,12 @@ async function deleteKeys(vault: Vault, keys: string[]): Promise<boolean> {
       danger: true,
     }))
   ) return false
+  const notes = vault.allFiles().filter((f) => !f.hash && top.some((k) => (isFolder(k) ? f.path.startsWith(k) : f.id === k))).map((f) => f.id)
+  const orphans = vault.orphanAttachments(notes).filter((o) => !top.some((k) => (isFolder(k) ? vault.entry(o)?.path.startsWith(k) : o === k)))
   vault.meta.transact(() => {
     for (const k of top) isFolder(k) ? vault.deleteFolder(k) : vault.remove(k)
   })
+  await removeOrphans(vault, orphans)
   return true
 }
 
@@ -292,6 +310,7 @@ export function FileTree(props: TreeProps) {
       { label: tx('Дублировать'), icon: Copy, run: () => void vault.duplicate(id).then((copy) => copy && props.onOpen(copy)) },
       { label: tx('Переместить в…'), icon: FolderInput, run: () => setMoving([id]) },
       bookmarkItem({ kind: 'file', id }),
+      ...(ctx && docKind(path) === 'note' ? [{ label: tx('Объединить с другой заметкой…'), icon: GitMerge, run: () => pickMergeTarget(ctx, [id]) }] : []),
       { label: tx('Копировать путь'), icon: Link, run: () => void navigator.clipboard.writeText(path) },
       ...(docKind(path) && props.onHistory ? [{ label: tx('История версий'), icon: History, run: () => props.onHistory!(id) }] : []),
       { separator: true },
@@ -318,8 +337,12 @@ export function FileTree(props: TreeProps) {
     e.stopPropagation()
     if (selected.size > 1 && selected.has(key)) {
       const keys = [...selected]
+      const noteIds = keys.filter((k) => !isFolder(k) && docKind(vault.entry(k)?.path ?? '') === 'note')
       return showContextMenu(e, [
         { label: tx("Переместить в… ({0})", keys.length), icon: FolderInput, run: () => setMoving(keys) },
+        ...(ctx && noteIds.length > 1
+          ? [{ label: tx("Объединить заметки… ({0})", noteIds.length), icon: GitMerge, run: () => pickMergeTarget(ctx, noteIds) }]
+          : []),
         { label: tx('В закладки'), icon: Bookmark, run: () => keys.forEach((k) => vault.addBookmark(isFolder(k) ? { kind: 'folder', path: k } : { kind: 'file', id: k })) },
         { separator: true },
         { label: tx("Удалить ({0})", keys.length), icon: Trash2, danger: true, run: () => void deleteKeys(vault, keys).then((ok) => ok && setSelected(new Set())) },

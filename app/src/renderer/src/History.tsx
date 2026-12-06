@@ -25,8 +25,17 @@ export function HistoryDialog({ vault, id, onClose }: { vault: Vault; id: string
   const path = settingsMap ? tx('Настройки хранилища') : (vault.entry(id)?.path ?? '')
 
   useEffect(() => {
-    window.bedrock.history(id).then(setChanges, () => setError(tx('Нет связи с сервером: история хранится на нём')))
-  }, [id])
+    // the server's history plus this computer's snapshots (File Recovery), newest first
+    const local = settingsMap
+      ? Promise.resolve([])
+      : vault.localSnapshots(id).then((snaps) =>
+          snaps.map((sn, i) => ({ author: tx('Локальный снимок'), started: sn.at, ended: sn.at, before: sn.text, after: snaps[i + 1]?.text ?? vault.text(id) })).filter((c) => c.before !== c.after),
+        )
+    void Promise.all([window.bedrock.history(id).catch(() => null), local]).then(([server, mine]) => {
+      if (!server && !mine.length) return setError(tx('Нет связи с сервером, а локальных снимков у этой заметки нет'))
+      setChanges([...(server ?? []), ...mine].sort((x, y) => y.started - x.started))
+    })
+  }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     addEventListener('keydown', onKey)

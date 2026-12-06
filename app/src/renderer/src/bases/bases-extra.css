@@ -36,3 +36,22 @@
 .base-map .leaflet-popup-content a { cursor: pointer; font-weight: 600; }
 .base-map-note { padding: 6px 16px; font-size: 12.5px; }
 .base.embedded .base-map { min-height: 320px; }
+
+/* Kanban: folded columns, column drag target, chevron always visible */
+.bk-column.is-folded { flex: 0 0 40px; }
+.bk-column.is-folded .bk-head { writing-mode: vertical-rl; padding: 10px 8px; gap: 8px; }
+.bk-head .icon-btn:first-child { opacity: 0.7; }
+.bk-head[draggable='true'] { cursor: grab; }
+.bk-column.bk-col-drop { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* Group summaries, rendered values, editable column names */
+.base-group-summary td { font-size: 12px; color: var(--text-muted); border-top: 1px dashed var(--border); }
+.base-image { max-width: 100%; max-height: 120px; border-radius: var(--r-sm, 4px); vertical-align: middle; }
+.base-html { display: inline; }
+.base-column-name { border: none; background: transparent; color: inherit; font: inherit; padding: 0; min-width: 3ch; }
+.base-column-name:focus { outline: 1px solid var(--accent); border-radius: 3px; }
+.base-marker { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: #fff; border: 2px solid #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.35); }
+.base-marker svg { width: 14px; height: 14px; }
+.base-cluster { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #fff; font-weight: 600; font-size: 12px; border: 3px solid rgb(255 255 255 / 0.8); box-shadow: 0 1px 4px rgb(0 0 0 / 0.35); }
+/* dark map: OSM tiles inverted locally (no extra tile host) */
+.base-map.is-dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9); }

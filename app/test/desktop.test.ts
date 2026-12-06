@@ -96,7 +96,7 @@ test('theme CSS merges the preset and the accent', () => {
 })
 
 test('bedrock:// links', () => {
-  assert.deepEqual(parseUri('bedrock://open?vault=main&file=Folder%2FNote&x-success=foo'), { action: 'open', vault: 'main', file: 'Folder/Note' })
+  assert.deepEqual(parseUri('bedrock://open?vault=main&file=Folder%2FNote&x-success=foo'), { action: 'open', vault: 'main', file: 'Folder/Note', xSuccess: 'foo' })
   assert.deepEqual(parseUri('bedrock://open/?file=Note%23Part'), { action: 'open', vault: undefined, file: 'Note', heading: 'Part' })
   assert.deepEqual(parseUri('bedrock://open?file=Note&heading=Intro'), { action: 'open', vault: undefined, file: 'Note', heading: 'Intro' })
   assert.deepEqual(parseUri('bedrock://new?name=Idea&content=Hello%20world&folder=Inbox'), { action: 'new', vault: undefined, name: 'Idea', content: 'Hello world', folder: 'Inbox' })
@@ -193,4 +193,26 @@ test('notice store queues toasts, dismisses manually and expires automatically',
   assert.deepEqual(s.list(), [])
   assert.equal(changes, 4)
   unsub()
+})
+
+test('bedrock:// links: panes, silent / append / overwrite, choose-vault, callbacks', async () => {
+  const { callbackUrl, writesVault } = await import('../src/renderer/src/uri.ts')
+  assert.deepEqual(parseUri('bedrock://open?file=Note&paneType=split'), { action: 'open', vault: undefined, file: 'Note', paneType: 'split' })
+  assert.deepEqual(parseUri('bedrock://open?file=Note&paneType=evil'), { action: 'open', vault: undefined, file: 'Note' })
+  const add = parseUri('bedrock://new?name=Log&content=line&append&silent=true&x-error=app%3A%2F%2Ffail')!
+  assert.deepEqual(add, { action: 'new', vault: undefined, name: 'Log', content: 'line', folder: undefined, silent: true, append: true, xError: 'app://fail' })
+  assert.equal(writesVault(add), true)
+  assert.equal(writesVault(parseUri('bedrock://new?name=Empty')!), false)
+  assert.deepEqual(parseUri('bedrock://choose-vault'), { action: 'choose-vault' })
+  assert.equal(callbackUrl('shortcuts://done?x=1', { name: 'A B' }), 'shortcuts://done?x=1&name=A+B')
+  assert.equal(callbackUrl('javascript:alert(1)', {}), null)
+  assert.equal(callbackUrl('', {}), null)
+})
+
+test('renderer CSP allows local bedrock-file: fetches and Wasm, but forbids unsafe-eval', async () => {
+  const { readFileSync } = await import('node:fs')
+  const html = readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8')
+  assert.match(html, /connect-src[^;"]*bedrock-file:/)
+  assert.match(html, /script-src[^;"]*'wasm-unsafe-eval'/)
+  assert.doesNotMatch(html, /'unsafe-eval'/)
 })

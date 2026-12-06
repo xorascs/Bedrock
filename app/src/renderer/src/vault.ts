@@ -4,13 +4,13 @@ import { applyCanvasJson, canvasNodes, canvasToJson } from '../../../../shared/c
 import { META } from '../../../../shared/protocol.ts'
 import { SyncClient } from '../../../../shared/sync-client.ts'
 import type { Config } from '../../preload/index.ts'
-import { displayName, extractSection, inlineTags, linkTargets, relink, resolveLink } from './links'
+import { displayName, extractSection, inlineTags, linkTargets, orphanedAttachments, relink, resolveLink, stripTarget } from './links'
 import type { FileInfo } from './bases/expr'
 import type { WidgetSpec } from './markdown'
 import { frontmatterProps, frontmatterTags, readFrontmatter, setProperty } from './properties'
 import { fillTemplate, formatDate } from './templates'
 import { bookmarkKey, groupMembers, isInGroup, type Bookmark } from './bookmarkModel'
-import { allFolders, attachmentFolderFor, baseName, excludedMatcher, folderPrefix, type LastEdit, linkText, newNoteFolder, shouldRecordEdit } from './fileOps'
+import { allFolders, attachmentFolderFor, baseName, excludedMatcher, folderPrefix, type LastEdit, linkTargetPath, linkText, newNoteFolder, shouldRecordEdit } from './fileOps'
 import { notify } from './notice'
 import { tx } from './i18n.ts'
 
@@ -35,6 +35,12 @@ export const DEFAULT_SETTINGS = {
   dailyTemplate: '',
   uniqueFolder: '',
   uniqueTemplate: '',
+  /** Moment format of a unique note's name. */
+  uniqueFormat: 'YYYYMMDDHHmm',
+  /** '1': open today's daily note when the vault opens. */
+  dailyOnStartup: '',
+  /** A note (path) opened when the vault opens; '' for the last open ones. */
+  startupFile: '',
   attachmentFolder: '',
   /** The team's time zone (IANA, e.g. Europe/Moscow): what "today" is for daily notes written by the server API. */
   timezone: '',
@@ -61,6 +67,8 @@ export type Peer = { clientId: number; name: string; color: string; doc?: string
 const api = window.bedrock
 const SAVE_MS = 500
 const RETRY_MS = 20_000
+const SNAP_MS = 5 * 60_000
+const SNAP_KEEP = 20
 const MAX_ATTACHMENT = 50 * 1024 * 1024
 /** Files kept as shared documents (edited live); every other synced file is an attachment. */
 export type DocKind = 'note' | 'canvas' | 'base'
@@ -112,14 +120,22 @@ export class Vault {
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
   private listeners = new Set<() => void>()
   private scanned = false
+  private scanDone = false
+  private scanWaiters: (() => void)[] = []
   private prepared = new Map<string, { path: string; text: string }>() // claimed on the server, not filled yet
   private uploads = new Set<string>() // attachment ids still to upload
   private downloads = new Set<string>() // attachment ids still to download
   private pumping = false
   private pumpAgain = false
   private retryTimer: ReturnType<typeof setInterval> | undefined
+  private snapTimer: ReturnType<typeof setInterval> | undefined
+  private snapped = new Map<string, { text: string; at: number }>() // note -> its text at the last local snapshot
+
+  /** The vault's name on the server (keys this computer's per-vault settings). */
+  readonly vaultId: string
 
   constructor(config: Config) {
+    this.vaultId = config.vaultId
     this.userName = config.userName
     const url = new URL(`/v/${config.vaultId}`, config.serverUrl.replace(/^http/, 'ws'))
     url.searchParams.set('user', config.userName) // only read by the local dev server; keys name users in production
@@ -164,12 +180,20 @@ export class Vault {
       this.attach(id, doc)
     }
 
-    this.meta.on('update', () => {
+    this.meta.on('update', (update: Uint8Array, origin: unknown) => {
       this.schedule(META)
       this.emitSoon() // settings and bookmarks
+      if (origin !== 'remote' && origin !== 'local-peer') api.sendLocalUpdate?.(META, update)
     })
     this.files.observe((event) => this.onFilesChanged(event))
     api.onChanged((path) => void this.onDiskChanged(path))
+    api.onLocalUpdate?.((docId, update) => {
+      if (docId === META) Y.applyUpdate(this.meta, update, 'local-peer')
+      else {
+        const doc = this.client.docs.get(docId)
+        if (doc) Y.applyUpdate(doc, update, 'local-peer')
+      }
+    })
     api.onClosing(async () => {
       this.client.flush()
       await this.saveAll()
@@ -183,12 +207,15 @@ export class Vault {
     await api.writeState(META, Y.encodeStateAsUpdate(this.meta))
     for (const id of attachments) await this.checkAttachment(id)
     this.retryTimer = setInterval(() => void this.pump(), RETRY_MS)
+    this.snapTimer = setInterval(() => void this.snapshot(), SNAP_MS)
+    void this.snapshot() // baseline: what the notes say now
     this.client.connect()
     this.emit()
   }
 
   stop() {
     clearInterval(this.retryTimer)
+    clearInterval(this.snapTimer)
     this.client.stop()
     void this.saveAll()
   }
@@ -213,8 +240,8 @@ export class Vault {
   }
 
   /** The link to insert into `fromPath` for `targetPath`, as the link settings say ([[…]] or […](…)); "!" + it embeds. */
-  linkTo(targetPath: string, fromPath: string): string {
-    return linkText(targetPath, fromPath, this.allFiles(), this.settings())
+  linkTo(targetPath: string, fromPath: string, alias = '', sub = ''): string {
+    return linkText(targetPath, fromPath, this.allFiles(), this.settings(), alias, sub)
   }
 
   /** Who last edited a file and when (recorded by the editing client). */
@@ -270,9 +297,9 @@ export class Vault {
   }
 
   /** Template text with its variables filled for a note called `title`. */
-  renderTemplate(templatePath: string, title: string): string {
+  renderTemplate(templatePath: string, title: string, date?: Date): string {
     const id = this.idByPath(templatePath.endsWith('.md') ? templatePath : `${templatePath}.md`)
-    return id ? fillTemplate(this.text(id), title, this.settings()) : ''
+    return id ? fillTemplate(this.text(id), title, this.settings(), date) : ''
   }
 
   /**
@@ -286,7 +313,8 @@ export class Vault {
     const existing = this.idByPath(path)
     if (existing) return existing
     if (this.pathError(path)) return undefined
-    const text = s.dailyTemplate ? this.renderTemplate(s.dailyTemplate, displayName(path)) : ''
+    // {{date}} is the note's day, not today (a note for last Monday says last Monday)
+    const text = s.dailyTemplate ? this.renderTemplate(s.dailyTemplate, displayName(path), date) : ''
     // shortcut: offline there is no one to ask, so two people offline can still each create it
     if (this.client.status !== 'online') return this.createFile(path, text, false)
     const id = crypto.randomUUID()
@@ -316,22 +344,23 @@ export class Vault {
   /** A note named by the current time (Zettelkasten). */
   uniqueNote(): string | undefined {
     const s = this.settings()
-    const path = this.freePath(`${folderPrefix(s.uniqueFolder)}${formatDate(new Date(), 'YYYYMMDDHHmm')}.md`)
+    const path = this.freePath(`${folderPrefix(s.uniqueFolder)}${formatDate(new Date(), s.uniqueFormat || DEFAULT_SETTINGS.uniqueFormat)}.md`)
     if (this.pathError(path)) return undefined
     return this.createFile(path, s.uniqueTemplate ? this.renderTemplate(s.uniqueTemplate, displayName(path)) : '', false)
   }
 
-  /** What ![[target]] shows: "Note", "Note#Heading", "Note#^block", "image.png", "doc.pdf#page=2". */
-  embedSource(target: string): EmbedTarget | null {
+  /** What ![[target]] shows: "Note", "Note#Heading", "Note#^block", "#Heading", "image.png", "doc.pdf#page=2". */
+  embedSource(target: string, fromId?: string): EmbedTarget | null {
     const hash = target.search(/[#^]/)
     const name = (hash < 0 ? target : target.slice(0, hash)).trim()
     const sub = hash < 0 ? '' : target.slice(hash)
-    const hit = name ? resolveLink(name, this.allFiles()) : undefined
+    const hit = name ? resolveLink(name, this.allFiles(), fromId ? this.files.get(fromId)?.path : undefined) : fromId && this.files.has(fromId) ? { id: fromId, path: this.files.get(fromId)!.path } : undefined
     if (!hit) return null
     const entry = this.files.get(hit.id)!
     if (entry.hash) {
       const media = mediaKind(entry.path)
-      return media ? { id: hit.id, url: fileUrl(entry.path) + (media === 'pdf' ? sub : ''), media } : null
+      if (media === 'pdf') return { id: hit.id, widget: { kind: 'pdf', path: entry.path, sub: sub || undefined } }
+      return media ? { id: hit.id, url: fileUrl(entry.path), media } : null
     }
     const kind = docKind(entry.path)
     if (kind === 'base') return { id: hit.id, widget: { kind, path: entry.path, view: sub.replace(/^#/, '').trim() || undefined } }
@@ -427,8 +456,7 @@ export class Vault {
       return null
     }
     await this.addAttachment(path)
-    const base = path.split('/').pop()!
-    return this.allFiles().filter((f) => f.path.split('/').pop() === base).length > 1 ? path : base
+    return path
   }
 
   text(id: string): string {
@@ -490,16 +518,18 @@ export class Vault {
   }
 
   /** Note or attachment a [[link]] points to; with `create`, makes a missing note (as Obsidian does on click). */
-  resolve(target: string, create = false): string | undefined {
-    const hit = resolveLink(target, this.allFiles())
+  resolve(target: string, create = false, fromPath?: string): string | undefined {
+    const clean = stripTarget(target)
+    if (!clean) return undefined
+    const hit = resolveLink(clean, this.allFiles(), fromPath)
     if (hit || !create) return hit?.id
-    const path = `${target.replace(/\.md$/, '')}.md`
+    const path = `${clean.replace(/\.md$/i, '')}.md`
     return this.pathError(path) ? undefined : this.createFile(path, '', false)
   }
 
-  /** Names to offer after [[: notes (path when two share a name) and attachments with their extension. */
-  linkNames(): string[] {
-    const files = this.allFiles()
+  /** Names to offer after [[: non-excluded notes (path when two share a name) and attachments with their extension. */
+  linkNames(includeExcluded = false): string[] {
+    const files = this.allFiles().filter((f) => includeExcluded || !this.isExcluded(f.path))
     const count = new Map<string, number>()
     for (const f of files) count.set(displayName(f.path), (count.get(displayName(f.path)) ?? 0) + 1)
     return files.map((f) => (count.get(displayName(f.path))! > 1 ? f.path.replace(/\.md$/, '') : displayName(f.path)))
@@ -624,15 +654,17 @@ export class Vault {
    */
   private relinkTo(id: string, path: string) {
     const files = this.allFiles()
-    const name = displayName(path)
-    const taken = files.some((n) => n.id !== id && displayName(n.path).toLowerCase() === name.toLowerCase())
-    const target = taken ? path.replace(/\.md$/, '') : name
-    const pointsHere = (t: string) => resolveLink(t, files)?.id === id
+    const nextFiles = files.map((f) => (f.id === id ? { ...f, path } : f))
+    const linkFormat = this.settings().linkFormat
+    const isNote = /\.md$/i.test(path)
     for (const n of this.list()) {
       const ytext = this.client.docs.get(n.id)?.getText('text')
       if (!ytext) continue
       const before = ytext.toString()
-      const after = relink(before, pointsHere, target, path)
+      const pointsHere = (t: string) => resolveLink(t, files, n.path)?.id === id
+      const nextHref = linkTargetPath(path, n.path, nextFiles, linkFormat)
+      const nextWiki = isNote ? nextHref.replace(/\.md$/i, '') : nextHref
+      const after = relink(before, pointsHere, nextWiki, nextHref)
       if (after !== before) applyTextDiff(ytext, after)
     }
     const old = this.files.get(id)!.path
@@ -649,6 +681,58 @@ export class Vault {
   private pathError(path: string): string | null {
     if (badPath(path)) return NAME_ERROR
     return this.idByPath(path) ? tx('Файл с таким именем уже есть') : null
+  }
+
+  /** Attachments only these notes use (offered for deletion with them). */
+  orphanAttachments(ids: string[]): string[] {
+    const gone = new Set(ids)
+    const docs = this.allFiles().filter((f) => !f.hash)
+    const removed = docs.filter((f) => gone.has(f.id)).map((f) => ({ path: f.path, text: this.text(f.id) }))
+    return orphanedAttachments(removed, docs.filter((f) => !gone.has(f.id)).map((f) => this.text(f.id)), this.allFiles())
+  }
+
+  /**
+   * File Recovery: every few minutes the notes that changed get a local snapshot on this computer (works offline;
+   * the server's version history needs a connection). The text before the first change is kept too.
+   */
+  private async snapshot() {
+    const now = Date.now()
+    for (const n of this.list()) {
+      const text = this.text(n.id)
+      const last = this.snapped.get(n.id)
+      if (!last) {
+        this.snapped.set(n.id, { text, at: now })
+        continue
+      }
+      if (last.text === text) continue
+      this.snapped.set(n.id, { text, at: now })
+      const old = await this.localSnapshots(n.id)
+      const next = old.at(-1)?.text === last.text ? [...old, { at: now, text }] : [...old, { at: last.at, text: last.text }, { at: now, text }]
+      const bytes = new TextEncoder().encode(JSON.stringify(next.slice(-SNAP_KEEP)))
+      await api.writeState(`snap-${n.id}`, bytes).catch(() => {}) // a pop-out window, or the disk is full: nothing to lose yet
+    }
+  }
+
+  /** This computer's snapshots of a note, oldest first. */
+  async localSnapshots(id: string): Promise<{ at: number; text: string }[]> {
+    try {
+      const bytes = await api.readState(`snap-${id}`)
+      return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : []
+    } catch {
+      return []
+    }
+  }
+
+  /** A note, canvas or base at exactly `path` (Obsidian plugins' vault.create); returns its id, or the problem. */
+  createAt(path: string, text: string): { id: string } | { error: string } {
+    if (!docKind(path)) return { error: tx('Не заметка, холст или база') }
+    const problem = this.pathError(path)
+    return problem ? { error: problem } : { id: this.createFile(path, text, false) }
+  }
+
+  /** Resolves once the team's shared state has arrived and the disk was scanned (every file has its entry). */
+  whenScanned(): Promise<void> {
+    return this.scanDone ? Promise.resolve() : new Promise((r) => this.scanWaiters.push(r))
   }
 
   /** Deletes for everyone; the file goes to the shared trash. */
@@ -685,10 +769,13 @@ export class Vault {
   // --- notes: documents <-> disk ---
 
   private attach(id: string, doc: Y.Doc) {
-    doc.on('update', (_update: Uint8Array, origin: unknown) => {
+    doc.on('update', (update: Uint8Array, origin: unknown) => {
       this.schedule(id)
       this.emitSoon() // word count, backlinks, graph
-      if (origin !== 'remote') this.recordEdit(id)
+      if (origin !== 'remote' && origin !== 'local-peer') {
+        this.recordEdit(id)
+        api.sendLocalUpdate?.(id, update)
+      }
     })
     this.client.addDoc(id, doc)
   }
@@ -751,6 +838,8 @@ export class Vault {
         const old = Date.now() - TRASH_DAYS * 864e5
         for (const [tid, t] of [...this.trash.entries()]) if (t.deletedAt < old) this.trash.delete(tid)
         await this.importNewFiles()
+        this.scanDone = true
+        this.scanWaiters.splice(0).forEach((f) => f())
       }
       return
     }
@@ -937,7 +1026,7 @@ export class Vault {
     }
   }
 
-  private async saveAll() {
+  async saveAll() {
     const ids = [...this.timers.keys()]
     for (const id of ids) clearTimeout(this.timers.get(id))
     await Promise.all(ids.map((id) => this.save(id)))

@@ -12,6 +12,8 @@ export type Query = {
   test: Test
   /** Does a line show a hit (for the snippets under each result)? */
   hit: Match
+  /** Splits a snippet into plain and matched segments for highlighting. */
+  highlight: (s: string) => { text: string; hit: boolean }[]
   /** Relevance, higher first: a hit in the file name, then the number of matching lines. */
   score: (note: SearchNote) => number
   /** The query in words, one condition per line, nested conditions indented with two spaces. */
@@ -20,13 +22,14 @@ export type Query = {
 
 const OPERATORS = ['file', 'path', 'content', 'tag', 'line', 'block', 'section', 'task', 'task-todo', 'task-done', 'match-case', 'ignore-case'] as const
 type Op = (typeof OPERATORS)[number]
+type CaseMode = 'default' | 'match' | 'ignore'
 
 type Node =
   | { t: 'and' | 'or'; items: Node[] }
   | { t: 'not'; item: Node }
-  | { t: 'text'; raw: string; match: Match }
+  | { t: 'text'; raw: string; cs: boolean; match: Match }
   | { t: 'op'; op: Op; item: Node }
-  | { t: 'tag'; tag: string; re: RegExp }
+  | { t: 'tag'; tag: string; tagRe?: RegExp; re: RegExp }
   | { t: 'prop'; raw: string; test: (props: Record<string, unknown>) => boolean }
 
 type Tok = { k: '(' | ')' | 'OR' | '-' | 'op' | 'word'; v: string }
@@ -61,58 +64,80 @@ function group(t: 'and' | 'or', items: (Node | null)[]): Node | null {
   return list.length > 1 ? { t, items: list } : (list[0] ?? null)
 }
 
+function toTagNode(node: Node): Node | null {
+  if (node.t === 'and' || node.t === 'or') return group(node.t, node.items.map(toTagNode))
+  if (node.t === 'not') {
+    const inner = toTagNode(node.item)
+    return inner && { t: 'not', item: inner }
+  }
+  if (node.t === 'tag') return node
+  if (node.t !== 'text') return null
+  const reMatch = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(node.raw)
+  if (reMatch) {
+    try {
+      const flags = reMatch[2].replace('g', '') || (node.cs ? '' : 'i')
+      const tagRe = new RegExp(reMatch[1], flags)
+      return { t: 'tag', tag: node.raw, tagRe, re: new RegExp(`(?:^|\\s)#(${reMatch[1]})`, flags.includes('u') ? flags : `${flags}u`) }
+    } catch {
+      // invalid regex: fall through as literal tag
+    }
+  }
+  const tag = node.raw.replace(/^#/, '').toLowerCase()
+  return { t: 'tag', tag, re: new RegExp(`(?:^|\\s)#${escapeRe(tag)}(?![\\p{L}\\p{N}_-])`, 'iu') }
+}
+
 function parse(tokens: Tok[], matchCase: boolean): Node | null {
   let pos = 0
   const peek = () => tokens[pos]
-  const or = (cs: boolean): Node | null => {
-    const items = [and(cs)]
+  const or = (cs: boolean, mode: CaseMode): Node | null => {
+    const items = [and(cs, mode)]
     while (peek()?.k === 'OR') {
       pos++
-      items.push(and(cs))
+      items.push(and(cs, mode))
     }
     return group('or', items)
   }
-  const and = (cs: boolean): Node | null => {
+  const and = (cs: boolean, mode: CaseMode): Node | null => {
     const items: (Node | null)[] = []
-    while (peek() && peek().k !== ')' && peek().k !== 'OR') items.push(unary(cs))
+    while (peek() && peek().k !== ')' && peek().k !== 'OR') items.push(unary(cs, mode))
     return group('and', items)
   }
-  const unary = (cs: boolean): Node | null => {
+  const unary = (cs: boolean, mode: CaseMode): Node | null => {
     const tok = tokens[pos++]
     if (!tok || tok.k === ')' || tok.k === 'OR') {
       pos--
       return null
     }
     if (tok.k === '-') {
-      const item = unary(cs)
+      const item = unary(cs, mode)
       return item && { t: 'not', item }
     }
     if (tok.k === '(') {
-      const inner = or(cs)
+      const inner = or(cs, mode)
       if (peek()?.k === ')') pos++
       return inner
     }
     if (tok.k === 'op') {
       const op = tok.v as Op
-      const item = unary(op === 'match-case' ? true : op === 'ignore-case' ? false : cs)
+      const nextCs = op === 'match-case' ? true : op === 'ignore-case' ? false : cs
+      const nextMode: CaseMode = op === 'match-case' ? 'match' : op === 'ignore-case' ? 'ignore' : mode
+      const item = unary(nextCs, nextMode)
       if (op !== 'tag') return item && { t: 'op', op, item }
-      if (item?.t !== 'text') return null
-      const tag = item.raw.replace(/^#/, '').toLowerCase()
-      return { t: 'tag', tag, re: new RegExp(`(?:^|\\s)#${escapeRe(tag)}(?![\\p{L}\\p{N}_-])`, 'iu') }
+      return item ? toTagNode(item) : null
     }
-    return word(tok.v, cs)
+    return word(tok.v, cs, mode)
   }
   const items: (Node | null)[] = []
   while (pos < tokens.length) {
-    items.push(or(matchCase))
+    items.push(or(matchCase, matchCase ? 'match' : 'default'))
     if (peek()?.k === ')') pos++ // a stray ")"
   }
   return group('and', items)
 }
 
-function word(raw: string, cs: boolean): Node {
+function word(raw: string, cs: boolean, mode: CaseMode): Node {
   if (raw.startsWith('[')) return { t: 'prop', raw, test: property(raw.slice(1, raw.endsWith(']') ? -1 : undefined)) }
-  return { t: 'text', raw, match: matcher(raw, cs) }
+  return { t: 'text', raw, cs, match: matcher(raw, cs, mode) }
 }
 
 /** `matchCase` is the default for words outside match-case: / ignore-case: (the panel's "Аа" toggle). */
@@ -121,13 +146,15 @@ export function parseQuery(input: string, matchCase = false): Query | null {
   if (!root) return null
   const hits: Match[] = []
   const nameHits: Match[] = []
-  collectHits(root, true, hits, nameHits)
+  const highlighters: RegExp[] = []
+  collectHits(root, true, hits, nameHits, highlighters)
   const hit: Match = (s) => hits.some((h) => h(s))
   const explain: string[] = []
   describe(root, 0, false, explain)
   return {
     test: (n) => onNote(root, n),
     hit,
+    highlight: (s) => highlightLine(s, highlighters),
     score: (n) => (nameHits.some((h) => h(n.path.split('/').pop()!)) ? 10 : 0) + n.text.split('\n').filter(hit).length,
     explain,
   }
@@ -154,7 +181,10 @@ function onNote(node: Node, n: SearchNote): boolean {
     case 'or': return node.items.some((x) => onNote(x, n))
     case 'not': return !onNote(node.item, n)
     case 'text': return node.match(n.text) || node.match(n.path)
-    case 'tag': return n.tags.some((t) => t.toLowerCase() === node.tag || t.toLowerCase().startsWith(`${node.tag}/`))
+    case 'tag':
+      return node.tagRe
+        ? n.tags.some((t) => node.tagRe!.test(t))
+        : n.tags.some((t) => t.toLowerCase() === node.tag || t.toLowerCase().startsWith(`${node.tag}/`))
     case 'prop': return node.test(n.props)
     case 'op':
       if (node.op === 'match-case' || node.op === 'ignore-case') return onNote(node.item, n)
@@ -171,19 +201,72 @@ function onText(node: Node, s: string): boolean {
     case 'text': return node.match(s)
     case 'tag': return node.re.test(s)
     case 'prop': return false
-    case 'op': return onText(node.item, s)
+    case 'op':
+      if (node.op === 'match-case' || node.op === 'ignore-case') return onText(node.item, s)
+      return units(node.op, { id: '', path: '', text: s, tags: [], props: {} }).some((u) => onText(node.item, u))
   }
 }
 
-function collectHits(node: Node, positive: boolean, hits: Match[], nameHits: Match[]) {
-  if (node.t === 'and' || node.t === 'or') node.items.forEach((x) => collectHits(x, positive, hits, nameHits))
-  else if (node.t === 'not') collectHits(node.item, !positive, hits, nameHits)
+function termRegex(raw: string, cs: boolean): RegExp | null {
+  const re = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(raw)
+  if (re) {
+    try {
+      const f = re[2].replace('g', '') + 'g'
+      return new RegExp(re[1], !cs && !f.includes('i') ? `${f}i` : f)
+    } catch {
+      return null
+    }
+  }
+  const lit = raw.startsWith('"') ? unquote(raw) : raw
+  if (!lit) return null
+  return new RegExp(escapeRe(lit), cs ? 'g' : 'gi')
+}
+
+function highlightLine(s: string, res: RegExp[]): { text: string; hit: boolean }[] {
+  if (!res.length || !s) return [{ text: s, hit: false }]
+  const ranges: [number, number][] = []
+  for (const r of res) {
+    r.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = r.exec(s)) && m[0].length) {
+      ranges.push([m.index, m.index + m[0].length])
+      if (ranges.length > 100) break
+    }
+  }
+  if (!ranges.length) return [{ text: s, hit: false }]
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged: [number, number][] = []
+  for (const [a, b] of ranges) {
+    const last = merged.at(-1)
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b)
+    else merged.push([a, b])
+  }
+  const out: { text: string; hit: boolean }[] = []
+  let pos = 0
+  for (const [a, b] of merged) {
+    if (a > pos) out.push({ text: s.slice(pos, a), hit: false })
+    out.push({ text: s.slice(a, b), hit: true })
+    pos = b
+  }
+  if (pos < s.length) out.push({ text: s.slice(pos), hit: false })
+  return out
+}
+
+function collectHits(node: Node, positive: boolean, hits: Match[], nameHits: Match[], highlighters: RegExp[]) {
+  if (node.t === 'and' || node.t === 'or') node.items.forEach((x) => collectHits(x, positive, hits, nameHits, highlighters))
+  else if (node.t === 'not') collectHits(node.item, !positive, hits, nameHits, highlighters)
   else if (!positive) return
-  else if (node.t === 'text') hits.push(node.match), nameHits.push(node.match)
-  else if (node.t === 'tag') hits.push((s) => node.re.test(s))
-  else if (node.t === 'op') {
+  else if (node.t === 'text') {
+    hits.push(node.match)
+    nameHits.push(node.match)
+    const re = termRegex(node.raw, node.cs)
+    if (re) highlighters.push(re)
+  } else if (node.t === 'tag') {
+    hits.push((s) => node.re.test(s))
+    highlighters.push(new RegExp(node.tagRe ? `#(?:${node.tagRe.source})` : `#${escapeRe(node.tag)}`, 'gi'))
+  } else if (node.t === 'op') {
     const inName = node.op === 'file' || node.op === 'match-case' || node.op === 'ignore-case'
-    collectHits(node.item, true, node.op === 'file' || node.op === 'path' ? [] : hits, inName ? nameHits : [])
+    collectHits(node.item, true, node.op === 'file' || node.op === 'path' ? [] : hits, inName ? nameHits : [], node.op === 'file' || node.op === 'path' ? [] : highlighters)
   }
 }
 
@@ -256,11 +339,14 @@ export function fold(s: string, cs = false): string {
     .normalize('NFC')
 }
 
-function matcher(value: string, cs: boolean): Match {
+function matcher(value: string, cs: boolean, mode: CaseMode): Match {
   const re = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(value)
   if (re) {
     try {
-      const regex = new RegExp(re[1], re[2].replace('g', ''))
+      let flags = re[2].replace('g', '')
+      if (mode === 'ignore' && !flags.includes('i')) flags += 'i'
+      else if (mode === 'match' && flags.includes('i')) flags = flags.replace('i', '')
+      const regex = new RegExp(re[1], flags)
       return (s) => regex.test(s)
     } catch {
       // not a valid regex: search for the text as typed

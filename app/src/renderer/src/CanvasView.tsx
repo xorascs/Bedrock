@@ -1,10 +1,15 @@
 import { toBlob } from 'html-to-image'
-import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, ImageDown, LayoutDashboard, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Settings2, StickyNote, Trash2, Undo2 } from 'lucide'
+import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Trash2, Undo2 } from 'lucide'
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, colorOf, newId, type Side, sortedNodes } from '../../../../shared/canvas.ts'
 import { BaseFile } from './BaseView'
+import { CardEditor } from './CardEditor'
+import { Editor } from './Editor'
+import { draggedKeys, DRAG_ITEMS } from './Explorer'
+import { vaultLinkHost } from './linkHost'
+import type { LinkHost } from './livePreview'
 import { parseBase } from './bases/base'
 import './canvas-extra.css'
 import { type Align, align, arrange, bounds, type Box, distribute, type Positions, snap } from './canvasLayout'
@@ -18,7 +23,7 @@ import { enhance, type EmbedSource, mediaElement, renderMarkdown } from './markd
 import { Palette, type PaletteItem } from './Palette'
 import { DRAG } from './Panels'
 import { useDocVersion } from './useDoc'
-import type { Vault } from './vault'
+import { fileUrl, mediaKind, type Vault } from './vault'
 import { tx } from './i18n.ts'
 
 type Point = { x: number; y: number }
@@ -30,8 +35,9 @@ type Drag =
   | { kind: 'resize'; id: string; start: Point; w: number; h: number }
   | { kind: 'connect'; from: string; side: Side; at: Point }
   | { kind: 'box'; start: Point; at: Point }
+  | { kind: 'reconnect'; edge: string; end: 'from' | 'to'; at: Point }
 type Pick = { placeholder: string; items: PaletteItem[]; onPick: (item: PaletteItem) => void }
-type Popover = 'web' | 'export' | 'settings' | null
+type Popover = 'web' | 'export' | 'settings' | 'find' | null
 
 const DIR: Record<Side, Point> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 const SIDES = Object.keys(DIR) as Side[]
@@ -82,6 +88,15 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
 
   const ownPath = vault.entry(id)?.path ?? ''
   const folder = ownPath.slice(0, ownPath.lastIndexOf('/') + 1)
+  /** For notes edited right in their file cards. */
+  const host = useMemo<LinkHost>(() => ({
+    ...vaultLinkHost(vault, () => ownPath),
+    exists: (t) => !!vault.resolve(t),
+    open,
+    names: () => vault.list().map((n) => displayName(n.path)),
+    embed: (t) => vault.embedSource(t),
+    saveAttachment: (name, bytes) => vault.saveAttachment(name, bytes),
+  }), [vault, ownPath, open])
 
   const toWorld = (clientX: number, clientY: number): Point => {
     const r = box.current!.getBoundingClientRect()
@@ -109,7 +124,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   useEffect(() => {
     const el = box.current!
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest('.cv-scroll, .cv-nodrag .base-body, .cv-popover')) return // a long card scrolls itself
+      if ((e.target as HTMLElement).closest('.cv-scroll, .cv-nodrag .base-body, .cv-popover, .cv-file-edit, .cv-cm')) return // a long card scrolls itself
       e.preventDefault()
       const v = vpRef.current
       if (e.ctrlKey || e.metaKey) {
@@ -391,7 +406,24 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       if (!ro) items.push({ label: tx('Заменить файл…'), run: () => replaceFile(n) })
     }
     if (n.type === 'link' && n.url) items.push({ label: tx('Открыть в браузере'), icon: ExternalLink, run: () => window.open(n.url) })
-    if (n.type === 'group' && !ro) items.push({ label: tx('Переименовать группу'), icon: Pencil, run: () => setEditing(n.id) })
+    if (n.type === 'group' && !ro) {
+      items.push({ label: tx('Переименовать группу'), icon: Pencil, run: () => setEditing(n.id) })
+      items.push({
+        label: tx('Фон группы'),
+        icon: ImageIcon,
+        submenu: [
+          { label: tx('Выбрать картинку…'), run: () => setPick({ placeholder: tx('Картинка для фона группы…'), items: fileItems().filter((f) => mediaKind(f.detail) === 'image'), onPick: (item) => (undo.stopCapturing(), update(n.id, { background: vault.entry(item.id)!.path })) }) },
+          ...(n.background
+            ? [
+                { label: tx('Заполнить'), run: () => update(n.id, { backgroundStyle: 'cover' }) },
+                { label: tx('Сохранить пропорции'), run: () => update(n.id, { backgroundStyle: 'ratio' }) },
+                { label: tx('Повторять'), run: () => update(n.id, { backgroundStyle: 'repeat' }) },
+                { label: tx('Убрать фон'), run: () => update(n.id, { background: undefined, backgroundStyle: undefined }) },
+              ]
+            : []),
+        ],
+      })
+    }
     if (!ro) {
       items.push({ separator: true }, colorMenu((c) => setColorOf(sel, c)), { label: tx('На передний план'), run: () => restack(sel, 'front') }, { label: tx('На задний план'), run: () => restack(sel, 'back') })
       if (sel.size > 1) items.push({ separator: true }, ...arrangeMenu(sel))
@@ -478,12 +510,13 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     setPopover(null)
     el.classList.add('cv-exporting')
     el.classList.toggle('cv-hide-text', o.hideText)
+    const restore = await inlineLocalImages(world)
     try {
       const options = {
         backgroundColor: getComputedStyle(el).backgroundColor,
         pixelRatio: o.scale,
-        imagePlaceholder: BLANK_PNG, // vault images (bedrock-file:) can't be fetched for the picture
-        filter: (n: HTMLElement) => !(n instanceof HTMLIFrameElement) && !n.classList?.contains('cv-toolbar') && !n.classList?.contains('cv-popover') && !n.classList?.contains('cv-cursor'),
+        imagePlaceholder: BLANK_PNG,
+        filter: (n: HTMLElement) => !(n instanceof HTMLIFrameElement) && n.tagName !== 'WEBVIEW' && !n.classList?.contains('cv-toolbar') && !n.classList?.contains('cv-popover') && !n.classList?.contains('cv-cursor'),
       }
       let blob: Blob | null
       if (o.area === 'all' && all.length) {
@@ -494,6 +527,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     } catch (err) {
       notify(tx("Не удалось сохранить PNG: {0}", (err as Error).message ?? err))
     } finally {
+      restore()
       el.classList.remove('cv-exporting', 'cv-hide-text')
     }
   }
@@ -501,7 +535,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   // --- pointer ---
   const onPointerDown = (e: ReactPointerEvent) => {
     const t = e.target as HTMLElement
-    if (e.button === 2 || t.closest('.cv-toolbar, .cv-popover, textarea, input, select, button, a, audio, video, iframe')) return
+    if (e.button === 2 || t.closest('.cv-toolbar, .cv-popover, .cv-cm, .cv-file-edit, textarea, input, select, button, a, audio, video, iframe, webview')) return
     box.current!.focus({ preventScroll: true })
     setPopover(null)
     const p = toWorld(e.clientX, e.clientY)
@@ -511,6 +545,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (e.button === 1 || space.current) {
       e.preventDefault() // no autoscroll on the middle button
       drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: false }
+    } else if (t.dataset.reconnect && !ro) {
+      drag.current = { kind: 'reconnect', edge: t.dataset.eid!, end: t.dataset.reconnect as 'from' | 'to', at: p }
     } else if (t.dataset.side && nodeEl && !ro) {
       drag.current = { kind: 'connect', from: nodeEl.dataset.node!, side: t.dataset.side as Side, at: p }
     } else if (t.classList.contains('cv-resize') && nodeEl && !ro) {
@@ -602,6 +638,16 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       const x0 = Math.min(d.start.x, d.at.x), x1 = Math.max(d.start.x, d.at.x), y0 = Math.min(d.start.y, d.at.y), y1 = Math.max(d.start.y, d.at.y)
       setSelected(new Set([...nodes.values()].filter((n) => n.x >= x0 && n.y >= y0 && n.x + n.width <= x1 && n.y + n.height <= y1).map((n) => n.id)))
       redraw()
+    } else if (d.kind === 'reconnect') {
+      const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-node]')?.dataset.node
+      const edge = edges.get(d.edge)
+      const to = target ? nodes.get(target) : undefined
+      const other = edge && nodes.get(d.end === 'from' ? edge.toNode : edge.fromNode)
+      if (edge && to && other && to.id !== other.id) {
+        const side = nearestSide(to, d.at)
+        setEdge(edge.id, d.end === 'from' ? { fromNode: to.id, fromSide: side } : { toNode: to.id, toSide: side })
+      }
+      redraw()
     } else if (d.kind === 'connect') {
       const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-node]')?.dataset.node
       const from = nodes.get(d.from)
@@ -633,7 +679,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (edgeEl) return ro ? undefined : setEditing(edgeEl.dataset.edge!)
     if (!nodeEl) return ro ? undefined : addText(toWorld(e.clientX, e.clientY))
     const n = nodes.get(nodeEl.dataset.node!)!
-    if (n.type === 'file') openNode(n)
+    if (n.type === 'file' && !ro && n.file?.endsWith('.md') && !n.subpath && vault.resolve(n.file)) setEditing(n.id)
+    else if (n.type === 'file') openNode(n)
     else if (!ro && (n.type === 'text' || (n.type === 'group' && t.closest('.cv-group-label')))) setEditing(n.id)
   }
 
@@ -647,6 +694,10 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     else if (!ro && mod && e.code === 'KeyZ') e.shiftKey ? undo.redo() : undo.undo()
     else if (!ro && mod && e.code === 'KeyY') undo.redo()
     else if (mod && e.code === 'KeyA') setSelected(new Set(nodes.keys()))
+    else if (mod && e.code === 'KeyC' && selected.size) void navigator.clipboard.writeText(JSON.stringify(copyOf(selected)))
+    else if (mod && e.code === 'KeyX' && selected.size && !ro) void navigator.clipboard.writeText(JSON.stringify(copyOf(selected))).then(() => removeSelected())
+    else if (mod && e.code === 'KeyV' && !ro) void navigator.clipboard.readText().then(paste)
+    else if (mod && e.code === 'KeyF') setPopover('find')
     else if (e.shiftKey && e.code === 'Digit1') fit()
     else if (e.shiftKey && e.code === 'Digit2') zoomTo(nodesOf(selected))
     else if (e.key === 'Escape') (setSelected(new Set()), setEdgeSel(null), setPopover(null))
@@ -655,18 +706,69 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   }
   const nodesOf = (ids: Set<string>) => [...ids].map((s) => nodes.get(s)).filter((n): n is CanvasNode => !!n)
 
+  /** The cards (with a group's contents) and the arrows between them, as JSON Canvas: other canvases and Obsidian paste it. */
+  const copyOf = (ids: Set<string>) => {
+    const list = withGroupContents(nodes, ids)
+    const inside = new Set(list.map((n) => n.id))
+    return { nodes: list.map(({ z: _z, ...n }) => n), edges: [...edges.values()].filter((e) => inside.has(e.fromNode) && inside.has(e.toNode)) }
+  }
+  /** Ctrl+V: copied cards (JSON Canvas) at the centre of the view, a web address as a web card, other text as a text card. */
+  const paste = (text: string) => {
+    const c = centre()
+    let data: { nodes?: CanvasNode[]; edges?: CanvasEdge[] } | null = null
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = null
+    }
+    if (data && Array.isArray(data.nodes) && data.nodes.length) {
+      const src = data.nodes.filter((n) => n && typeof n.x === 'number' && typeof n.y === 'number' && typeof n.width === 'number' && typeof n.height === 'number')
+      const b = bounds(src)
+      const dx = Math.round(c.x - (b.x0 + b.x1) / 2), dy = Math.round(c.y - (b.y0 + b.y1) / 2)
+      const ids = new Map<string, string>()
+      undo.stopCapturing()
+      doc.transact(() => {
+        let z = maxZ()
+        for (const n of src) {
+          const nid = newId()
+          ids.set(n.id, nid)
+          nodes.set(nid, clean({ ...n, id: nid, x: n.x + dx, y: n.y + dy, z: ++z }))
+        }
+        for (const e of data!.edges ?? []) {
+          if (!ids.has(e.fromNode) || !ids.has(e.toNode)) continue
+          const eid = newId()
+          edges.set(eid, clean({ ...e, id: eid, fromNode: ids.get(e.fromNode)!, toNode: ids.get(e.toNode)! }))
+        }
+      })
+      setSelected(new Set(ids.values()))
+      return
+    }
+    const t = text.trim()
+    if (!t) return
+    if (/^https?:\/\/\S+$/i.test(t)) return addWeb(t)
+    const nid = addNode({ type: 'text', text: t, x: Math.round(c.x - 125), y: Math.round(c.y - 30), width: 250, height: 60 })
+    setSelected(new Set([nid]))
+  }
+
   // Notes from the file tree and files from the computer become file cards.
   const onDragOver = (e: React.DragEvent) => {
-    if (!ro && (e.dataTransfer.types.includes(DRAG) || e.dataTransfer.types.includes('Files'))) e.preventDefault()
+    if (!ro && (e.dataTransfer.types.includes(DRAG) || e.dataTransfer.types.includes(DRAG_ITEMS) || e.dataTransfer.types.includes('Files'))) e.preventDefault()
   }
   const onDrop = async (e: React.DragEvent) => {
     if (ro) return
     e.preventDefault()
     const at = toWorld(e.clientX, e.clientY)
-    const fromTree = e.dataTransfer.getData(DRAG)
+    const fromTree = draggedKeys(e)
     if (fromTree) {
-      const entry = vault.entry(fromTree)
-      if (entry) addFile(entry.path, at)
+      for (const key of fromTree) {
+        if (key.endsWith('/')) await addFolder(key.replace(/\/+$/, ''))
+        else {
+          const entry = vault.entry(key)
+          if (entry && key !== id) addFile(entry.path, at)
+          at.x += 30
+          at.y += 30
+        }
+      }
       return
     }
     for (const file of [...e.dataTransfer.files]) {
@@ -717,7 +819,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             key={n.id}
             data-node={n.id}
             className={`cv-node cv-${n.type}${selected.has(n.id) ? ' selected' : ''}${selected.size === 1 && selected.has(n.id) ? ' cv-solo' : ''}${n.color ? ' colored' : ''}${n.type === 'file' && n.file?.endsWith('.base') ? ' cv-base' : ''}`}
-            style={{ left: n.x, top: n.y, width: n.width, height: n.height, '--c': colorOf(n.color) } as React.CSSProperties}
+            style={{ left: n.x, top: n.y, width: n.width, height: n.height, '--c': colorOf(n.color), ...groupBackground(n) } as React.CSSProperties}
           >
             {n.type === 'group' &&
               (editing === n.id ? (
@@ -728,20 +830,15 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             {n.type === 'text' &&
               (editing === n.id && !ro ? (
                 // shortcut: two people typing in the same card at once - the last one wins; per-card Y.Text if that bites
-                <textarea
-                  className="cv-editor"
-                  autoFocus
-                  value={n.text ?? ''}
-                  onChange={(e) => update(n.id, { text: e.target.value })}
-                  onBlur={() => setEditing(null)}
-                  onKeyDown={(e) => e.key === 'Escape' && e.currentTarget.blur()}
-                />
+                <CardEditor value={n.text ?? ''} onChange={(text) => update(n.id, { text })} onDone={() => setEditing(null)} hint={tx('Markdown, [[ссылки]]…')} />
               ) : (
                 <Markdown text={n.text ?? ''} embed={embed} />
               ))}
-            {n.type === 'file' && <FileCard node={n} vault={vault} embed={embed} open={open} openFile={openFile} setSubpath={ro ? undefined : (s) => (undo.stopCapturing(), update(n.id, { subpath: s }))} />}
+            {n.type === 'file' && editing === n.id && !ro && vault.resolve(n.file ?? '') ? (
+              <NoteCardEditor fid={vault.resolve(n.file ?? '')!} vault={vault} host={host} onDone={() => setEditing(null)} />
+            ) : n.type === 'file' && <FileCard node={n} vault={vault} embed={embed} open={open} openFile={openFile} setSubpath={ro ? undefined : (s) => (undo.stopCapturing(), update(n.id, { subpath: s }))} />}
             {n.type === 'link' && <WebCard url={n.url ?? ''} />}
-            {n.type !== 'group' && SIDES.map((s) => <span key={s} className={`cv-handle ${s}`} data-side={s} />)}
+            {SIDES.map((s) => <span key={s} className={`cv-handle ${s}`} data-side={s} />)}
             <span className="cv-resize" />
           </div>
         ))}
@@ -749,6 +846,13 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
           {[...edges.values()].map((e) => (
             <Edge key={e.id} edge={e} from={byId.get(e.fromNode)} to={byId.get(e.toNode)} selected={edgeSel === e.id} />
           ))}
+          {d?.kind === 'reconnect' && (() => {
+            const e = edges.get(d.edge)
+            const fixed = e && byId.get(d.end === 'from' ? e.toNode : e.fromNode)
+            if (!e || !fixed) return null
+            const side = (d.end === 'from' ? e.toSide : e.fromSide) ?? nearestSide(fixed, d.at)
+            return <path className="cv-edge ghost" d={curve(anchor(fixed, side), side, d.at, oppositeOf(side, anchor(fixed, side), d.at))} />
+          })()}
           {d?.kind === 'connect' && byId.get(d.from) && (
             <path className="cv-edge ghost" d={curve(anchor(byId.get(d.from)!, d.side), d.side, d.at, oppositeOf(d.side, anchor(byId.get(d.from)!, d.side), d.at))} />
           )}
@@ -791,6 +895,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             {Object.entries(CANVAS_COLORS).map(([k, c]) => (
               <button key={k} className="cv-swatch" style={{ background: c }} title={COLOR_NAMES[k]} aria-label={COLOR_NAMES[k]} onClick={() => setColor(k)} />
             ))}
+            <label className="cv-swatch cv-hex" title={tx("Свой цвет")} aria-label={tx("Свой цвет")}>
+              <input type="color" value={hexOf([...selected].map((s) => nodes.get(s)?.color)[0] ?? (edgeSel ? edges.get(edgeSel)?.color : undefined))} onChange={(e) => setColor(e.target.value)} />
+            </label>
             {selected.size > 1 && <button title={tx("Выровнять и расположить")} aria-label={tx("Выровнять и расположить")} onClick={(e) => menuAt(e, arrangeMenu(selected))}><Icon icon={LayoutDashboard} /></button>}
             <button title={tx("Удалить (Delete)")} aria-label={tx("Удалить")} onClick={removeSelected}><Icon icon={Trash2} /></button>
           </>
@@ -803,6 +910,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
           </>
         )}
         <span className="cv-sep" />
+        <button className={popover === 'find' ? 'is-on' : undefined} title={tx("Найти на холсте (Ctrl+F)")} aria-label={tx("Найти на холсте")} onClick={() => setPopover(popover === 'find' ? null : 'find')}><Icon icon={Search} /></button>
         <button title={tx("Перейти к группе")} aria-label={tx("Перейти к группе")} onClick={(e) => menuAt(e, groupsMenu())}><Icon icon={Group} /></button>
         <button title={tx("Исходящие ссылки холста")} aria-label={tx("Исходящие ссылки")} onClick={(e) => menuAt(e, linksMenu())}><Icon icon={Link2} /></button>
         <button className={popover === 'export' ? 'is-on' : undefined} title={tx("Сохранить как картинку (PNG)")} aria-label={tx("Сохранить как PNG")} onClick={() => setPopover(popover === 'export' ? null : 'export')}><Icon icon={ImageDown} /></button>
@@ -816,6 +924,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       </div>
 
       {popover === 'web' && <WebPopover onAdd={addWeb} />}
+      {popover === 'find' && <FindPopover nodes={list} vault={vault} onShow={(n) => (zoomTo([n]), setSelected(new Set([n.id])))} onClose={() => (setPopover(null), box.current?.focus())} />}
       {popover === 'export' && <ExportPopover onExport={(o) => void exportPng(o)} />}
       {popover === 'settings' && (
         <div className="cv-popover">
@@ -880,7 +989,7 @@ type FileCardProps = { node: CanvasNode; vault: Vault; embed: EmbedSource; open:
 /** A note (its text, or one section with #heading / #^block), a base (one of its views) or an attachment from the vault. */
 function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardProps) {
   // JSON Canvas writes blocks as "#^id"; the vault's embeds read "Note^id"
-  const src = vault.embedSource((node.file ?? '') + (node.subpath ?? '').replace(/^#\^/, '^'))
+  const src = vault.embedSource((node.file ?? '') + (node.subpath ?? ''))
   const media = useRef<HTMLDivElement>(null)
   const url = src && 'url' in src ? src.url : null
   useEffect(() => {
@@ -918,7 +1027,7 @@ function BaseCard({ id, vault, view, open, openFile, setSubpath }: { id: string;
   )
 }
 
-/** A web page card: the page in a sandboxed frame (usable when the card is the only one selected). */
+/** A web page card: the page in a locked-down <webview> (usable when the card is the only one selected). */
 function WebCard({ url }: { url: string }) {
   const ok = /^https?:\/\//i.test(url)
   return (
@@ -928,7 +1037,8 @@ function WebCard({ url }: { url: string }) {
         <span className="cv-web-url" title={url}>{url}</span>
         <button onClick={() => window.open(url)}>{tx("Открыть в браузере")}</button>
       </div>
-      {ok ? <iframe className="cv-web-frame" src={url} title={url} sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerPolicy="no-referrer" loading="lazy" /> : <div className="cv-missing">{tx("Неверный адрес")}</div>}
+      {/* <webview>: pages that refuse frames still open; the main process strips its Node and preload */}
+      {ok ? <webview className="cv-web-frame" src={url} partition="persist:webviewer" /> : <div className="cv-missing">{tx("Неверный адрес")}</div>}
     </>
   )
 }
@@ -945,6 +1055,12 @@ function Edge({ edge, from, to, selected }: { edge: CanvasEdge; from?: CanvasNod
       <path className="cv-edge" d={curve(a, fs, b, ts)} />
       {(edge.toEnd ?? 'arrow') === 'arrow' && <path className="cv-arrow" d={arrow(b, ts)} />}
       {edge.fromEnd === 'arrow' && <path className="cv-arrow" d={arrow(a, fs)} />}
+      {selected && (
+        <>
+          <circle className="cv-end" data-reconnect="from" data-eid={edge.id} cx={a.x} cy={a.y} r={6} />
+          <circle className="cv-end" data-reconnect="to" data-eid={edge.id} cx={b.x} cy={b.y} r={6} />
+        </>
+      )}
     </g>
   )
 }
@@ -1043,4 +1159,109 @@ function withGroupContents(nodes: Y.Map<CanvasNode>, sel: Set<string>): CanvasNo
     if (g.type === 'group') for (const n of contents(nodes, g)) out.set(n.id, n)
   }
   return [...out.values()]
+}
+
+/** A note edited right in its file card: the note's own shared document, so colleagues' edits merge as in a tab. */
+function NoteCardEditor({ fid, vault, host, onDone }: { fid: string; vault: Vault; host: LinkHost; onDone: () => void }) {
+  const doc = vault.doc(fid)
+  if (!doc) return null
+  return (
+    <div
+      className="cv-nodrag cv-file-edit"
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && onDone()}
+      onKeyDown={(e) => e.key === 'Escape' && onDone()}
+    >
+      <Editor id={fid} doc={doc} awareness={vault.client.awareness} mode="live" host={host} notesKey={String(vault.version)} readOnly={vault.client.readOnly} />
+    </div>
+  )
+}
+
+/** Ctrl+F: cards whose text, file, address or group label match; Enter / arrows go through them. */
+function FindPopover({ nodes, vault, onShow, onClose }: { nodes: CanvasNode[]; vault: Vault; onShow: (n: CanvasNode) => void; onClose: () => void }) {
+  const [q, setQ] = useState('')
+  const [at, setAt] = useState(-1)
+  const query = q.trim().toLowerCase()
+  const textOf = (n: CanvasNode) => {
+    const fid = n.type === 'file' && n.file?.endsWith('.md') ? vault.resolve(n.file) : undefined
+    return [n.text, n.file, n.url, n.label, fid ? vault.text(fid) : ''].filter(Boolean).join('\n').toLowerCase()
+  }
+  const hits = query ? nodes.filter((n) => textOf(n).includes(query)) : []
+  const go = (i: number) => {
+    if (!hits.length) return
+    const k = (i + hits.length) % hits.length
+    setAt(k)
+    onShow(hits[k])
+  }
+  return (
+    <div className="cv-popover cv-find">
+      <input
+        autoFocus
+        placeholder={tx("Найти на холсте…")}
+        value={q}
+        onChange={(e) => (setQ(e.target.value), setAt(-1))}
+        onKeyDown={(e) => {
+          const back = e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)
+          if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') (e.preventDefault(), go(back ? Math.max(at, 0) - 1 : at + 1))
+          else if (e.key === 'Escape') onClose()
+        }}
+      />
+      <span className="muted">{!query ? '' : !hits.length ? tx('Нет совпадений') : at < 0 ? String(hits.length) : `${at + 1} / ${hits.length}`}</span>
+    </div>
+  )
+}
+
+/** A group's background picture (JSON Canvas `background` + `backgroundStyle`). */
+function groupBackground(n: CanvasNode): React.CSSProperties {
+  if (n.type !== 'group' || !n.background) return {}
+  const url = /^https?:\/\//.test(n.background) ? n.background : fileUrl(n.background)
+  const style = n.backgroundStyle ?? 'cover'
+  return {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: style === 'cover' ? 'cover' : style === 'ratio' ? 'contain' : 'auto',
+    backgroundRepeat: style === 'repeat' ? 'repeat' : 'no-repeat',
+    backgroundPosition: 'center',
+  }
+}
+
+/** The colour input's value: a card's hex colour, or the preset's colour as hex. */
+function hexOf(color?: string): string {
+  const c = colorOf(color)
+  return c && /^#[0-9a-f]{6}$/i.test(c) ? c : '#7852ee'
+}
+
+/** Vault pictures (bedrock-file:) as data: URLs while the PNG is drawn; returns the undo. */
+async function inlineLocalImages(root: HTMLElement): Promise<() => void> {
+  const undo: (() => void)[] = []
+  const toData = async (url: string) => {
+    const blob = await (await fetch(url)).blob()
+    return await new Promise<string>((ok, fail) => {
+      const r = new FileReader()
+      r.onload = () => ok(String(r.result))
+      r.onerror = () => fail(r.error)
+      r.readAsDataURL(blob)
+    })
+  }
+  await Promise.all([
+    ...[...root.querySelectorAll<HTMLImageElement>('img[src^="bedrock-file:"]')].map(async (img) => {
+      const src = img.src
+      try {
+        img.src = await toData(src)
+        undo.push(() => (img.src = src))
+      } catch {
+        // stays a placeholder in the picture
+      }
+    }),
+    ...[...root.querySelectorAll<HTMLElement>('[style*="bedrock-file:"]')].map(async (el) => {
+      const bg = el.style.backgroundImage
+      const url = /url\("?([^")]+)"?\)/.exec(bg)?.[1]
+      if (!url) return
+      try {
+        el.style.backgroundImage = `url("${await toData(url)}")`
+        undo.push(() => (el.style.backgroundImage = bg))
+      } catch {
+        // stays without its background
+      }
+    }),
+  ])
+  return () => undo.forEach((f) => f())
 }

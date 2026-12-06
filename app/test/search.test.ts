@@ -78,3 +78,18 @@ test('sorting', () => {
   assert.deepEqual(order('mtime'), ['b.md', 'c.md', 'a.md'])
   assert.deepEqual(order('ctime-asc'), ['b.md', 'c.md', 'a.md'])
 })
+
+test('Phase 2 search fixes: tag groups/regex, nested operators, ignore-case regex, highlight', () => {
+  const extra = [
+    note('Tasks.md', '# Work\n- [ ] call Alice\n- [x] email Bob\n# Home\n- [ ] buy milk', ['work/urgent', 'team']),
+    note('Other.md', 'FOO bar baz', ['personal']),
+  ]
+  const run = (q: string) => extra.filter(parseQuery(q)!.test).map((n) => n.path)
+  assert.deepEqual(run('tag:(#work OR #personal)'), ['Tasks.md', 'Other.md'])
+  assert.deepEqual(run('tag:/^pers/'), ['Other.md'])
+  assert.deepEqual(run('section:(Work task-todo:call)'), ['Tasks.md'])
+  assert.deepEqual(run('section:(Home task-todo:call)'), [])
+  assert.deepEqual(run('ignore-case:/foo/'), ['Other.md'])
+  const hl = parseQuery('bar')!.highlight('FOO bar baz')
+  assert.deepEqual(hl, [{ text: 'FOO ', hit: false }, { text: 'bar', hit: true }, { text: ' baz', hit: false }])
+})

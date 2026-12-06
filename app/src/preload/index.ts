@@ -71,10 +71,26 @@ const api = {
   openExternal: (path: string): Promise<void> => ipcRenderer.invoke('vault:open-external', path),
   onChanged: (callback: (path: string) => void) => on('vault:changed', callback),
 
+  /** The vault's .obsidian/ folder (paths relative to it; main/obsidianPaths.ts decides what is allowed). */
+  obsidian: {
+    read: (path: string): Promise<string | null> => ipcRenderer.invoke('obsidian:read', path),
+    write: (path: string, text: string): Promise<void> => ipcRenderer.invoke('obsidian:write', path, text),
+    remove: (path: string): Promise<void> => ipcRenderer.invoke('obsidian:delete', path),
+    /** '' (null when there is no .obsidian folder), 'snippets', 'themes' or 'plugins'. */
+    list: (dir: '' | 'snippets' | 'themes' | 'plugins'): Promise<string[] | null> => ipcRenderer.invoke('obsidian:list', dir),
+    onChanged: (callback: (path: string) => void) => on('obsidian:changed', callback),
+    /** Obsidian's requestUrl for community plugins: a web request from the main process (no CORS). */
+    request: (req: { url: string; method?: string; headers?: Record<string, string>; body?: string | ArrayBuffer }): Promise<{ status: number; headers: Record<string, string>; body: ArrayBuffer }> =>
+      ipcRenderer.invoke('obsidian:request', req),
+  },
+
   /** Local Yjs state per document, kept outside the vault folder. */
   readState: (id: string): Promise<Uint8Array | null> => ipcRenderer.invoke('state:read', id),
   writeState: (id: string, state: Uint8Array): Promise<void> => ipcRenderer.invoke('state:write', id, state),
   deleteState: (id: string): Promise<void> => ipcRenderer.invoke('state:delete', id),
+  /** Relays Yjs updates between the main window and pop-out windows of the same vault (works offline). */
+  sendLocalUpdate: (docId: string, update: Uint8Array) => ipcRenderer.send('vault:local-sync', docId, update),
+  onLocalUpdate: (callback: (docId: string, update: Uint8Array) => void) => on('vault:local-sync', callback),
 
   /** The window waits for `closeNow` (or 2 s) before closing or switching vault, so pending saves can finish. */
   onClosing: (callback: () => void) => on('app:closing', callback),
@@ -109,8 +125,12 @@ const api = {
   },
   /** A web link to show in the built-in browser (when that setting is on). */
   onOpenWebLink: (callback: (url: string) => void) => on('webviewer:open', callback),
+  /** Editor Format/Insert action chosen from the native right-click menu. */
+  onEditorAction: (callback: (action: string) => void) => on('editor:context-action', callback),
   /** Opens an http(s) address in the system browser. */
   openInBrowser: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-url', url),
+  /** x-success / x-error of a bedrock:// link (another program's address). */
+  openCallback: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-callback', url),
 
   /** Custom title bar. */
   platform: process.platform,

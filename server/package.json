@@ -20,9 +20,11 @@
   },
   "dependencies": {
     "@types/markdown-it": "^14.2.0",
+    "@types/markdown-it-footnote": "^3.0.4",
     "jose": "^6.2.19",
     "lib0": "^0.2.120",
     "markdown-it": "^15.0.3",
+    "markdown-it-footnote": "^4.0.0",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
