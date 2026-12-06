@@ -12,6 +12,7 @@ import { activeVault, loadStored, readKey, saveStored, stored, writeKey } from '
 
 /** What the setup screen shows as the vault's folder: on a phone the vault lives in the app's own storage. */
 const APP_FOLDER = 'Память приложения'
+const DEFAULT_SERVER = (import.meta.env.VITE_DEFAULT_SERVER as string | undefined)?.trim() || ''
 const ID = /^[\w-]{1,64}$/
 const KEY = /^[\w-]{20,200}$/
 const noop = (): undefined => undefined
@@ -102,6 +103,12 @@ export async function createBridge(): Promise<Api> {
         const { email, name } = net.jwtClaims(await net.googleSignIn(false))
         // the refresh token stays with Google Play services; any non-empty value, or migrate() drops the account
         stored.account = { email, name, refresh: 'google-play', lastActive: Date.now() }
+        // On Android storage is always app-private: auto-create the vault on first sign-in instead of asking for a folder.
+        if (!activeVault() && DEFAULT_SERVER) {
+          const v: StoredVault = { id: newVaultId(stored.vaults), label: 'main', vaultPath: APP_FOLDER, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: name || email }
+          stored.vaults.push(v)
+          stored.active = v.id
+        }
         await saveStored()
         location.reload()
         return null

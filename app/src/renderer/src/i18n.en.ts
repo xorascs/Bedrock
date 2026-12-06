@@ -1008,6 +1008,7 @@ export const EN: Record<string, string> = {
   "Вкладки": "Tabs",
   "Вкладки ({0})": "Tabs ({0})",
   "Открыть хранилище": "Open vault",
+  "Укажите адрес сервера синхронизации — папка хранилища создастся автоматически в памяти приложения.": "Enter your sync server address — the vault folder will be created automatically in app storage.",
   "Заметки будут храниться в памяти приложения и синхронизироваться с командой.": "Notes will be stored in app storage and synced with your team.",
   "Ещё": "More",
   "Поиск в заметке": "Find in note",

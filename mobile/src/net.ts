@@ -23,7 +23,17 @@ export const hasKey = () => !!accessKey
 
 // --- Google ---
 
-let idToken: { token: string; exp: number } | null = null
+const TOKEN_KEY = 'bedrock.google.idToken'
+let idToken: { token: string; exp: number } | null = (() => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TOKEN_KEY) ?? 'null') as { token?: unknown; exp?: unknown } | null
+    return saved && typeof saved.token === 'string' && typeof saved.exp === 'number' && saved.exp - Date.now() > 2 * 60_000
+      ? { token: saved.token, exp: saved.exp }
+      : null
+  } catch {
+    return null
+  }
+})()
 let refreshing: Promise<string | null> | null = null
 let initialized: Promise<void> | null = null
 
@@ -39,15 +49,23 @@ export function jwtClaims(token: string): { email: string; name: string; exp: nu
 export async function googleSignIn(silent: boolean): Promise<string> {
   initialized ??= SocialLogin.initialize({ google: { webClientId: WEB_CLIENT_ID, skipAuthOnlyAuthorizationAfterSignIn: true } })
   await initialized
-  const res = await SocialLogin.login({ provider: 'google', options: silent ? { filterByAuthorizedAccounts: true, autoSelectEnabled: true } : {} })
+  // style: 'bottom' is required on Android so GoogleProvider uses GetGoogleIdOption (autoSelectEnabled) instead of GetSignInWithGoogleOption.
+  const options = silent ? { style: 'bottom' as const, filterByAuthorizedAccounts: true, autoSelectEnabled: true } : {}
+  const res = await SocialLogin.login({ provider: 'google', options })
   const token = (res.result as { idToken?: string | null }).idToken
   if (!token) throw new Error('Google не выдал вход')
   idToken = { token, exp: jwtClaims(token).exp }
+  try {
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify(idToken))
+  } catch {}
   return token
 }
 
 export async function googleSignOut() {
   idToken = null
+  try {
+    sessionStorage.removeItem(TOKEN_KEY)
+  } catch {}
   await SocialLogin.logout({ provider: 'google' }).catch(() => {})
 }
 

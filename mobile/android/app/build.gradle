@@ -13,7 +13,7 @@ android {
     defaultConfig {
         applicationId "app.bedrock"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 2
+        versionCode 3
         versionName "0.8.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

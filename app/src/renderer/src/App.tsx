@@ -131,12 +131,26 @@ function SignIn({ onKey }: { onKey: () => void }) {
   )
 }
 
-/** Right after signing in: where the vault lives on this computer. Server and vault: defaults, changed in Settings → Server. */
+/** Right after signing in: where the vault lives on this computer. On Android the folder is created automatically in app storage. */
 function ChooseFolder({ account }: { account: { email: string; name: string } }) {
   const android = isAndroid()
   const [error, setError] = useState('')
   const [server, setServer] = useState(DEFAULT_SERVER)
+  const [opening, setOpening] = useState(android && !!DEFAULT_SERVER)
+  const openAndroid = async (url: string) => {
+    setOpening(true)
+    setError('')
+    const problem = await window.bedrock.setConfig({ vaultPath: 'Память приложения', serverUrl: url, vaultId: 'main', userName: account.name || account.email })
+    if (problem) {
+      setOpening(false)
+      setError(problem)
+    } else void window.bedrock.reload()
+  }
+  useEffect(() => {
+    if (android && DEFAULT_SERVER) void openAndroid(DEFAULT_SERVER)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   async function choose() {
+    if (android) return void openAndroid(server)
     const vaultPath = await window.bedrock.pickFolder()
     if (!vaultPath) return
     const problem = await window.bedrock.setConfig({ vaultPath, serverUrl: server, vaultId: 'main', userName: account.name || account.email })
@@ -148,7 +162,9 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
       <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> {android ? tx('Хранилище') : tx('Папка хранилища')}</h1>
       <p className="muted">
         {tx('Вы вошли как ')}{account.email}.{' '}
-        {android ? tx('Заметки будут храниться в памяти приложения и синхронизироваться с командой.') : tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}
+        {android
+          ? (opening ? tx('Подключение…') : tx('Укажите адрес сервера синхронизации — папка хранилища создастся автоматически в памяти приложения.'))
+          : tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}
       </p>
       {!DEFAULT_SERVER && (
         <label>
@@ -156,7 +172,9 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://…" />
         </label>
       )}
-      <button type="submit" onClick={choose}>{android ? tx('Открыть хранилище') : tx('Выбрать папку…')}</button>
+      {(!android || !opening) && (
+        <button type="submit" onClick={choose}>{android ? tx('Открыть хранилище') : tx('Выбрать папку…')}</button>
+      )}
       {error && <p className="error">{tx(error)}</p>}
       <p className="muted">{tx('Сервер и хранилище меняются в Настройках → Сервер.')}</p>
       <button type="button" className="secondary" onClick={() => void window.bedrock.signOut()}>{tx('Выйти из аккаунта')}</button>
