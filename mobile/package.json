@@ -1,0 +1,29 @@
+{
+  "name": "@bedrock/mobile",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "sync": "vite build && cap sync android",
+    "android": "npm run sync && cap run android",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:e2e": "node test/e2e-android.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/network": "^9.0.2",
+    "@capacitor/preferences": "^9.0.2",
+    "@capgo/capacitor-social-login": "^9.0.2",
+    "capacitor-secure-storage-plugin": "^0.15.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
+  }
+}

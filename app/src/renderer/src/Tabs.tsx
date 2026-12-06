@@ -1,8 +1,9 @@
-import { ArrowLeft, ArrowRight, Columns2, GalleryHorizontal, Pin, PinOff, Plus, Rows2, X } from 'lucide'
+import { ArrowLeft, ArrowRight, Columns2, FileText, GalleryHorizontal, Globe, LayoutDashboard, Pin, PinOff, Plus, RotateCcw, Rows2, Table, Waypoints, X } from 'lucide'
 import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { showContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import { isLayout, leaves, setSizes } from './layout'
+import { useBackHandler } from './mobile'
 import { type Closed, closeTab, emptyTab, loadTabs, navigateIn, type PaneTabs, reopen, serialize, splitPane, type State, transferTab, type View, withoutPane } from './tabState'
 import { tx } from './i18n.ts'
 
@@ -266,6 +267,111 @@ export function LayoutView({ node, path = [], render, resize }: { node: import('
           </div>
         </Fragment>
       ))}
+    </div>
+  )
+}
+
+function viewIcon(v: View | null, path?: string) {
+  if (!v) return FileText
+  if (v.kind === 'graph' || v.kind === 'local') return Waypoints
+  if (v.kind === 'web') return Globe
+  if (path?.endsWith('.canvas')) return LayoutDashboard
+  if (path?.endsWith('.base')) return Table
+  return FileText
+}
+
+/** Mobile tab switcher overlay: Frost-and-slate list of open tabs with pin, close, reopen and new tab. */
+export function TabSwitcher({
+  tabs,
+  title,
+  detail,
+  onReopen,
+  onClose,
+}: {
+  tabs: Tabs
+  title: (view: View | null) => string
+  detail?: (view: View | null) => string | undefined
+  onReopen: () => void
+  onClose: () => void
+}) {
+  useBackHandler(true, () => (onClose(), true))
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal tab-switcher" role="dialog" aria-modal="true" aria-label={tx('Вкладки')}>
+        <div className="modal-head">
+          <h2>{tx('Вкладки')} <span className="muted">({tabs.tabs.length})</span></h2>
+          <div className="tab-switcher-head-actions">
+            <button type="button" className="icon-btn" title={tx('Открыть закрытую вкладку')} aria-label={tx('Открыть закрытую вкладку')} onClick={() => (onReopen(), onClose())}>
+              <Icon icon={RotateCcw} size={17} />
+            </button>
+            <button type="button" className="icon-btn" title={tx('Новая вкладка')} aria-label={tx('Новая вкладка')} onClick={() => (tabs.newTab(), onClose())}>
+              <Icon icon={Plus} size={18} />
+            </button>
+            <button type="button" className="icon-btn" title={tx('Закрыть')} aria-label={tx('Закрыть')} onClick={onClose}>
+              <Icon icon={X} size={18} />
+            </button>
+          </div>
+        </div>
+        <div className="tab-switcher-list" role="tablist">
+          {tabs.tabs.map((t, i) => {
+            const name = title(t.view)
+            const rawSub = detail?.(t.view)
+            const sub = rawSub && rawSub !== name && rawSub !== `${name}.md` ? rawSub : undefined
+            const active = i === tabs.active
+            return (
+              <div
+                key={t.key}
+                role="tab"
+                aria-selected={active}
+                className={`tab-card${active ? ' active' : ''}${t.pinned ? ' pinned' : ''}`}
+                onClick={() => (tabs.select(i), onClose())}
+              >
+                <span className="tab-card-icon"><Icon icon={t.pinned ? Pin : viewIcon(t.view, rawSub)} size={16} /></span>
+                <span className="tab-card-copy">
+                  <span className="tab-card-title">{name}</span>
+                  {sub && <span className="tab-card-sub muted">{sub}</span>}
+                </span>
+                <button
+                  type="button"
+                  className={`icon-btn${t.pinned ? ' is-on' : ''}`}
+                  title={t.pinned ? tx('Открепить') : tx('Закрепить')}
+                  aria-label={t.pinned ? tx('Открепить') : tx('Закрепить')}
+                  onClick={(e) => (e.stopPropagation(), tabs.togglePin(i))}
+                >
+                  <Icon icon={t.pinned ? PinOff : Pin} size={16} />
+                </button>
+                {!t.pinned && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={tx('Закрыть вкладку')}
+                    aria-label={tx('Закрыть вкладку')}
+                    onClick={(e) => (e.stopPropagation(), tabs.close(i))}
+                  >
+                    <Icon icon={X} size={16} />
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <div className="tab-switcher-foot">
+          <button type="button" className="btn-primary" onClick={() => (tabs.newTab(), onClose())}>
+            <Icon icon={Plus} size={16} /> {tx('Новая вкладка')}
+          </button>
+          {tabs.tabs.filter((t, i) => i !== tabs.active && !t.pinned).length > 0 && (
+            <button type="button" onClick={() => tabs.closeOthers(tabs.active)}>
+              {tx('Закрыть остальные')}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

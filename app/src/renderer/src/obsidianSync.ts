@@ -61,7 +61,7 @@ function bridge(vault: Vault, vaultId: string): () => void {
     core: Object.fromEntries(CORE_PLUGINS.map((p) => [p.id, isPluginOn(vault, p.id)])),
     graph: graphSettings(),
     hotkeys: getOverrides(),
-    snippets: enabledSnippets(),
+    snippets: enabledSnippets(vaultId),
     community: communityEnabled(vaultId),
     bookmarks: [...bookmarksToObsidian(vault.bookmarks.toArray(), (id) => vault.entry(id)?.path), ...missingFileBookmarks()],
   })
@@ -95,7 +95,7 @@ function bridge(vault: Vault, vaultId: string): () => void {
         return setHotkeys(k!, value as string[])
       case 'snippets': {
         const on = new Set(value as string[])
-        for (const name of new Set([...enabledSnippets(), ...on])) setSnippetEnabled(name, on.has(name))
+        for (const name of new Set([...enabledSnippets(vaultId), ...on])) setSnippetEnabled(vaultId, name, on.has(name))
         return
       }
       case 'community':
@@ -221,6 +221,11 @@ function parseOr(text: string): unknown {
 /** Creates .obsidian/ and fills it with Bedrock's settings, so Obsidian opens the vault the same way. */
 export async function createObsidianFolder() {
   await api().write('app.json', '{}\n')
+  restartObsidianBridge()
+}
+
+/** Restarts the .obsidian/ bridge (e.g. after a manual SAF folder import on Android). */
+export function restartObsidianBridge() {
   if (!running) return
   running.stop()
   running.stop = bridge(running.vault, running.vaultId)

@@ -1,14 +1,15 @@
 // File explorer: folder tree with sorting, filter, multi-select, drag & drop, context menus; move dialog; file commands.
-import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, ExternalLink, File, FilePlus, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitMerge, History, LayoutDashboard, Link, Pencil, Table, Trash2, X } from 'lucide'
-import { useEffect, useRef, useState } from 'react'
+import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, EllipsisVertical, ExternalLink, File, FilePlus, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitMerge, History, LayoutDashboard, Link, Pencil, Table, Trash2, X } from 'lucide'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
-import { ancestors, baseName, buildTree, folderOf, type FileRef, type FolderNode, outermost, pathFilter, rangeKeys, type SortMode, sortFiles, sortFolders, type Stats, visibleKeys } from './fileOps'
+import { ancestors, baseName, buildTree, type FileRef, flattenTree, type FlatTreeRow, folderOf, outermost, pathFilter, rangeKeys, type SortMode, type Stats, visibleSlice } from './fileOps'
 import { Icon } from './Icon'
 import { displayName } from './links'
+import { isAndroid, isLongPressSuppressed, longPressHandlers, useIsMobile } from './mobile'
 import { pickMergeTarget } from './NoteComposer'
 import { Palette } from './Palette'
 import { docKind, mediaKind, type Peer, type Vault } from './vault'
@@ -142,15 +143,18 @@ export function MoveDialog({ vault, keys, onClose }: { vault: Vault; keys: strin
 
 /** A file Bedrock doesn't show (with "Show all file types"): open it in another program. */
 export function OtherFileView({ path }: { path: string }) {
+  const android = isAndroid()
   return (
     <div className="other-file">
       <Icon icon={File} size={40} />
       <div className="other-file-name">{baseName(path)}</div>
       <div className="muted">{tx("Bedrock не показывает файлы этого типа")}</div>
-      <div className="other-file-actions">
-        <button onClick={() => void api.openExternal(path).catch((e: unknown) => notify(String(e)))}><Icon icon={ExternalLink} />{tx(" Открыть в программе по умолчанию")}</button>
-        <button onClick={() => void api.reveal(path)}><Icon icon={FolderOpen} />{tx(" Показать в проводнике")}</button>
-      </div>
+      {!android && (
+        <div className="other-file-actions">
+          <button onClick={() => void api.openExternal(path).catch((e: unknown) => notify(String(e)))}><Icon icon={ExternalLink} />{tx(" Открыть в программе по умолчанию")}</button>
+          <button onClick={() => void api.reveal(path)}><Icon icon={FolderOpen} />{tx(" Показать в проводнике")}</button>
+        </div>
+      )}
     </div>
   )
 }
@@ -171,23 +175,28 @@ type TreeProps = {
 }
 
 type Tree = TreeProps & {
-  collapsed: Set<string>
+  mobile: boolean
   isOpen: (path: string) => boolean
   toggle: (path: string) => void
-  sort: SortMode
-  stats: Stats
   selected: Set<string>
   click: (e: React.MouseEvent, key: string) => boolean
-  menu: (e: React.MouseEvent, key: string) => void
+  menu: (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, key: string) => void
   dragStart: (e: React.DragEvent, key: string) => void
   dropOn: (e: React.DragEvent, folder: string) => void
   renamingFolder: string | null
   setRenamingFolder: (path: string | null) => void
 }
 
-/** Folders and files; drag onto a folder to move (links are updated), right-click for actions, Alt/Shift-click to select. */
+const VIRTUALIZE_OVER = 120
+
+/** Folders and files; drag onto a folder to move (links are updated), right-click / long-press for actions, Alt/Shift-click to select. */
 export function FileTree(props: TreeProps) {
   const { vault, ctx } = props
+  const mobile = useIsMobile()
+  const android = isAndroid()
+  // On mobile, folders start collapsed by default when the user hasn't saved a collapse preference yet (keeps large vaults light).
+  const [defaultCollapsed, setDefaultCollapsed] = useState(() => mobile && localStorage.getItem(collapsedKey) === null)
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [collapsed, setCollapsedState] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(collapsedKey) ?? '[]')))
   const [sort, setSortState] = useState<SortMode>(() => (localStorage.getItem(sortKey) as SortMode | null) ?? 'name-asc')
   const [filter, setFilter] = useState('')
@@ -196,9 +205,11 @@ export function FileTree(props: TreeProps) {
   const [anchor, setAnchor] = useState<string | null>(null)
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null)
   const [moving, setMoving] = useState<string[] | null>(null)
+  const [scroll, setScroll] = useState({ top: 0, height: 600 })
   const list = useRef<HTMLUListElement>(null)
 
   const setCollapsed = (next: Set<string>) => {
+    setDefaultCollapsed(false)
     setCollapsedState(next)
     localStorage.setItem(collapsedKey, JSON.stringify([...next]))
   }
@@ -210,9 +221,28 @@ export function FileTree(props: TreeProps) {
   const match = pathFilter(filter)
   const files = vault.allFiles().filter((f) => vault.isShown(f.path) && (!match || match(f.path)))
   const root = buildTree(files, [...vault.folders.keys()].filter((f) => !match || match(f)))
-  const isOpen = (path: string) => !!match || !collapsed.has(path)
+  const isOpen = (path: string) => !!match || (defaultCollapsed ? expanded.has(path) : !collapsed.has(path))
   const allPaths = [...vault.folderPaths()]
-  const anyOpen = allPaths.some((p) => !collapsed.has(p))
+  const anyOpen = allPaths.some((p) => (defaultCollapsed ? expanded.has(p) : !collapsed.has(p)))
+  const rows = useMemo(() => flattenTree(root, isOpen, sort, stats), [root, defaultCollapsed, expanded, collapsed, sort, stats, filter]) // eslint-disable-line react-hooks/exhaustive-deps
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const rowHeight = mobile ? 44 : 29
+  const virtualized = rows.length > VIRTUALIZE_OVER
+
+  useEffect(() => {
+    const host = list.current?.closest<HTMLElement>('.sidebar-body')
+    if (!host) return
+    const sync = () => setScroll({ top: host.scrollTop, height: host.clientHeight || 600 })
+    sync()
+    host.addEventListener('scroll', sync, { passive: true })
+    const ro = new ResizeObserver(sync)
+    ro.observe(host)
+    return () => {
+      host.removeEventListener('scroll', sync)
+      ro.disconnect()
+    }
+  }, [])
 
   // Times for sorting by modified / created, re-read a moment after changes.
   useEffect(() => {
@@ -224,11 +254,20 @@ export function FileTree(props: TreeProps) {
   const reveal = ({ key, rename }: Reveal, select: boolean) => {
     const path = pathOfKey(vault, key)
     if (!path) return
-    const hidden = ancestors(path).filter((a) => collapsed.has(a))
-    if (hidden.length) setCollapsed(new Set([...collapsed].filter((c) => !hidden.includes(c))))
+    const hidden = ancestors(path).filter((a) => !isOpen(a))
+    if (hidden.length) {
+      if (defaultCollapsed) setExpanded((prev) => new Set([...prev, ...hidden]))
+      else setCollapsed(new Set([...collapsed].filter((c) => !hidden.includes(c))))
+    }
     if (select) setSelected(new Set([key]))
     if (rename && isFolder(key)) setRenamingFolder(key)
-    requestAnimationFrame(() => list.current?.querySelector(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' }))
+    requestAnimationFrame(() => {
+      const el = list.current?.querySelector(`[data-key="${CSS.escape(key)}"]`)
+      if (el) return el.scrollIntoView({ block: 'nearest' })
+      const idx = rowsRef.current.findIndex((r) => r.key === key)
+      const host = list.current?.closest<HTMLElement>('.sidebar-body')
+      if (idx >= 0 && host) host.scrollTop = Math.max(0, idx * rowHeight - host.clientHeight / 3)
+    })
   }
   const revealRef = useRef(reveal)
   revealRef.current = reveal
@@ -249,6 +288,14 @@ export function FileTree(props: TreeProps) {
   }, [])
 
   const toggle = (path: string) => {
+    if (defaultCollapsed) {
+      setExpanded((prev) => {
+        const next = new Set(prev)
+        if (!next.delete(path)) next.add(path)
+        return next
+      })
+      return
+    }
     const next = new Set(collapsed)
     if (!next.delete(path)) next.add(path)
     setCollapsed(next)
@@ -256,8 +303,9 @@ export function FileTree(props: TreeProps) {
 
   /** Alt-click toggles, Shift-click selects a range; true when the click only changed the selection. */
   const click = (e: React.MouseEvent, key: string) => {
+    if (isLongPressSuppressed()) return true
     if (e.shiftKey && anchor) {
-      setSelected(new Set(rangeKeys(visibleKeys(root, isOpen, sort, stats), anchor, key)))
+      setSelected(new Set(rangeKeys(rows.map((r) => r.key), anchor, key)))
       return true
     }
     setAnchor(key)
@@ -275,7 +323,7 @@ export function FileTree(props: TreeProps) {
     const path = newFolderPath(vault, parent)
     const problem = vault.createFolder(path)
     if (problem) return void notify(problem)
-    if (parent && collapsed.has(parent)) toggle(parent)
+    if (parent && !isOpen(parent)) toggle(parent)
     setRenamingFolder(path)
   }
 
@@ -300,12 +348,8 @@ export function FileTree(props: TreeProps) {
     const view = { kind: 'note' as const, id }
     return [
       { label: tx('Открыть в новой вкладке'), icon: FilePlus, run: () => props.onOpen(id, undefined, true) },
-      ...(ctx
-        ? [
-            { label: tx('Открыть справа'), icon: Columns2, run: () => ctx.openInSplit(view, 'row') },
-            { label: tx('Открыть в новом окне'), icon: AppWindow, run: () => ctx.openInWindow(view) },
-          ]
-        : []),
+      ...(ctx && !mobile ? [{ label: tx('Открыть справа'), icon: Columns2, run: () => ctx.openInSplit(view, 'row') }] : []),
+      ...(ctx && !android ? [{ label: tx('Открыть в новом окне'), icon: AppWindow, run: () => ctx.openInWindow(view) }] : []),
       { separator: true },
       { label: tx('Дублировать'), icon: Copy, run: () => void vault.duplicate(id).then((copy) => copy && props.onOpen(copy)) },
       { label: tx('Переместить в…'), icon: FolderInput, run: () => setMoving([id]) },
@@ -313,11 +357,15 @@ export function FileTree(props: TreeProps) {
       ...(ctx && docKind(path) === 'note' ? [{ label: tx('Объединить с другой заметкой…'), icon: GitMerge, run: () => pickMergeTarget(ctx, [id]) }] : []),
       { label: tx('Копировать путь'), icon: Link, run: () => void navigator.clipboard.writeText(path) },
       ...(docKind(path) && props.onHistory ? [{ label: tx('История версий'), icon: History, run: () => props.onHistory!(id) }] : []),
+      ...(!android
+        ? [
+            { separator: true as const },
+            { label: tx('Показать в проводнике'), icon: FolderOpen, run: () => void api.reveal(path) },
+            { label: tx('Открыть в программе по умолчанию'), icon: ExternalLink, run: () => void api.openExternal(path).catch((e: unknown) => notify(String(e))) },
+          ]
+        : []),
       { separator: true },
-      { label: tx('Показать в проводнике'), icon: FolderOpen, run: () => void api.reveal(path) },
-      { label: tx('Открыть в программе по умолчанию'), icon: ExternalLink, run: () => void api.openExternal(path).catch((e: unknown) => notify(String(e))) },
-      { separator: true },
-      { label: tx('Переименовать'), icon: Pencil, hotkey: tx('Двойной щелчок'), run: () => props.setRenaming(id) },
+      { label: tx('Переименовать'), icon: Pencil, hotkey: mobile ? undefined : tx('Двойной щелчок'), run: () => props.setRenaming(id) },
       { label: tx('Удалить'), icon: Trash2, danger: true, run: () => props.onDelete(id, path) },
     ]
   }
@@ -333,8 +381,8 @@ export function FileTree(props: TreeProps) {
     { label: tx('Удалить'), icon: Trash2, danger: true, run: () => void deleteFolderAsk(vault, path) },
   ]
 
-  const menu = (e: React.MouseEvent, key: string) => {
-    e.stopPropagation()
+  const menu = (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, key: string) => {
+    e.stopPropagation?.()
     if (selected.size > 1 && selected.has(key)) {
       const keys = [...selected]
       const noteIds = keys.filter((k) => !isFolder(k) && docKind(vault.entry(k)?.path ?? '') === 'note')
@@ -369,7 +417,9 @@ export function FileTree(props: TreeProps) {
     setSelected(new Set())
   }
 
-  const tree: Tree = { ...props, collapsed, isOpen, toggle, sort, stats, selected, click, menu, dragStart, dropOn, renamingFolder, setRenamingFolder }
+  const tree: Tree = { ...props, mobile, isOpen, toggle, selected, click, menu, dragStart, dropOn, renamingFolder, setRenamingFolder }
+  const slice = virtualized ? visibleSlice(rows.length, rowHeight, scroll.top, scroll.height) : { start: 0, end: rows.length, topPad: 0, bottomPad: 0 }
+  const shownRows = rows.slice(slice.start, slice.end)
 
   return (
     <div className="explorer">
@@ -394,7 +444,14 @@ export function FileTree(props: TreeProps) {
           className="icon-btn"
           title={anyOpen ? tx('Свернуть все папки') : tx('Развернуть все папки')}
           aria-label={anyOpen ? tx('Свернуть все папки') : tx('Развернуть все папки')}
-          onClick={() => setCollapsed(anyOpen ? new Set(allPaths) : new Set())}
+          onClick={() => {
+            if (anyOpen) {
+              setExpanded(new Set())
+              setCollapsed(new Set(allPaths))
+            } else {
+              setCollapsed(new Set())
+            }
+          }}
         >
           <Icon icon={anyOpen ? ChevronsDownUp : ChevronsUpDown} size={15} />
         </button>
@@ -407,7 +464,11 @@ export function FileTree(props: TreeProps) {
         onContextMenu={(e) => showContextMenu(e, createIn(''))}
         onClick={(e) => e.target === e.currentTarget && setSelected(new Set())}
       >
-        <FolderItems t={tree} folder={root} depth={0} />
+        {slice.topPad > 0 && <li aria-hidden="true" style={{ height: slice.topPad }} />}
+        {shownRows.map((r) => (
+          <TreeRow key={r.key} t={tree} row={r} />
+        ))}
+        {slice.bottomPad > 0 && <li aria-hidden="true" style={{ height: slice.bottomPad }} />}
         {match && !files.length && <li className="muted explorer-empty">{tx("Ничего не найдено")}</li>}
       </ul>
       {moving && <MoveDialog vault={vault} keys={moving} onClose={() => (setMoving(null), setSelected(new Set()))} />}
@@ -415,58 +476,59 @@ export function FileTree(props: TreeProps) {
   )
 }
 
-function FolderItems({ t, folder, depth }: { t: Tree; folder: FolderNode; depth: number }) {
-  const pad = { paddingLeft: 8 + depth * 14 }
-  return (
-    <>
-      {sortFolders([...folder.folders.values()], t.sort).map((f) => (
-        <li key={f.path} className="folder-wrap">
-          <div
-            className={`tree-row folder${t.selected.has(f.path) ? ' selected' : ''}`}
-            style={pad}
-            data-key={f.path}
-            draggable={t.renamingFolder !== f.path}
-            onDragStart={(e) => t.dragStart(e, f.path)}
-            onClick={(e) => t.click(e, f.path) || t.toggle(f.path)}
-            onDoubleClick={() => t.setRenamingFolder(f.path)}
-            onContextMenu={(e) => t.menu(e, f.path)}
-            onDragOver={(e) => dragsItems(e) && (e.preventDefault(), e.currentTarget.classList.add('drop'))}
-            onDragLeave={(e) => e.currentTarget.classList.remove('drop')}
-            onDrop={(e) => (e.currentTarget.classList.remove('drop'), t.dropOn(e, f.path))}
-          >
-            <span className={`chevron${t.isOpen(f.path) ? ' open' : ''}`}><Icon icon={ChevronRight} size={14} /></span>
-            {t.renamingFolder === f.path ? (
-              <InlineInput
-                value={f.name}
-                onDone={(name) => {
-                  t.setRenamingFolder(null)
-                  if (name === null || name === f.name) return
-                  const problem = t.vault.renameFolder(f.path, folderOf(f.path.slice(0, -1)) + name)
-                  if (problem) notify(problem)
-                }}
-              />
-            ) : (
-              <span className="name" title={f.path.slice(0, -1)}>{f.name}</span>
-            )}
-            <button className="row-action" title={tx("Новая заметка в папке")} aria-label={tx("Новая заметка в папке")} onClick={(e) => (e.stopPropagation(), t.onNewNote(f.path))}><Icon icon={FilePlus} size={14} /></button>
-          </div>
-          {t.isOpen(f.path) && (
-            <ul>
-              <FolderItems t={t} folder={f} depth={depth + 1} />
-            </ul>
+function TreeRow({ t, row }: { t: Tree; row: FlatTreeRow }) {
+  const pad = { paddingLeft: 8 + row.depth * 14 }
+  if (row.kind === 'folder') {
+    const f = row.folder
+    const lp = longPressHandlers((pos) => t.menu(pos, f.path))
+    return (
+      <li className="folder-wrap">
+        <div
+          className={`tree-row folder${t.selected.has(f.path) ? ' selected' : ''}`}
+          style={pad}
+          data-key={f.path}
+          draggable={!t.mobile && t.renamingFolder !== f.path}
+          onDragStart={(e) => t.dragStart(e, f.path)}
+          onClick={(e) => t.click(e, f.path) || t.toggle(f.path)}
+          onDoubleClick={() => !t.mobile && t.setRenamingFolder(f.path)}
+          onContextMenu={(e) => t.menu(e, f.path)}
+          onDragOver={(e) => dragsItems(e) && (e.preventDefault(), e.currentTarget.classList.add('drop'))}
+          onDragLeave={(e) => e.currentTarget.classList.remove('drop')}
+          onDrop={(e) => (e.currentTarget.classList.remove('drop'), t.dropOn(e, f.path))}
+          {...lp}
+        >
+          <span className={`chevron${t.isOpen(f.path) ? ' open' : ''}`}><Icon icon={ChevronRight} size={14} /></span>
+          {t.renamingFolder === f.path ? (
+            <InlineInput
+              value={f.name}
+              onDone={(name) => {
+                t.setRenamingFolder(null)
+                if (name === null || name === f.name) return
+                const problem = t.vault.renameFolder(f.path, folderOf(f.path.slice(0, -1)) + name)
+                if (problem) notify(problem)
+              }}
+            />
+          ) : (
+            <span className="name" title={f.path.slice(0, -1)}>{f.name}</span>
           )}
-        </li>
-      ))}
-      {sortFiles(folder.files, t.sort, t.stats).map((f) => (
-        <FileRow key={f.id} t={t} f={f} folder={folder.path} pad={pad} />
-      ))}
-    </>
-  )
+          {t.mobile ? (
+            <button className="row-action row-menu-btn" title={tx('Действия')} aria-label={tx('Действия')} onClick={(e) => (e.stopPropagation(), t.menu(e, f.path))}>
+              <Icon icon={EllipsisVertical} size={16} />
+            </button>
+          ) : (
+            <button className="row-action" title={tx("Новая заметка в папке")} aria-label={tx("Новая заметка в папке")} onClick={(e) => (e.stopPropagation(), t.onNewNote(f.path))}><Icon icon={FilePlus} size={14} /></button>
+          )}
+        </div>
+      </li>
+    )
+  }
+  return <FileRow t={t} f={row.file} folder={row.folder} pad={pad} />
 }
 
 function FileRow({ t, f, folder, pad }: { t: Tree; f: FileRef; folder: string; pad: { paddingLeft: number } }) {
   const edit = t.vault.lastEdit(f.id)
   const other = !docKind(f.path) && !mediaKind(f.path)
+  const lp = longPressHandlers((pos) => t.menu(pos, f.id))
   return (
     <li>
       <div
@@ -475,14 +537,15 @@ function FileRow({ t, f, folder, pad }: { t: Tree; f: FileRef; folder: string; p
         data-key={f.id}
         data-target={mediaKind(f.path) === 'image' ? f.path : undefined} // hover shows the picture (HoverPreview)
         title={edit ? tx("{0}\nИзменил(а): {1}, {2}", f.path, edit.by, when(edit.at)) : f.path}
-        draggable={t.renaming !== f.id}
+        draggable={!t.mobile && t.renaming !== f.id}
         onDragStart={(e) => t.dragStart(e, f.id)}
         onDragOver={(e) => dragsItems(e) && e.preventDefault()}
         onDrop={(e) => t.dropOn(e, folder)}
         onClick={(e) => t.click(e, f.id) || t.onOpen(f.id, undefined, e.ctrlKey || e.metaKey)}
         onAuxClick={(e) => e.button === 1 && t.onOpen(f.id, undefined, true)}
-        onDoubleClick={() => t.setRenaming(f.id)}
+        onDoubleClick={() => !t.mobile && t.setRenaming(f.id)}
         onContextMenu={(e) => t.menu(e, f.id)}
+        {...lp}
       >
         {other && <span className="file-icon"><Icon icon={File} size={14} /></span>}
         {t.renaming === f.id ? (
@@ -500,7 +563,13 @@ function FileRow({ t, f, folder, pad }: { t: Tree; f: FileRef; folder: string; p
           <span className="name">{displayName(f.path)}</span>
         )}
         <Avatars peers={t.peers.filter((peer) => peer.doc === f.id)} />
-        <button className="row-action" title={tx("Удалить")} aria-label={tx("Удалить")} onClick={(e) => (e.stopPropagation(), t.onDelete(f.id, f.path))}><Icon icon={X} size={14} /></button>
+        {t.mobile ? (
+          <button className="row-action row-menu-btn" title={tx('Действия')} aria-label={tx('Действия')} onClick={(e) => (e.stopPropagation(), t.menu(e, f.id))}>
+            <Icon icon={EllipsisVertical} size={16} />
+          </button>
+        ) : (
+          <button className="row-action" title={tx("Удалить")} aria-label={tx("Удалить")} onClick={(e) => (e.stopPropagation(), t.onDelete(f.id, f.path))}><Icon icon={X} size={14} /></button>
+        )}
       </div>
     </li>
   )

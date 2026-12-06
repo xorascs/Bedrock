@@ -34,6 +34,7 @@ import { onPluginEditorExtensions, pluginEditorExtensions } from './plugins'
 import { createSearchPanel } from './searchPanel'
 import { slashCompletion } from './slash'
 import { markdownPairs, smartListKeymap } from './smartLists'
+import { MOBILE_MAX_WIDTH } from './mobile'
 import './editor-extra.css'
 import { tx } from './i18n.ts'
 
@@ -180,7 +181,7 @@ export function Editor({ id, doc, awareness, mode, host, notesKey, onView, comma
       }),
     })
     awareness.setLocalStateField('doc', id)
-    if (settings.alwaysFocus) view.current.focus()
+    if (settings.alwaysFocus && window.innerWidth > MOBILE_MAX_WIDTH) view.current.focus()
     onView?.(view.current)
     return () => {
       onView?.(null)

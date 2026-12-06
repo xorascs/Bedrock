@@ -27,14 +27,15 @@ async function toggle(ctx: AppCtx) {
     return void notify(tx('Нет доступа к микрофону'))
   }
   const chunks: Blob[] = []
-  const r = new MediaRecorder(stream, { mimeType: 'audio/webm' })
+  const mime = typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : undefined
+  const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data)
   r.onstop = async () => {
     stream.getTracks().forEach((t) => t.stop())
     recorder = null
     emit()
     const ctx = latest!
-    const bytes = new Uint8Array(await new Blob(chunks, { type: 'audio/webm' }).arrayBuffer())
+    const bytes = new Uint8Array(await new Blob(chunks, { type: r.mimeType || 'audio/webm' }).arrayBuffer())
     const savedPath = await ctx.vault.saveAttachment(tx("Запись {0}.webm", formatDate(new Date(startedAt), 'YYYY-MM-DD HH-mm-ss')), bytes, ctx.activeFile?.path)
     const view = ctx.activeEditor()
     if (!savedPath || !view) return

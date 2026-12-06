@@ -8,6 +8,7 @@ import { diffRange } from '../../../../shared/diff.ts'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { headings, stripTarget } from './links'
 import { openImageLightbox } from './lightbox'
+import { isLongPressSuppressed } from './mobile'
 import { type LinkNote, newBlockId, noteBlocks, parseLinkQuery, searchBlocks, searchHeadings, withBlockId } from './linkSuggest'
 import { CALLOUT_TYPES, type EmbedSource, enhance, hasCodeBlock, renderMarkdown } from './markdown'
 import { findInlineMath, renderMath } from './math'
@@ -622,7 +623,8 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
           if (isEmbed && !touched(from, to)) {
             const [full, size = ''] = inner.split('|').map((p) => p.trim())
             const source = host.embed(full)
-            const markdown = source && 'markdown' in source ? source.markdown : null
+            // what the widget shows: a note's text, or an attachment's URL (it changes once a phone downloads the file)
+            const markdown = source && 'markdown' in source ? source.markdown : source && 'url' in source ? source.url : null
             out.push(Decoration.replace({ widget: new EmbedWidget(full, size, markdown, host) }).range(from, to))
             return false
           }
@@ -897,7 +899,7 @@ const stamp = () => {
 export function followLinks(host: LinkHost, livePreviewMode: boolean) {
   return EditorView.domEventHandlers({
     mousedown(e, view) {
-      if (e.button !== 0) return false
+      if (e.button !== 0 || isLongPressSuppressed()) return false
       const rendered = livePreviewMode && (e.target as HTMLElement).closest('.cm-wikilink, .cm-link')
       if (!rendered && !(e.ctrlKey || e.metaKey)) return false
       const pos = view.posAtCoords({ x: e.clientX, y: e.clientY })

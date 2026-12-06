@@ -1,5 +1,6 @@
-// Fullscreen image lightbox (Obsidian 1.13+): click image to inspect with wheel zoom, drag pan, and Esc to close.
+// Fullscreen image lightbox (Obsidian 1.13+): click image to inspect with wheel/pinch zoom, drag pan, and Esc/Back to close.
 import { createElement, X, ZoomIn, ZoomOut } from 'lucide'
+import { pushBackHandler } from './mobile'
 import { tx } from './i18n.ts'
 
 let current: HTMLElement | null = null
@@ -58,10 +59,12 @@ export function openImageLightbox(src: string, alt = '') {
   )
 
   function close() {
+    offBack()
     overlay.remove()
     if (current === overlay) current = null
     window.removeEventListener('keydown', onKey)
   }
+  const offBack = pushBackHandler(() => (close(), true))
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') close()
     else if (e.key === '+' || e.key === '=') setZoom(scale * 1.25)
@@ -91,6 +94,34 @@ export function openImageLightbox(src: string, alt = '') {
     dragging = false
     img.style.cursor = ''
   }
+  let pinchDist = 0
+  let pinchScale = 1
+  let touchDrag: { x: number; y: number } | null = null
+  overlay.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      touchDrag = null
+      pinchDist = Math.hypot(e.touches[1].clientX - e.touches[0].clientX, e.touches[1].clientY - e.touches[0].clientY)
+      pinchScale = scale
+    } else if (e.touches.length === 1 && scale > 1) {
+      touchDrag = { x: e.touches[0].clientX - txPos, y: e.touches[0].clientY - tyPos }
+    }
+  }, { passive: true })
+  overlay.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchDist > 0) {
+      e.preventDefault()
+      const d = Math.hypot(e.touches[1].clientX - e.touches[0].clientX, e.touches[1].clientY - e.touches[0].clientY)
+      setZoom(pinchScale * (d / pinchDist))
+    } else if (e.touches.length === 1 && touchDrag && scale > 1) {
+      e.preventDefault()
+      txPos = e.touches[0].clientX - touchDrag.x
+      tyPos = e.touches[0].clientY - touchDrag.y
+      apply()
+    }
+  }, { passive: false })
+  overlay.addEventListener('touchend', () => {
+    pinchDist = 0
+    touchDrag = null
+  }, { passive: true })
   overlay.onclick = (e) => {
     if (e.target === overlay) close()
   }

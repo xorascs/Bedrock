@@ -9,6 +9,7 @@ import type { Config, PdfRequest, UpdateStatus, VaultInfo } from '../preload/ind
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, type Stored, type StoredVault } from './config.ts'
 import * as google from './google.ts'
 import { OBSIDIAN_LISTS, type ObsidianAccess, obsidianAllowed } from './obsidianPaths.ts'
+import { accepted as acceptedName, EXECUTABLE, hidden, vaultPathOk } from './vaultPaths.ts'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'bedrock-file', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
@@ -46,21 +47,14 @@ const loadedGeneration = new Map<number, number>()
 
 const configFile = () => join(app.getPath('userData'), 'config.json')
 const isMissing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT'
-const hidden = (rel: string) => rel.split('/').some((part) => part.startsWith('.'))
-
-/** What the vault syncs: notes and these attachment types (never executables or other files from the network). */
-const SYNCED = /\.(md|canvas|base|png|jpe?g|gif|webp|svg|avif|bmp|pdf|mp3|wav|m4a|ogg|flac|webm|mp4|mov|mkv|ogv|3gp)$/i
-/** Never written, listed or opened, whatever the settings: programs and scripts. */
-// shortcut: a deny-list; Windows has more ways to run code than any list holds, so open-external also asks first.
-const EXECUTABLE = /\.(exe|msi|msp|msc|bat|cmd|com|scr|pif|cpl|dll|sys|inf|ps1|psm1|psd1|ps1xml|vbs|vbe|js|jse|wsf|wsh|wsc|hta|chm|jar|lnk|url|reg|sh|app|dmg|pkg|appref-ms|application|gadget|settingcontent-ms|library-ms|scf|xll|iso|img|vhd|vhdx|msix|appx|appinstaller)$/i
 /** The vault's shared "show all file types": then any non-hidden, non-executable file is listed and synced. Set by the window. */
 let allTypes = false
-const accepted = (name: string) => (allTypes ? !EXECUTABLE.test(name) : SYNCED.test(name) || /(?:^|\/)publish\.css$/i.test(name))
+const accepted = (name: string) => acceptedName(name, allTypes)
 const synced = (rel: string) => accepted(rel) && !hidden(rel)
 
 /** Resolves a vault-relative path; refuses anything outside the vault, hidden, or of a type the vault does not sync (paths come from the network). */
 function vaultFile(rel: unknown): string {
-  if (!config || typeof rel !== 'string' || !accepted(rel) || rel.includes('\0') || hidden(rel)) {
+  if (!config || !vaultPathOk(rel, allTypes)) {
     throw new Error(`Refused path: ${String(rel)}`)
   }
   const root = resolve(config.vaultPath)
@@ -99,14 +93,21 @@ async function listFiles(dir: string, root: string, accept: (name: string) => bo
   return out
 }
 
-// shortcut: a folder renamed outside the app shows up as deleted + new notes (their history restarts). Track folders if that hurts.
 function startWatching() {
   watcher?.close()
   watcher = null
   if (!config) return
   const timers = new Map<string, NodeJS.Timeout>()
+  const root = resolve(config.vaultPath)
+  const emitChange = (rel: string) => {
+    clearTimeout(timers.get(rel))
+    timers.set(rel, setTimeout(() => {
+      timers.delete(rel)
+      win?.webContents.send('vault:changed', rel)
+    }, 150))
+  }
   try {
-    watcher = watch(resolve(config.vaultPath), { recursive: true }, (_event, name) => {
+    watcher = watch(root, { recursive: true }, (_event, name) => {
       if (!name) return
       const rel = name.toString().split(sep).join('/')
       // Obsidian's settings, snippets, themes and plugins: the window re-reads the file
@@ -118,12 +119,18 @@ function startWatching() {
         }, 300))
         return
       }
-      if (!synced(rel)) return
-      clearTimeout(timers.get(rel))
-      timers.set(rel, setTimeout(() => {
-        timers.delete(rel)
-        win?.webContents.send('vault:changed', rel)
-      }, 150))
+      if (synced(rel)) {
+        emitChange(rel)
+        return
+      }
+      // Folder created, renamed or removed outside the app: notify with a trailing '/' so the vault reconciles moves.
+      if (!rel.split('/').some((p) => !p || p.startsWith('.'))) {
+        void stat(join(root, rel))
+          .then((s) => {
+            if (s.isDirectory()) emitChange(`${rel}/`)
+          })
+          .catch(() => emitChange(`${rel}/`))
+      }
     })
     watcher.on('error', (e) => console.error('Vault watcher failed', e))
   } catch (e) {

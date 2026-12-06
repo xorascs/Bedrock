@@ -52,7 +52,7 @@ export function validateAdminUser(body: unknown): { ok: true; user: DynamicUser 
 /**
  * Returns who is connecting, or null when the request must be refused. Checked in this order:
  * 1. Cloudflare Access, when ACCESS_TEAM_DOMAIN and ACCESS_AUD are set (people only, not API tokens);
- * 2. Google sign-in, when GOOGLE_CLIENT_ID is set: "Authorization: Bearer <Google ID token>" whose verified email is
+ * 2. Google sign-in, when GOOGLE_CLIENT_ID is set (one client id or several, comma-separated): "Authorization: Bearer <Google ID token>" whose verified email is
  *    allowed by a secret GOOGLE_<name> = "[ro:]<email>[@main,docs]" (see scripts/users.mjs);
  * 3. keys: "Authorization: Bearer <key>" whose SHA-256 is stored in a secret <prefix><name> (see scripts/users.mjs);
  *    a stored value "ro:<sha256>" makes the key read-only, and "<sha256>@main,docs" allows only those vaults
@@ -124,7 +124,7 @@ export async function googleUser(
   try {
     const { payload } = await jwtVerify(token, keys, {
       issuer: ['https://accounts.google.com', 'accounts.google.com'],
-      audience: env.GOOGLE_CLIENT_ID,
+      audience: googleAudiences(env),
     })
     if (payload.email_verified !== true || typeof payload.email !== 'string') return null
     email = payload.email.toLowerCase()
@@ -145,6 +145,9 @@ export async function googleUser(
   if (dyn && (!dyn.vaults.length || (vault !== undefined && dyn.vaults.includes(vault)))) return { name: dyn.name, readOnly: dyn.readOnly }
   return null
 }
+
+/** GOOGLE_CLIENT_ID may list several OAuth clients, comma-separated: the desktop app's and the Android app's (its "web" client). */
+export const googleAudiences = (env: Env) => String(env.GOOGLE_CLIENT_ID ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 
 /** A stored key: "[ro:]<sha256>[@vault1,vault2]". */
 export function parseKey(value: string): { hash: string; readOnly: boolean; vaults: string[] | null } {

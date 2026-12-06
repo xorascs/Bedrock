@@ -88,3 +88,29 @@ export function snap(box: Omit<Box, 'id'>, others: Box[], opt: SnapOptions): { x
   }
   return { x: axis(box.x, box.width, 'x', 'width'), y: axis(box.y, box.height, 'y', 'height') }
 }
+
+export type CanvasViewport = { x: number; y: number; zoom: number }
+export type CanvasPoint = { x: number; y: number }
+
+/** Computes the new canvas viewport for a two-finger pinch + pan gesture (coordinates relative to the canvas box). */
+export function pinchViewport(
+  from: CanvasViewport,
+  a0: CanvasPoint,
+  b0: CanvasPoint,
+  a1: CanvasPoint,
+  b1: CanvasPoint,
+  minZoom = 0.1,
+  maxZoom = 2,
+): CanvasViewport {
+  const m0x = (a0.x + b0.x) / 2, m0y = (a0.y + b0.y) / 2
+  const m1x = (a1.x + b1.x) / 2, m1y = (a1.y + b1.y) / 2
+  const d0 = Math.hypot(b0.x - a0.x, b0.y - a0.y)
+  const d1 = Math.hypot(b1.x - a1.x, b1.y - a1.y)
+  if (d0 < 1) return { zoom: from.zoom, x: from.x + (m1x - m0x), y: from.y + (m1y - m0y) }
+  const zoom = Math.min(maxZoom, Math.max(minZoom, from.zoom * (d1 / d0)))
+  return {
+    zoom,
+    x: m1x - ((m0x - from.x) * zoom) / from.zoom,
+    y: m1y - ((m0y - from.y) * zoom) / from.zoom,
+  }
+}

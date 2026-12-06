@@ -2,7 +2,7 @@
 
 **English** · [Русский](README.ru.md)
 
-Bedrock is an Obsidian-style note app for a small team. Notes are ordinary `.md` files in a folder on your disk; edits sync in real time through Cloudflare (free plan). The full feature list and architecture are in [FEATURES.md](FEATURES.md) (in Russian).
+Bedrock is an Obsidian-style note app for a small team. Notes are ordinary `.md` files in a folder on your disk; edits sync in real time through Cloudflare (free plan).
 
 ## Run from source
 
@@ -36,12 +36,13 @@ Checks: `npm test` (protocol and end-to-end server test) and `npm run typecheck`
 
 Google sign-in needs two values from an OAuth client of type **Desktop app** (Google Cloud → APIs & Services / Google Auth Platform → Clients):
 
-1. Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` (the server accepts only tokens from this client), then deploy the server.
+1. Put the client ID in `server/wrangler.jsonc` → `GOOGLE_CLIENT_ID` (the server accepts only tokens from the clients listed there; several are comma-separated, e.g. the desktop client and the Android app's web client), then deploy the server.
 2. Put the ID and the secret in `app/.env.local` (git ignores this file):
 
    ```
    MAIN_VITE_GOOGLE_CLIENT_ID=…apps.googleusercontent.com
    MAIN_VITE_GOOGLE_CLIENT_SECRET=GOCSPX-…
+   VITE_GOOGLE_WEB_CLIENT_ID=…apps.googleusercontent.com   # Android app only: the "Web application" client
    VITE_DEFAULT_SERVER=https://<your-server>.workers.dev
    ```
 
@@ -188,7 +189,7 @@ Anyone can run their own server on Cloudflare's free plan and connect the app to
 - Shortcuts: Ctrl+N, Ctrl+O, Ctrl+P, Ctrl+Shift+F, Ctrl+F / Ctrl+H (find and replace in a note), Ctrl+Shift+K (delete line), Ctrl+G (graph), Ctrl+E, F2 (rename), Alt+D, Alt+T, Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H (highlight), Ctrl+Shift+S (strikethrough), Ctrl+= / Ctrl+− / Ctrl+0 (zoom), Ctrl+R (reload the window), F12 (developer tools).
 - Appearance (⚙): theme, text and monospace fonts, font size, line width.
 
-### Added in version 0.6 (all P1 and P2 items from FEATURES.md, except the web version)
+### Added in version 0.6
 
 - **Files**: folders (including empty ones), duplicate, move (including several files at once), context menus for files and folders, tree sorting, path filter, expand/collapse all, "reveal current file", excluded files, a place for new notes and attachments, link format, a template for new notes, "Rebuild cache", all file types (programs and scripts are never synced), "who edited last".
 - **Bookmarks**: files, folders, searches, headings, blocks, graph, links; nested groups; drag and drop.

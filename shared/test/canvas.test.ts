@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { applyCanvasJson, canvasNodes, canvasText, canvasToJson } from '../canvas.ts'
+import { applyCanvasJson, canvasNodes, canvasText, canvasToJson, cardText, ensureCardText, nodeText } from '../canvas.ts'
 
 const file = {
   nodes: [
@@ -45,8 +45,46 @@ test('an external edit applies only what changed', () => {
   doc.on('update', () => updates++)
   applyCanvasJson(doc, JSON.stringify(changed))
   assert.equal(updates, 1) // one transaction
-  assert.equal(canvasNodes(doc).get('a')!.text, 'Hello there')
+  assert.equal(cardText(doc, 'a').toString(), 'Hello there')
+  assert.equal(nodeText(doc, canvasNodes(doc).get('a')!), 'Hello there')
   assert.equal(canvasNodes(doc).has('b'), false)
+})
+
+test('two people editing the same text card concurrently merge cleanly via per-card Y.Text', () => {
+  const a = new Y.Doc()
+  applyCanvasJson(a, JSON.stringify(file))
+  const b = new Y.Doc()
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+
+  // Alice edits the start of card 'a' while Bob edits the end AND moves the card.
+  cardText(a, 'a').insert(0, 'Say: ')
+  cardText(b, 'a').insert(5, ' world')
+  canvasNodes(b).set('a', { ...canvasNodes(b).get('a')!, x: 42 })
+
+  Y.applyUpdate(a, Y.encodeStateAsUpdate(b))
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+
+  assert.equal(cardText(a, 'a').toString(), 'Say: Hello world')
+  assert.equal(cardText(b, 'a').toString(), 'Say: Hello world')
+  assert.equal(canvasNodes(a).get('a')!.x, 42)
+  assert.equal(canvasToJson(a), canvasToJson(b))
+  assert.equal(JSON.parse(canvasToJson(a)).nodes[0].text, 'Say: Hello world')
+})
+
+test('legacy canvas docs with inline node.text still read and upgrade cleanly to Y.Text', () => {
+  const doc = new Y.Doc()
+  canvasNodes(doc).set('old', { id: 'old', type: 'text', text: 'Legacy text', x: 0, y: 0, width: 200, height: 80, z: 0 })
+  assert.equal(nodeText(doc, canvasNodes(doc).get('old')!), 'Legacy text')
+  assert.equal(canvasText(doc), 'Legacy text')
+  assert.equal(JSON.parse(canvasToJson(doc)).nodes[0].text, 'Legacy text')
+
+  // Upgrading moves inline text into card:old and clears the legacy property so deleting all text stays empty.
+  const y = ensureCardText(doc, 'old')
+  assert.equal(y.toString(), 'Legacy text')
+  assert.equal(canvasNodes(doc).get('old')!.text, undefined)
+  y.delete(0, y.length)
+  assert.equal(nodeText(doc, canvasNodes(doc).get('old')!), '')
+  assert.equal(JSON.parse(canvasToJson(doc)).nodes[0].text, '')
 })
 
 test('canvasText: card texts, group labels and edge labels for search', () => {

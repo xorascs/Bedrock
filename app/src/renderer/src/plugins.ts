@@ -2,9 +2,10 @@
 // them. One vault per window, so the runtime is module state; startPlugins() binds it to the open vault.
 import * as cmState from '@codemirror/state'
 import * as cmView from '@codemirror/view'
-import { type IconNode, icons, Puzzle } from 'lucide'
+import type { IconNode } from 'lucide'
 import type * as Y from 'yjs'
 import type { AppCtx, Command } from './appContext'
+import { iconByName } from './lucideIcons'
 import { hasCodeBlock, registerCodeBlock } from './markdown'
 import { notify } from './notice'
 import { codeHash, type EnabledMap, type PluginManifest, pluginState, setEnabled } from './pluginModel'
@@ -187,8 +188,7 @@ function guard<A extends unknown[]>(id: string, fn: (...args: A) => unknown) {
   }
 }
 
-export const iconByName = (name: string): IconNode =>
-  (icons as Record<string, IconNode>)[name.replace(/(^|[-_\s])(\w)/g, (_m, _s, c: string) => c.toUpperCase())] ?? Puzzle
+export { iconByName } from './lucideIcons'
 
 function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx): PluginApi {
   const owned = (dispose: () => void) => (rec.alive ? rec.disposers.push(dispose) : dispose())
@@ -204,7 +204,18 @@ function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx
       changed()
     },
     addSidePanel: (panel) => {
-      rec.panels.push({ id: `plugin:${rec.id}:${panel.id}`, title: panel.title, icon: iconByName(panel.icon), side: panel.side, render: panel.render, plugin: rec.id })
+      const item: PluginPanel = {
+        id: `plugin:${rec.id}:${panel.id}`,
+        title: panel.title,
+        icon: iconByName(panel.icon, (loadedIcon) => {
+          item.icon = loadedIcon
+          changed()
+        }),
+        side: panel.side,
+        render: panel.render,
+        plugin: rec.id,
+      }
+      rec.panels.push(item)
       changed()
     },
     registerCodeBlock: (lang, render) => owned(addCodeBlock(rec.id, lang, render)),
@@ -258,7 +269,16 @@ function makeApi(rec: Loaded, p: PluginManifest, vault: Vault, ctx: () => AppCtx
       },
     },
     addRibbonIcon: (icon, title, callback) => {
-      rec.ribbon.push({ id: `plugin:${rec.id}:ribbon:${rec.ribbon.length}`, title, icon: iconByName(icon), run: guard(rec.id, callback) })
+      const item: PluginRibbonItem = {
+        id: `plugin:${rec.id}:ribbon:${rec.ribbon.length}`,
+        title,
+        icon: iconByName(icon, (loadedIcon) => {
+          item.icon = loadedIcon
+          changed()
+        }),
+        run: guard(rec.id, callback),
+      }
+      rec.ribbon.push(item)
       changed()
     },
     notice: (text: string) => void notify(text, 'info'),

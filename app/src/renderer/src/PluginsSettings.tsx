@@ -3,6 +3,7 @@ import { ChevronRight, X } from 'lucide'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
+import { useBackHandler } from './mobile'
 import { parseHeader, pluginId, type PluginManifest } from './pluginModel'
 import {
   disablePlugin,
@@ -164,6 +165,7 @@ export function PluginsSection() {
 }
 
 function WarningDialog({ manifest, onOk, onClose }: { id: string; manifest: PluginManifest; onOk: () => void; onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   return (
     <div className="modal-backdrop top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal plugin-warning" role="alertdialog" aria-label={tx("Включить плагин")}>
@@ -189,6 +191,7 @@ function WarningDialog({ manifest, onOk, onClose }: { id: string; manifest: Plug
 
 /** A file without a `// @name` header: the user names it. */
 function NameDialog({ pending, onOk, onClose }: { pending: Pending; onOk: (p: Pending) => void; onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   const [name, setName] = useState(pending.manifest.name)
   const [description, setDescription] = useState('')
   return (

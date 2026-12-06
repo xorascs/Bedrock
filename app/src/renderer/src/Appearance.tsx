@@ -9,6 +9,7 @@ import { FilesSettingsSection } from './FilesSettings'
 import { BrowserSection, CorePluginsSection, HotkeysSettings, Scope, ServerSection, SnippetsSection, SpellcheckSection, UpdatesSection } from './Settings'
 import { formatDate } from './templates'
 import { THEMES, themeCss, themePreview, titleBarColours } from './theme'
+import { isAndroid, useBackHandler } from './mobile'
 import type { Vault, VaultSettings } from './vault'
 import { type Lang, LANG, setLanguage, tx } from './i18n.ts'
 
@@ -62,7 +63,10 @@ export function useAppearance() {
     const root = document.documentElement
     const theme = s.theme === 'system' ? (systemDark ? 'dark' : 'light') : s.theme
     root.dataset.theme = theme
-    window.bedrock.setTheme(theme, titleBarColours(s.colours, theme === 'dark'))
+    const barColours = titleBarColours(s.colours, theme === 'dark')
+    window.bedrock.setTheme(theme, barColours)
+    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (metaTheme) metaTheme.content = barColours?.color ?? (theme === 'dark' ? '#18242a' : '#eef2f4')
     root.style.setProperty('--font-text', `${quote(s.textFont)}var(--font-default)`)
     root.style.setProperty('--font-mono', `${quote(s.monoFont)}var(--font-mono-default)`)
     root.style.setProperty('--font-interface', `${quote(s.interfaceFont)}var(--font-default)`)
@@ -160,7 +164,9 @@ function AppearanceSection() {
         <span>{tx("Ограничить ширину строки ")}<Scope /></span>
         <input type="checkbox" checked={s.readableWidth} onChange={(e) => update({ readableWidth: e.target.checked })} />
       </label>
-      <p className="muted modal-note">{tx("Масштаб интерфейса: Ctrl+колесо мыши, Ctrl+= / Ctrl+− / Ctrl+0 (личная).")}</p>
+      {!isAndroid() && (
+        <p className="muted modal-note">{tx("Масштаб интерфейса: Ctrl+колесо мыши, Ctrl+= / Ctrl+− / Ctrl+0 (личная).")}</p>
+      )}
       <datalist id="fonts">{FONTS.map((f) => <option key={f} value={f} />)}</datalist>
       <datalist id="mono-fonts">{MONO.map((f) => <option key={f} value={f} />)}</datalist>
     </>
@@ -174,6 +180,7 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
   const [section, setSection] = useState<Section>(initial ?? 'appearance')
   const [search, setSearch] = useState('')
   const bodyRef = useRef<HTMLDivElement>(null)
+  useBackHandler(true, () => (onClose(), true))
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -192,14 +199,14 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
     }
   }, [search, section])
 
+  const android = isAndroid()
   const sections: [Section, string][] = [
     ['appearance', tx('Внешний вид и редактор')],
     ['server', tx('Сервер')],
     ...(vault ? ([['snippets', tx('CSS-сниппеты')]] as [Section, string][]) : []),
-    ...(commands ? ([['hotkeys', tx('Горячие клавиши')]] as [Section, string][]) : []),
+    ...(commands && !android ? ([['hotkeys', tx('Горячие клавиши')]] as [Section, string][]) : []),
     ...(vault ? ([['plugins', tx('Модули')], ['community', tx('Плагины')], ['obsidian', 'Obsidian']] as [Section, string][]) : []),
-    ['browser', tx('Браузер')],
-    ['updates', tx('Обновления')],
+    ...(!android ? ([['browser', tx('Браузер')], ['updates', tx('Обновления')]] as [Section, string][]) : []),
   ]
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -224,11 +231,15 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
             <>
               <AppearanceSection />
               <EditorSettingsSection />
-              <h3>{tx("Орфография")}</h3>
-              <SpellcheckSection />
+              {!android && (
+                <>
+                  <h3>{tx("Орфография")}</h3>
+                  <SpellcheckSection />
+                </>
+              )}
             </>
           )}
-          {section === 'server' && <ServerSection />}
+          {section === 'server' && <ServerSection vault={vault} />}
           {section === 'snippets' && vault && <SnippetsSection vault={vault} />}
           {section === 'hotkeys' && commands && <HotkeysSettings commands={commands} />}
           {section === 'plugins' && vault && <CorePluginsSection vault={vault} />}
@@ -244,6 +255,7 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
 
 /** Templates, daily and unique notes, files and links: shared settings, the same for everyone in the vault. */
 export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()

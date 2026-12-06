@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#0d7480</color>
+    <color name="colorPrimaryDark">#08464d</color>
+    <color name="colorAccent">#0d7480</color>
+    <color name="bedrock_bg">#f7f9fa</color>
+    <color name="bedrock_bg_side">#eef2f4</color>
+    <color name="bedrock_accent">#0d7480</color>
+    <color name="bedrock_splash_bg">#eef2f4</color>
+</resources>

@@ -20,6 +20,7 @@ import { isPluginOn } from './corePlugins'
 import { type MenuItem as BedrockMenuItem, showContextMenu } from './ContextMenu'
 import { displayName, resolveLink } from './links'
 import { enhance, registerPostProcessor, renderMarkdown } from './markdown'
+import { platformInfo } from './mobile'
 import { notify } from './notice'
 import { makeEl } from './obsidianDom'
 import { iconByName, type PluginApi } from './plugins'
@@ -1816,6 +1817,13 @@ const customIcons = new Map<string, string>()
 export function addIcon(id: string, svgContent: string) {
   customIcons.set(id, svgContent)
 }
+function makeIconSvg(id: string, node: ReturnType<typeof iconByName>): SVGSVGElement {
+  const svg = lucideSvg(node)
+  svg.classList.add('svg-icon', `lucide-${id.replace(/^lucide-/, '')}`)
+  svg.setAttribute('width', '16')
+  svg.setAttribute('height', '16')
+  return svg as SVGSVGElement
+}
 export function getIcon(id: string): SVGSVGElement | null {
   const custom = customIcons.get(id)
   if (custom) {
@@ -1823,15 +1831,21 @@ export function getIcon(id: string): SVGSVGElement | null {
     holder.innerHTML = DOMPurify.sanitize(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="16" height="16" fill="currentColor">${custom}</svg>`, { USE_PROFILES: { svg: true } })
     return holder.firstElementChild as SVGSVGElement | null
   }
-  const svg = lucideSvg(iconByName(id.replace(/^lucide-/, '')))
-  svg.classList.add('svg-icon', `lucide-${id.replace(/^lucide-/, '')}`)
-  svg.setAttribute('width', '16')
-  svg.setAttribute('height', '16')
-  return svg as SVGSVGElement
+  return makeIconSvg(id, iconByName(id))
 }
 export function setIcon(el: HTMLElement, id: string) {
-  const svg = getIcon(id)
-  el.replaceChildren(...(svg ? [svg] : []))
+  if (customIcons.has(id)) {
+    const svg = getIcon(id)
+    el.replaceChildren(...(svg ? [svg] : []))
+    return
+  }
+  const svg = makeIconSvg(
+    id,
+    iconByName(id, (loadedIcon) => {
+      if (el.isConnected && el.firstElementChild === svg) el.replaceChildren(makeIconSvg(id, loadedIcon))
+    }),
+  )
+  el.replaceChildren(svg)
 }
 export const getIconIds = () => [...customIcons.keys()]
 export function setTooltip(el: HTMLElement, tooltip: string) {
@@ -1950,7 +1964,13 @@ export function requestUrl(req: RequestUrlParam | string) {
 }
 export const request = async (req: RequestUrlParam | string) => (await requestUrl(req)).text
 
-export const Platform = { isDesktop: true, isMobile: false, isDesktopApp: true, isMobileApp: false, isIosApp: false, isAndroidApp: false, isPhone: false, isTablet: false, isMacOS: false, isWin: true, isLinux: false, isSafari: false, resourcePathPrefix: 'bedrock-file://vault/' }
+export const Platform = (() => {
+  const info = platformInfo(typeof window !== 'undefined' ? window.bedrock?.platform : undefined, typeof window !== 'undefined' ? window.innerWidth : 1024)
+  return Object.defineProperty(info, 'resourcePathPrefix', {
+    enumerable: true,
+    get: () => (typeof window !== 'undefined' && window.bedrock?.fileUrl ? window.bedrock.fileUrl('') : 'bedrock-file://vault/'),
+  })
+})()
 
 export const apiVersion = '1.8.0'
 const cmpVersion = (a: string, b: string) => {

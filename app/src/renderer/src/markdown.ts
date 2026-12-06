@@ -12,6 +12,7 @@ import { findInlineMath, renderMath } from './math'
 import { createMediaPlayer } from './mediaPlayer'
 import { renderSettings } from './renderSettings'
 import { colorHighlights, embedFrameUrl } from './syntaxExtras'
+import { resolveIcon } from './lucideIcons'
 import { tx } from './i18n.ts'
 
 // breaks: Obsidian keeps single line breaks by default (renderMarkdown follows the "strict line breaks" setting)
@@ -349,7 +350,7 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
           break
         }
       }
-      titleNodes.push(n)
+      titleNodes.push(first.removeChild(n))
     }
     const callout = document.createElement(m[2] ? 'details' : 'div')
     callout.className = 'callout'
@@ -430,11 +431,8 @@ function styleCallouts(callouts: HTMLElement[]) {
     if (color) callout.style.setProperty('--c', color.replace(/,/g, ' '))
     const name = style.getPropertyValue('--callout-icon').trim().replace(/^["']|["']$/g, '').replace(/^lucide-/, '')
     if (!name) continue
-    const pascal = name.replace(/(^|-)([a-z0-9])/g, (_m, _d, c: string) => c.toUpperCase())
-    // shortcut: pulls every lucide icon into the bundle (needed to look one up by name); fine for a desktop app
-    void import('lucide').then((lucide) => {
-      const icon = (lucide as unknown as Record<string, IconNode | undefined>)[pascal]
-      if (icon && Array.isArray(icon)) callout.querySelector('.callout-title > svg')?.replaceWith(calloutIcon(icon))
+    void resolveIcon(name).then((icon) => {
+      if (icon && callout.isConnected) callout.querySelector('.callout-title > svg')?.replaceWith(calloutIcon(icon))
     })
   }
 }

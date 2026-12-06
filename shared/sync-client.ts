@@ -23,7 +23,8 @@ export class SyncClient {
   /** Called when the server says who we are (`user`, `readOnly`), after each connect. */
   onHello: () => void = () => {}
 
-  private url: string
+  /** The socket's address, or a function that makes one per connect (Android: with a fresh single-use ticket). */
+  private url: string | (() => Promise<string>)
   private ws: WebSocket | null = null
   private pending = new Map<string, Uint8Array[]>()
   private awarenessDirty = false
@@ -34,7 +35,7 @@ export class SyncClient {
   private lastSeen = 0
   private stopped = false
 
-  constructor(url: string, meta: Y.Doc) {
+  constructor(url: string | (() => Promise<string>), meta: Y.Doc) {
     this.url = url
     this.awareness = new awarenessProtocol.Awareness(meta)
     // shortcut: the server drops a client's presence when its socket closes, so y-protocols' 15 s renew/expiry timer
@@ -71,7 +72,22 @@ export class SyncClient {
   connect() {
     if (this.stopped) return
     this.setStatus('connecting')
-    const ws = new WebSocket(this.url)
+    if (typeof this.url === 'string') return this.open(this.url)
+    this.url().then(
+      (url) => !this.stopped && !this.ws && this.open(url),
+      () => (this.setStatus('offline'), this.retry()), // no ticket (offline, signed out): try again later
+    )
+  }
+
+  /** Connects again after stop() (Android: the app came back from the background). */
+  resume() {
+    if (!this.stopped) return
+    this.stopped = false
+    this.connect()
+  }
+
+  private open(url: string) {
+    const ws = new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     ws.onopen = () => {
@@ -101,6 +117,7 @@ export class SyncClient {
     this.stopped = true
     clearTimeout(this.retryTimer)
     clearInterval(this.pingTimer)
+    this.pingTimer = undefined // connect() starts it again after resume()
     this.flush()
     const ws = this.ws
     this.ws = null
@@ -116,6 +133,10 @@ export class SyncClient {
     const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.awareness.clientID)
     awarenessProtocol.removeAwarenessStates(this.awareness, others, 'remote')
     for (const id of others) this.awareness.meta.delete(id) // so the server's replay of their unchanged state is accepted
+    this.retry()
+  }
+
+  private retry() {
     if (!this.stopped) this.retryTimer = setTimeout(() => this.connect(), Math.min(1000 * 2 ** this.retries++, 10_000))
   }
 

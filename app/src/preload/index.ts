@@ -16,6 +16,10 @@ export type UpdateStatus =
   | { state: 'error'; message: string }
 export type PdfOptions = { pageSize?: 'A3' | 'A4' | 'A5' | 'Legal' | 'Letter' | 'Tabloid'; landscape?: boolean; margins?: 'default' | 'small' | 'none'; scale?: number; showTitle?: boolean }
 export type PdfRequest = { html: string; css: string; title: string; options?: PdfOptions }
+export type SharedFile = { name: string; mimeType: string; uri: string; size: number }
+export type SharedContent = { subject?: string; text?: string; files: SharedFile[] }
+export type VaultExportResult = { cancelled: boolean; exported: number; skipped: number }
+export type VaultImportResult = { cancelled: boolean; imported: number; obsidian: number; skipped: number }
 
 /** Subscribes to an event from the main process; returns the unsubscribe function. */
 function on<T extends unknown[]>(channel: string, callback: (...args: T) => void) {
@@ -26,6 +30,11 @@ function on<T extends unknown[]>(channel: string, callback: (...args: T) => void
 
 /** Everything the window may do with the disk. Paths are vault-relative with '/' separators; notes and attachments only. */
 const api = {
+  /** The sync WebSocket's address for each connect. Desktop: as it is (the main process adds the key as a header);
+   *  Android adds a single-use ticket, since its WebView can't send headers on a WebSocket. */
+  socketUrl: async (url: string): Promise<string> => url,
+  /** Download every colleague's attachment now? Desktop: yes; a phone: per its setting (Wi-Fi only by default). */
+  autoDownload: async (): Promise<boolean> => true,
   /** Call first in every window: vault IPC works only for the vault the window loaded. */
   getConfig: (): Promise<Config | null> => ipcRenderer.invoke('config:get'),
   /** Resolves to an error message, or null when saved. */
@@ -70,6 +79,8 @@ const api = {
   reveal: (path: string): Promise<void> => ipcRenderer.invoke('vault:reveal', path),
   openExternal: (path: string): Promise<void> => ipcRenderer.invoke('vault:open-external', path),
   onChanged: (callback: (path: string) => void) => on('vault:changed', callback),
+  /** Address of a vault file for <img>, <audio>, PDF.js… (main serves bedrock-file:; Android maps it to its WebView's files). */
+  fileUrl: (path: string) => `bedrock-file://vault/${path.split('/').map(encodeURIComponent).join('/')}`,
 
   /** The vault's .obsidian/ folder (paths relative to it; main/obsidianPaths.ts decides what is allowed). */
   obsidian: {
@@ -95,6 +106,22 @@ const api = {
   /** The window waits for `closeNow` (or 2 s) before closing or switching vault, so pending saves can finish. */
   onClosing: (callback: () => void) => on('app:closing', callback),
   closeNow: () => ipcRenderer.send('app:closed'),
+  /** The app is back after onClosing without being closed (Android: back from the background); never on desktop. */
+  onResume: (_callback: () => void) => () => {},
+  /** Android system Back button / gesture; never fires on desktop. */
+  onBackButton: (_callback: () => void) => () => {},
+  /** Sends the Android app to the background when Back has nothing left to close. */
+  minimizeApp: () => {},
+  /** Android ACTION_SEND / ACTION_SEND_MULTIPLE shares (text, URLs, images, PDFs); never fires on desktop. */
+  onShare: (_callback: (share: SharedContent) => void) => () => {},
+  /** Reads bytes of a shared temporary file on Android; null on desktop. */
+  readSharedFile: async (_uri: string): Promise<Uint8Array | null> => null,
+  /** Clears cached temporary files from Android Share intents. */
+  clearShareCache: async (): Promise<void> => {},
+  /** Exports the active vault (and .obsidian/) to a user-picked SAF folder on Android. */
+  exportVault: async (): Promise<VaultExportResult> => ({ cancelled: true, exported: 0, skipped: 0 }),
+  /** Imports notes, attachments and allowed .obsidian/ files from a user-picked SAF folder on Android. */
+  importVault: async (_allFileTypes?: boolean): Promise<VaultImportResult> => ({ cancelled: true, imported: 0, obsidian: 0, skipped: 0 }),
 
   /** Personal settings of this computer (spellcheck languages, update address…); `languages`: what the spellchecker offers. */
   /** Reloads this window from scratch (no cache). */
@@ -132,7 +159,7 @@ const api = {
   /** x-success / x-error of a bedrock:// link (another program's address). */
   openCallback: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-callback', url),
 
-  /** Custom title bar. */
+  /** Custom title bar ('win32', 'darwin'…); the Android app's bridge says 'android'. */
   platform: process.platform,
   /** Repaints the Windows caption buttons in the theme's colours ('#rrggbb'). */
   setTheme: (theme: 'light' | 'dark', colors?: { color: string; symbolColor: string }) => ipcRenderer.send('window:theme', theme, colors),

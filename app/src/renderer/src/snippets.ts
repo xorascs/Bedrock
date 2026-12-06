@@ -1,26 +1,35 @@
-// CSS snippets: shared in the vault (meta map 'snippets': name → css), each turned on personally (localStorage).
+// CSS snippets: shared in the vault (meta map 'snippets': name → css), each turned on personally per vault (localStorage).
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { Vault } from './vault'
 
-const KEY = 'bedrock.snippets.enabled' // shortcut: one set of names for all vaults; key it by vault if names start to clash
+const LEGACY_KEY = 'bedrock.snippets.enabled'
+const storageKey = (vaultId: string) => `bedrock.snippets.enabled.${vaultId}`
 const listeners = new Set<() => void>()
-let enabledCache: string | null = null
+const enabledCache = new Map<string, string>()
 
-const enabledJson = () => (enabledCache ??= localStorage.getItem(KEY) ?? '[]')
-export function enabledSnippets(): string[] {
+function enabledJson(vaultId: string): string {
+  const cached = enabledCache.get(vaultId)
+  if (cached !== undefined) return cached
+  const raw = localStorage.getItem(storageKey(vaultId)) ?? localStorage.getItem(LEGACY_KEY) ?? '[]'
+  enabledCache.set(vaultId, raw)
+  return raw
+}
+
+export function enabledSnippets(vaultId: string): string[] {
   try {
-    const list = JSON.parse(enabledJson())
+    const list = JSON.parse(enabledJson(vaultId))
     return Array.isArray(list) ? list.filter((n) => typeof n === 'string') : []
   } catch {
     return []
   }
 }
 
-export function setSnippetEnabled(name: string, on: boolean) {
-  const next = enabledSnippets().filter((n) => n !== name)
+export function setSnippetEnabled(vaultId: string, name: string, on: boolean) {
+  const next = enabledSnippets(vaultId).filter((n) => n !== name)
   if (on) next.push(name)
-  enabledCache = JSON.stringify(next)
-  localStorage.setItem(KEY, enabledCache)
+  const json = JSON.stringify(next)
+  enabledCache.set(vaultId, json)
+  localStorage.setItem(storageKey(vaultId), json)
   for (const l of listeners) l()
 }
 
@@ -39,12 +48,15 @@ export function useSnippetMap(vault: Vault): Record<string, string> {
   return useMemo(() => JSON.parse(json), [json])
 }
 
-export function useEnabledSnippets(): string[] {
-  const json = useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), enabledJson)
-  return useMemo(() => enabledSnippets(), [json])
+export function useEnabledSnippets(vaultId: string): string[] {
+  const json = useSyncExternalStore(
+    (l) => (listeners.add(l), () => void listeners.delete(l)),
+    () => enabledJson(vaultId),
+  )
+  return useMemo(() => enabledSnippets(vaultId), [vaultId, json])
 }
 
-/** Renames a snippet for everyone; keeps it on for this user. Returns false when the name is taken or empty. */
+/** Renames a snippet for everyone; keeps it on for this user in this vault. Returns false when taken or empty. */
 export function renameSnippet(vault: Vault, from: string, to: string): boolean {
   const map = snippetMap(vault)
   to = to.trim()
@@ -53,9 +65,9 @@ export function renameSnippet(vault: Vault, from: string, to: string): boolean {
     map.set(to, map.get(from)!)
     map.delete(from)
   })
-  if (enabledSnippets().includes(from)) {
-    setSnippetEnabled(from, false)
-    setSnippetEnabled(to, true)
+  if (enabledSnippets(vault.vaultId).includes(from)) {
+    setSnippetEnabled(vault.vaultId, from, false)
+    setSnippetEnabled(vault.vaultId, to, true)
   }
   return true
 }
@@ -63,7 +75,7 @@ export function renameSnippet(vault: Vault, from: string, to: string): boolean {
 /** Injects the enabled snippets as <style> elements, live; call once near the root of a window with a vault. */
 export function useSnippets(vault: Vault) {
   const snippets = useSnippetMap(vault)
-  const enabled = useEnabledSnippets()
+  const enabled = useEnabledSnippets(vault.vaultId)
   useEffect(() => {
     const styles = enabled.filter((n) => n in snippets).map((name) => {
       const el = document.createElement('style')

@@ -6,6 +6,12 @@ import { isPublished, serveSite, Site } from '../src/site.ts'
 
 test('frontmatter, links and tags read like Obsidian', () => {
   assert.deepEqual(parseYaml('publish: true\ntags:\n  - a\n  - b\naliases: [x, "y"]\nn: 3\nempty:\n'), { publish: true, tags: ['a', 'b'], aliases: ['x', 'y'], n: 3, empty: null })
+  assert.deepEqual(
+    parseYaml('meta:\n  author: Alice\n  flags: [1, 2]\nsummary: |\n  line 1\n  line 2\nfolded: >\n  hello\n  world\nbase: &ref shared\ncopy: *ref\n'),
+    { meta: { author: 'Alice', flags: [1, 2] }, summary: 'line 1\nline 2\n', folded: 'hello world\n', base: 'shared', copy: 'shared' },
+  )
+  assert.deepEqual(parseYaml('broken: [1, 2'), {})
+  assert.deepEqual(parseYaml('- not\n- a map\n'), {})
   const resolve = linkResolver(['A/Note.md', 'Note.md', 'img/pic.png'])
   assert.equal(resolve('Note'), 'Note.md')
   assert.equal(resolve('a/note'), 'A/Note.md')

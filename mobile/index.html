@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#eef2f4" />
+    <style>
+      html, body { margin: 0; background: #f7f9fa; color: #1f3038; }
+      @media (prefers-color-scheme: dark) { html, body { background: #131d22; color: #e6edf0; } }
+    </style>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval';style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: http: https: bedrock-file:; img-src 'self' data: https: bedrock-file:; media-src 'self' bedrock-file:; frame-src bedrock-file: https:; object-src bedrock-file:"
+    />
+    <title>Bedrock</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

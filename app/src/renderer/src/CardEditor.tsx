@@ -1,45 +1,43 @@
-import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import { useEffect, useRef } from 'react'
+import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import type { Awareness } from 'y-protocols/awareness'
+import * as Y from 'yjs'
 import { highlightStyle } from './Editor'
 import { obsidianSyntax } from './livePreview'
 
-/** A small Markdown editor for a canvas text card: CodeMirror with the editor's highlighting, Esc leaves. */
-export function CardEditor({ value, onChange, onDone, hint }: { value: string; onChange: (text: string) => void; onDone: () => void; hint?: string }) {
+/** A small Markdown editor for a canvas text card: CodeMirror bound to the card's own Y.Text so concurrent edits merge. */
+export function CardEditor({ ytext, awareness, onDone, hint }: { ytext: Y.Text; awareness: Awareness; onDone: () => void; hint?: string }) {
   const el = useRef<HTMLDivElement>(null)
-  const latest = useRef({ onChange, onDone })
-  latest.current = { onChange, onDone }
-  const view = useRef<EditorView | null>(null)
+  const latest = useRef({ onDone })
+  latest.current = { onDone }
 
   useEffect(() => {
+    const undoManager = new Y.UndoManager(ytext)
     const v = new EditorView({
       parent: el.current!,
-      doc: value,
+      doc: ytext.toString(),
       extensions: [
-        history(),
-        keymap.of([{ key: 'Escape', run: () => (latest.current.onDone(), true) }, indentWithTab, ...historyKeymap, ...defaultKeymap]),
+        yCollab(ytext, awareness, { undoManager }),
+        keymap.of([{ key: 'Escape', run: () => (latest.current.onDone(), true) }, indentWithTab, ...yUndoManagerKeymap, ...defaultKeymap]),
         markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [obsidianSyntax] }),
         syntaxHighlighting(highlightStyle),
         EditorView.lineWrapping,
         placeholder(hint ?? ''),
-        EditorView.updateListener.of((u) => u.docChanged && latest.current.onChange(u.state.doc.toString())),
-        EditorView.domEventHandlers({ blur: (_e, v) => void setTimeout(() => !v.hasFocus && latest.current.onDone()) }),
+        EditorView.domEventHandlers({ blur: (_e, view) => void setTimeout(() => !view.hasFocus && latest.current.onDone()) }),
       ],
     })
-    view.current = v
     v.focus()
     v.dispatch({ selection: { anchor: v.state.doc.length } })
-    return () => v.destroy()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // a colleague changed the card while it is open: take their text unless it is ours
-  useEffect(() => {
-    const v = view.current
-    if (v && v.state.doc.toString() !== value) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: value } })
-  }, [value])
+    return () => {
+      v.destroy()
+      undoManager.destroy()
+    }
+  }, [ytext, awareness, hint])
 
   return <div className="cv-editor cv-cm" ref={el} />
 }

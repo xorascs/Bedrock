@@ -3,7 +3,7 @@ import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Glo
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, colorOf, newId, type Side, sortedNodes } from '../../../../shared/canvas.ts'
+import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, cardText, colorOf, ensureCardText, newId, nodeText, setCardText, type Side, sortedNodes } from '../../../../shared/canvas.ts'
 import { BaseFile } from './BaseView'
 import { CardEditor } from './CardEditor'
 import { Editor } from './Editor'
@@ -12,7 +12,8 @@ import { vaultLinkHost } from './linkHost'
 import type { LinkHost } from './livePreview'
 import { parseBase } from './bases/base'
 import './canvas-extra.css'
-import { type Align, align, arrange, bounds, type Box, distribute, type Positions, snap } from './canvasLayout'
+import { type Align, align, arrange, bounds, type Box, distribute, pinchViewport, type Positions, snap } from './canvasLayout'
+import { isAndroid } from './mobile'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
@@ -78,6 +79,10 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [edgeSel, setEdgeSel] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null) // node (text / group label) or edge (label) being typed in
+  const startEditing = (targetId: string | null) => {
+    if (targetId && !ro) ensureCardText(doc, targetId)
+    setEditing(targetId)
+  }
   const [pick, setPick] = useState<Pick | null>(null)
   const [popover, setPopover] = useState<Popover>(null)
   const [settings, setSettings] = useSettings()
@@ -85,6 +90,10 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const [ro, setRo] = useState(() => localStorage.getItem(roKey) === '1')
   const space = useRef(false)
   const drag = useRef<Drag | null>(null)
+  const touchPts = useRef(new Map<number, Point>())
+  const pinch = useRef<{ ids: [number, number]; a0: Point; b0: Point; from: Viewport } | null>(null)
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const longPressStart = useRef<Point | null>(null)
   const [, redraw] = useReducer((n: number) => n + 1, 0)
 
   const ownPath = vault.entry(id)?.path ?? ''
@@ -195,8 +204,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     return nid
   }
   const addText = (at: Point) => {
-    const nid = addNode({ type: 'text', text: '', x: Math.round(at.x - 125), y: Math.round(at.y - 30), width: 250, height: 60 })
-    setEditing(nid)
+    const nid = addNode({ type: 'text', x: Math.round(at.x - 125), y: Math.round(at.y - 30), width: 250, height: 60 })
+    startEditing(nid)
   }
   const addFile = (path: string, at: Point) => addNode({ type: 'file', file: path, x: Math.round(at.x - 200), y: Math.round(at.y - 150), width: 400, height: 300 })
   const addWeb = (raw: string) => {
@@ -316,7 +325,12 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       for (const n of [...src].sort((a, b) => (a.z ?? 0) - (b.z ?? 0))) {
         const nid = newId()
         ids.set(n.id, nid)
-        nodes.set(nid, { ...n, id: nid, z: ++z })
+        const { text: _t, ...rest } = n
+        nodes.set(nid, { ...rest, id: nid, z: ++z })
+        if (n.type === 'text') {
+          const txt = nodeText(doc, n)
+          if (txt) setCardText(doc, nid, txt)
+        }
       }
       for (const e of [...edges.values()]) {
         if (!ids.has(e.fromNode) || !ids.has(e.toNode)) continue
@@ -329,7 +343,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
 
   /** A text card becomes a note next to the canvas (named by its first line) and the card shows that note. */
   const toNote = (n: CanvasNode) => {
-    const text = n.text ?? ''
+    const text = nodeText(doc, n)
     const nid = vault.newNote(folder)
     vault.replaceText(nid, text)
     const title = text
@@ -392,7 +406,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       },
     ]
   }
-  const nodeMenu = (e: React.MouseEvent, n: CanvasNode) => {
+  const nodeMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void }, n: CanvasNode) => {
     let sel = selected
     if (!sel.has(n.id)) {
       sel = new Set([n.id])
@@ -400,7 +414,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       setEdgeSel(null)
     }
     const items: MenuItem[] = []
-    if (n.type === 'text' && !ro) items.push({ label: tx('Изменить'), icon: Pencil, run: () => setEditing(n.id) }, { label: tx('Превратить в заметку'), icon: FilePlus, run: () => toNote(n) })
+    if (n.type === 'text' && !ro) items.push({ label: tx('Изменить'), icon: Pencil, run: () => startEditing(n.id) }, { label: tx('Превратить в заметку'), icon: FilePlus, run: () => toNote(n) })
     if (n.type === 'file' && n.file) {
       items.push({ label: tx('Открыть'), icon: ExternalLink, run: () => openNode(n) })
       if (!ro && n.file.endsWith('.md')) items.push({ label: tx('Сузить до заголовка или блока…'), run: () => narrow(n) })
@@ -433,7 +447,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (!ro) items.push({ separator: true }, { label: tx('Удалить'), icon: Trash2, danger: true, hotkey: 'Delete', run: () => removeIds(sel) })
     showContextMenu(e, items.filter((x, i) => !('separator' in x) || i > 0))
   }
-  const edgeMenu = (e: React.MouseEvent, edge: CanvasEdge) => {
+  const edgeMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void }, edge: CanvasEdge) => {
     const from = nodes.get(edge.fromNode), to = nodes.get(edge.toNode)
     const items: MenuItem[] = []
     if (!ro) {
@@ -451,13 +465,12 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         { separator: true },
       )
     }
-    if (from) items.push({ label: tx("Перейти к «{0}»", nodeTitle(from)), run: () => zoomTo([from]) })
-    if (to) items.push({ label: tx("Перейти к «{0}»", nodeTitle(to)), run: () => zoomTo([to]) })
+    if (from) items.push({ label: tx("Перейти к «{0}»", nodeTitle(doc, from)), run: () => zoomTo([from]) })
+    if (to) items.push({ label: tx("Перейти к «{0}»", nodeTitle(doc, to)), run: () => zoomTo([to]) })
     if (!ro) items.push({ separator: true }, { label: tx('Удалить связь'), icon: Trash2, danger: true, run: () => removeIds(new Set(), edge.id) })
     showContextMenu(e, items)
   }
-  const onContextMenu = (e: React.MouseEvent) => {
-    const t = e.target as HTMLElement
+  const openCanvasMenu = (t: HTMLElement, atPos: { clientX: number; clientY: number; preventDefault?: () => void }) => {
     if (t.closest('textarea, input, select, .cv-toolbar, .cv-popover')) return
     const nodeEl = t.closest<HTMLElement>('[data-node]')
     const edgeEl = t.closest<SVGElement | HTMLElement>('[data-edge]')
@@ -466,16 +479,17 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       if (!edge) return
       setEdgeSel(edge.id)
       setSelected(new Set())
-      return edgeMenu(e, edge)
+      return edgeMenu(atPos, edge)
     }
     const n = nodeEl ? nodes.get(nodeEl.dataset.node!) : undefined
-    if (n) return nodeMenu(e, n)
-    const at = toWorld(e.clientX, e.clientY)
-    showContextMenu(e, [
+    if (n) return nodeMenu(atPos, n)
+    const at = toWorld(atPos.clientX, atPos.clientY)
+    showContextMenu(atPos, [
       ...(ro ? [] : [{ label: tx('Текстовая карточка здесь'), icon: StickyNote, run: () => addText(at) }, { separator: true } as const]),
       { label: tx('Показать всё'), hotkey: 'Shift+1', run: fit },
     ])
   }
+  const onContextMenu = (e: React.MouseEvent) => openCanvasMenu(e.target as HTMLElement, e)
   const menuAt = (e: React.MouseEvent, items: MenuItem[]) => {
     const r = e.currentTarget.getBoundingClientRect()
     showContextMenu({ clientX: r.left, clientY: r.bottom + 6 }, items)
@@ -495,9 +509,12 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     for (const n of sortedNodes(doc)) {
       if (n.type === 'file' && n.file) add(`f:${n.file}`, displayName(n.file) + (n.subpath ?? ''), FileText, () => openNode(n))
       if (n.type === 'link' && n.url) add(`u:${n.url}`, n.url, Globe, () => window.open(n.url))
-      if (n.type === 'text' && n.text) {
-        for (const t of linkTargets(n.text)) add(`l:${t}`, t, Link2, () => open(t))
-        for (const m of n.text.matchAll(/https?:\/\/[^\s<>()[\]"']+/g)) add(`u:${m[0]}`, m[0], Globe, () => window.open(m[0]))
+      if (n.type === 'text') {
+        const txt = nodeText(doc, n)
+        if (txt) {
+          for (const t of linkTargets(txt)) add(`l:${t}`, t, Link2, () => open(t))
+          for (const m of txt.matchAll(/https?:\/\/[^\s<>()[\]"']+/g)) add(`u:${m[0]}`, m[0], Globe, () => window.open(m[0]))
+        }
       }
     }
     return items.length ? items : [{ label: tx('Ссылок нет'), disabled: true, run: () => {} }]
@@ -533,12 +550,67 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     }
   }
 
-  // --- pointer ---
+  // --- pointer (mouse + touch pinch-zoom / pan / long-press) ---
+  const cancelLongPress = () => {
+    clearTimeout(longPressTimer.current)
+    longPressTimer.current = undefined
+    longPressStart.current = null
+  }
+  const localPt = (clientX: number, clientY: number): Point => {
+    const r = box.current!.getBoundingClientRect()
+    return { x: clientX - r.left, y: clientY - r.top }
+  }
   const onPointerDown = (e: ReactPointerEvent) => {
     const t = e.target as HTMLElement
     if (e.button === 2 || t.closest('.cv-toolbar, .cv-popover, .cv-cm, .cv-file-edit, textarea, input, select, button, a, audio, video, iframe, webview')) return
     box.current!.focus({ preventScroll: true })
     setPopover(null)
+
+    if (e.pointerType === 'touch') {
+      touchPts.current.set(e.pointerId, localPt(e.clientX, e.clientY))
+      if (touchPts.current.size >= 2) {
+        cancelLongPress()
+        drag.current = null
+        const entries = [...touchPts.current.entries()]
+        pinch.current = { ids: [entries[0][0], entries[1][0]], a0: entries[0][1], b0: entries[1][1], from: vpRef.current }
+        const onPinchMove = (ev: PointerEvent) => {
+          if (!touchPts.current.has(ev.pointerId)) return
+          touchPts.current.set(ev.pointerId, localPt(ev.clientX, ev.clientY))
+          const pin = pinch.current
+          if (!pin) return
+          const a1 = touchPts.current.get(pin.ids[0])
+          const b1 = touchPts.current.get(pin.ids[1])
+          if (a1 && b1) setVp(pinchViewport(pin.from, pin.a0, pin.b0, a1, b1))
+        }
+        const onPinchUp = (ev: PointerEvent) => {
+          touchPts.current.delete(ev.pointerId)
+          if (touchPts.current.size < 2) {
+            pinch.current = null
+            if (touchPts.current.size === 0) {
+              removeEventListener('pointermove', onPinchMove)
+              removeEventListener('pointerup', onPinchUp)
+              removeEventListener('pointercancel', onPinchUp)
+            }
+          }
+        }
+        addEventListener('pointermove', onPinchMove)
+        addEventListener('pointerup', onPinchUp)
+        addEventListener('pointercancel', onPinchUp)
+        return
+      }
+      // Single touch: long-press opens the node/edge/canvas action sheet.
+      longPressStart.current = { x: e.clientX, y: e.clientY }
+      const targetEl = t
+      const cx = e.clientX, cy = e.clientY
+      clearTimeout(longPressTimer.current)
+      longPressTimer.current = setTimeout(() => {
+        if (!longPressStart.current || pinch.current) return
+        cancelLongPress()
+        drag.current = null
+        openCanvasMenu(targetEl, { clientX: cx, clientY: cy })
+      }, 500)
+    }
+
     const p = toWorld(e.clientX, e.clientY)
     const nodeEl = t.closest<HTMLElement>('[data-node]')
     const edgeEl = t.closest<SVGElement>('[data-edge]')
@@ -579,13 +651,30 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: true }
     }
     // Window listeners rather than pointer capture: capture would retarget the click / double-click that follows.
+    const pointerId = e.pointerId
     const up = (ev: PointerEvent) => {
-      removeEventListener('pointermove', dragMove)
+      if (ev.pointerType === 'touch') touchPts.current.delete(ev.pointerId)
+      if (ev.pointerId !== pointerId) return
+      cancelLongPress()
+      removeEventListener('pointermove', onSingleMove)
       removeEventListener('pointerup', up)
+      removeEventListener('pointercancel', up)
       dragEnd(ev)
     }
-    addEventListener('pointermove', dragMove)
+    const onSingleMove = (ev: PointerEvent) => {
+      if (ev.pointerType === 'touch' && touchPts.current.has(ev.pointerId)) {
+        touchPts.current.set(ev.pointerId, localPt(ev.clientX, ev.clientY))
+      }
+      if (pinch.current || ev.pointerId !== pointerId) return
+      if (longPressStart.current && Math.hypot(ev.clientX - longPressStart.current.x, ev.clientY - longPressStart.current.y) > 8) {
+        cancelLongPress()
+      }
+      if (ev.pointerType === 'touch' && longPressStart.current) return // wait until movement exceeds slop so long-press doesn't nudge cards
+      dragMove(ev)
+    }
+    addEventListener('pointermove', onSingleMove)
     addEventListener('pointerup', up)
+    addEventListener('pointercancel', up)
   }
 
   const snapping = () => !space.current && (settings.snapGrid || settings.snapObjects)
@@ -659,9 +748,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         if (!to && Math.hypot(d.at.x - anchor(from, d.side).x, d.at.y - anchor(from, d.side).y) > 30) {
           // dropped on empty space: a new card there, as in Obsidian
           const nid = newId()
-          to = { id: nid, type: 'text', text: '', x: Math.round(d.at.x - 125), y: Math.round(d.at.y - 30), width: 250, height: 60, z: maxZ() + 1 }
+          to = { id: nid, type: 'text', x: Math.round(d.at.x - 125), y: Math.round(d.at.y - 30), width: 250, height: 60, z: maxZ() + 1 }
           nodes.set(nid, to)
-          setEditing(nid)
+          startEditing(nid)
         }
         if (to) {
           const eid = newId()
@@ -682,7 +771,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const n = nodes.get(nodeEl.dataset.node!)!
     if (n.type === 'file' && !ro && n.file?.endsWith('.md') && !n.subpath && vault.resolve(n.file)) setEditing(n.id)
     else if (n.type === 'file') openNode(n)
-    else if (!ro && (n.type === 'text' || (n.type === 'group' && t.closest('.cv-group-label')))) setEditing(n.id)
+    else if (!ro && (n.type === 'text' || (n.type === 'group' && t.closest('.cv-group-label')))) startEditing(n.id)
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -711,7 +800,13 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const copyOf = (ids: Set<string>) => {
     const list = withGroupContents(nodes, ids)
     const inside = new Set(list.map((n) => n.id))
-    return { nodes: list.map(({ z: _z, ...n }) => n), edges: [...edges.values()].filter((e) => inside.has(e.fromNode) && inside.has(e.toNode)) }
+    return {
+      nodes: list.map((node) => {
+        const { z: _z, text: _t, ...rest } = node
+        return node.type === 'text' ? { ...rest, text: nodeText(doc, node) } : rest
+      }),
+      edges: [...edges.values()].filter((e) => inside.has(e.fromNode) && inside.has(e.toNode)),
+    }
   }
   /** Ctrl+V: copied cards (JSON Canvas) at the centre of the view, a web address as a web card, other text as a text card. */
   const paste = (text: string) => {
@@ -733,7 +828,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         for (const n of src) {
           const nid = newId()
           ids.set(n.id, nid)
-          nodes.set(nid, clean({ ...n, id: nid, x: n.x + dx, y: n.y + dy, z: ++z }))
+          const { text: cardTxt, ...rest } = n
+          nodes.set(nid, clean({ ...rest, id: nid, x: n.x + dx, y: n.y + dy, z: ++z }))
+          if (n.type === 'text' && typeof cardTxt === 'string' && cardTxt) setCardText(doc, nid, cardTxt)
         }
         for (const e of data!.edges ?? []) {
           if (!ids.has(e.fromNode) || !ids.has(e.toNode)) continue
@@ -747,8 +844,14 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const t = text.trim()
     if (!t) return
     if (/^https?:\/\/\S+$/i.test(t)) return addWeb(t)
-    const nid = addNode({ type: 'text', text: t, x: Math.round(c.x - 125), y: Math.round(c.y - 30), width: 250, height: 60 })
+    const nid = newId()
+    undo.stopCapturing()
+    doc.transact(() => {
+      nodes.set(nid, { id: nid, type: 'text', x: Math.round(c.x - 125), y: Math.round(c.y - 30), width: 250, height: 60, z: maxZ() + 1 })
+      setCardText(doc, nid, t)
+    })
     setSelected(new Set([nid]))
+    setEdgeSel(null)
   }
 
   // Notes from the file tree and files from the computer become file cards.
@@ -830,10 +933,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
               ))}
             {n.type === 'text' &&
               (editing === n.id && !ro ? (
-                // shortcut: two people typing in the same card at once - the last one wins; per-card Y.Text if that bites
-                <CardEditor value={n.text ?? ''} onChange={(text) => update(n.id, { text })} onDone={() => setEditing(null)} hint={tx('Markdown, [[ссылки]]…')} />
+                <CardEditor key={n.id} ytext={cardText(doc, n.id)} awareness={awareness} onDone={() => setEditing(null)} hint={tx('Markdown, [[ссылки]]…')} />
               ) : (
-                <Markdown text={n.text ?? ''} embed={embed} />
+                <Markdown text={nodeText(doc, n)} embed={embed} />
               ))}
             {n.type === 'file' && editing === n.id && !ro && vault.resolve(n.file ?? '') ? (
               <NoteCardEditor fid={vault.resolve(n.file ?? '')!} vault={vault} host={host} onDone={() => setEditing(null)} />
@@ -899,6 +1001,11 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             <label className="cv-swatch cv-hex" title={tx("Свой цвет")} aria-label={tx("Свой цвет")}>
               <input type="color" value={hexOf([...selected].map((s) => nodes.get(s)?.color)[0] ?? (edgeSel ? edges.get(edgeSel)?.color : undefined))} onChange={(e) => setColor(e.target.value)} />
             </label>
+            {selected.size === 1 && (() => {
+              const solo = nodes.get([...selected][0])
+              if (!solo || (solo.type !== 'text' && solo.type !== 'group' && !(solo.type === 'file' && solo.file?.endsWith('.md')))) return null
+              return <button title={tx('Изменить')} aria-label={tx('Изменить')} onClick={() => startEditing(solo.id)}><Icon icon={Pencil} /></button>
+            })()}
             {selected.size > 1 && <button title={tx("Выровнять и расположить")} aria-label={tx("Выровнять и расположить")} onClick={(e) => menuAt(e, arrangeMenu(selected))}><Icon icon={LayoutDashboard} /></button>}
             <button title={tx("Удалить (Delete)")} aria-label={tx("Удалить")} onClick={removeSelected}><Icon icon={Trash2} /></button>
           </>
@@ -925,7 +1032,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       </div>
 
       {popover === 'web' && <WebPopover onAdd={addWeb} />}
-      {popover === 'find' && <FindPopover nodes={list} vault={vault} onShow={(n) => (zoomTo([n]), setSelected(new Set([n.id])))} onClose={() => (setPopover(null), box.current?.focus())} />}
+      {popover === 'find' && <FindPopover doc={doc} nodes={list} vault={vault} onShow={(n) => (zoomTo([n]), setSelected(new Set([n.id])))} onClose={() => (setPopover(null), box.current?.focus())} />}
       {popover === 'export' && <ExportPopover onExport={(o) => void exportPng(o)} />}
       {popover === 'settings' && (
         <div className="cv-popover">
@@ -1037,15 +1144,45 @@ function BaseCard({ id, vault, view, open, openFile, setSubpath }: { id: string;
   )
 }
 
-/** A web page card: the page in a locked-down <webview> (usable when the card is the only one selected). */
+/** A web page card: Electron <webview> on desktop; Frost-and-slate preview + Chrome Custom Tabs on Android. */
 function WebCard({ url }: { url: string }) {
   const ok = /^https?:\/\//i.test(url)
+  const host = (() => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '')
+    } catch {
+      return url
+    }
+  })()
+  const openUrl = () => void (isAndroid() ? window.bedrock.openInBrowser(url) : window.open(url))
+  if (isAndroid()) {
+    return (
+      <>
+        <div className="cv-web-head">
+          <Icon icon={Globe} size={13} />
+          <span className="cv-web-url" title={url}>{host}</span>
+        </div>
+        {ok ? (
+          <div className="cv-web-mobile cv-nodrag">
+            <span className="cv-web-mobile-icon"><Icon icon={Globe} size={22} /></span>
+            <div className="cv-web-mobile-host">{host}</div>
+            <div className="cv-web-mobile-url muted">{url}</div>
+            <button type="button" className="btn-primary" onClick={openUrl}>
+              <Icon icon={ExternalLink} size={15} /> {tx('Открыть в браузере')}
+            </button>
+          </div>
+        ) : (
+          <div className="cv-missing">{tx("Неверный адрес")}</div>
+        )}
+      </>
+    )
+  }
   return (
     <>
       <div className="cv-web-head">
         <Icon icon={Globe} size={13} />
         <span className="cv-web-url" title={url}>{url}</span>
-        <button onClick={() => window.open(url)}>{tx("Открыть в браузере")}</button>
+        <button onClick={openUrl}>{tx("Открыть в браузере")}</button>
       </div>
       {/* <webview>: pages that refuse frames still open; the main process strips its Node and preload */}
       {ok ? <webview className="cv-web-frame" src={url} partition="persist:webviewer" /> : <div className="cv-missing">{tx("Неверный адрес")}</div>}
@@ -1075,8 +1212,8 @@ function Edge({ edge, from, to, selected }: { edge: CanvasEdge; from?: CanvasNod
   )
 }
 
-const nodeTitle = (n: CanvasNode) => {
-  const s = n.type === 'text' ? (n.text ?? '').split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') : n.type === 'file' ? displayName(n.file ?? '') : n.type === 'link' ? n.url : n.label || tx('Группа')
+const nodeTitle = (doc: Y.Doc, n: CanvasNode) => {
+  const s = n.type === 'text' ? nodeText(doc, n).split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') : n.type === 'file' ? displayName(n.file ?? '') : n.type === 'link' ? n.url : n.label || tx('Группа')
   return (s || tx('карточка')).slice(0, 40)
 }
 
@@ -1187,13 +1324,13 @@ function NoteCardEditor({ fid, vault, host, onDone }: { fid: string; vault: Vaul
 }
 
 /** Ctrl+F: cards whose text, file, address or group label match; Enter / arrows go through them. */
-function FindPopover({ nodes, vault, onShow, onClose }: { nodes: CanvasNode[]; vault: Vault; onShow: (n: CanvasNode) => void; onClose: () => void }) {
+function FindPopover({ doc, nodes, vault, onShow, onClose }: { doc: Y.Doc; nodes: CanvasNode[]; vault: Vault; onShow: (n: CanvasNode) => void; onClose: () => void }) {
   const [q, setQ] = useState('')
   const [at, setAt] = useState(-1)
   const query = q.trim().toLowerCase()
   const textOf = (n: CanvasNode) => {
     const fid = n.type === 'file' && n.file?.endsWith('.md') ? vault.resolve(n.file) : undefined
-    return [n.text, n.file, n.url, n.label, fid ? vault.text(fid) : ''].filter(Boolean).join('\n').toLowerCase()
+    return [n.type === 'text' ? nodeText(doc, n) : '', n.file, n.url, n.label, fid ? vault.text(fid) : ''].filter(Boolean).join('\n').toLowerCase()
   }
   const hits = query ? nodes.filter((n) => textOf(n).includes(query)) : []
   const go = (i: number) => {

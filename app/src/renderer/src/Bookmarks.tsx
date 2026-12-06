@@ -7,6 +7,7 @@ import { type MenuItem, showContextMenu } from './ContextMenu'
 import { draggedKeys, InlineInput, revealInExplorer } from './Explorer'
 import { Icon } from './Icon'
 import { displayName, headings } from './links'
+import { isLongPressSuppressed, longPressHandlers } from './mobile'
 import { notify } from './notice'
 import type { Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -114,8 +115,8 @@ export function BookmarksPanel({ vault, onOpenNote, onSearch, ctx }: Props) {
       { label: tx('Ссылку (URL)…'), icon: Link, run: () => setAddingLink(true) },
     ])
 
-  const rowMenu = (e: React.MouseEvent, n: BookmarkNode) => {
-    e.stopPropagation()
+  const rowMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, n: BookmarkNode) => {
+    e.stopPropagation?.()
     const items: MenuItem[] = [
       { label: tx('Переименовать'), icon: Pencil, run: () => setRenaming(n.index) },
       ...(n.b.kind === 'group' ? [{ label: tx('Новая группа внутри'), icon: FolderPlus, run: () => newGroup((n.b as { id: string }).id) }] : []),
@@ -130,6 +131,7 @@ export function BookmarksPanel({ vault, onOpenNote, onSearch, ctx }: Props) {
     const b = n.b
     const text = label(b)
     const group = b.kind === 'group' ? b.id : null
+    const lp = longPressHandlers((pos) => rowMenu(pos, n))
     return (
       <div key={n.index}>
         <div
@@ -141,8 +143,9 @@ export function BookmarksPanel({ vault, onOpenNote, onSearch, ctx }: Props) {
           onDragOver={(e) => accepts(e) && (e.preventDefault(), e.currentTarget.classList.add('drop'))}
           onDragLeave={(e) => e.currentTarget.classList.remove('drop')}
           onDrop={(e) => (e.currentTarget.classList.remove('drop'), drop(e, n))}
-          onClick={() => (group ? toggle(group) : text !== undefined && open(b))}
+          onClick={() => !isLongPressSuppressed() && (group ? toggle(group) : text !== undefined && open(b))}
           onContextMenu={(e) => rowMenu(e, n)}
+          {...lp}
         >
           {group ? (
             <span className={`chevron${collapsed.has(group) ? '' : ' open'}`}><Icon icon={ChevronRight} size={14} /></span>

@@ -4,6 +4,7 @@
 import { EditorView } from '@codemirror/view'
 import { useSyncExternalStore } from 'react'
 import type { AppCtx } from './appContext'
+import { isAndroid, isCommunityPluginSupported } from './mobile'
 import { notify } from './notice'
 import { bindObsidianApi, construct, Editor, editorEditorField, editorInfoField, editorLivePreviewField, MarkdownView, obsidianRequire, type Plugin, type PluginManifest, vaultEvent, WorkspaceLeaf } from './obsidianApi'
 import { installObsidianDom } from './obsidianDom'
@@ -74,6 +75,12 @@ let runtime: { sync: () => void } | null = null
 const running = new Map<string, Running>()
 export const isRunning = (id: string) => running.has(id)
 
+/** Re-scans .obsidian/plugins (used after a manual SAF folder import on Android). */
+export function refreshCommunityPlugins() {
+  bump()
+  runtime?.sync()
+}
+
 /** Runs the enabled community plugins of `vault` (main window) and follows changes; returns the stop function. */
 export function startCommunityPlugins(vault: Vault, vaultId: string, ctx: () => AppCtx, runCommand: (id: string) => boolean): () => void {
   let stopped = false
@@ -106,7 +113,7 @@ export function startCommunityPlugins(vault: Vault, vaultId: string, ctx: () => 
   }
 
   const load = async (item: Installed) => {
-    if (loading.has(item.id) || running.has(item.id) || failed.has(item.id) || !item.manifest) return
+    if (loading.has(item.id) || running.has(item.id) || failed.has(item.id) || !item.manifest || !isCommunityPluginSupported(item.manifest, isAndroid())) return
     loading.add(item.id)
     const dir = `plugins/${item.dir}`
     const ph = hostPlugin(item.id, { name: item.manifest.name, version: item.manifest.version, author: item.manifest.author ?? '' })
@@ -120,7 +127,7 @@ export function startCommunityPlugins(vault: Vault, vaultId: string, ctx: () => 
       url = URL.createObjectURL(new Blob([`export default function (module, exports, require, global, process) {\n${code}\n}`], { type: 'text/javascript' }))
       const mod = (await import(/* @vite-ignore */ url)) as { default: (...args: unknown[]) => void }
       const module = { exports: {} as Record<string, unknown> }
-      mod.default.call(module.exports, module, module.exports, obsidianRequire, window, { platform: 'win32', env: {}, versions: {} })
+      mod.default.call(module.exports, module, module.exports, obsidianRequire, window, { platform: isAndroid() ? 'android' : (window.bedrock?.platform ?? 'win32'), env: {}, versions: {} })
       const Cls = (module.exports.default ?? module.exports) as new (...args: unknown[]) => Plugin
       if (typeof Cls !== 'function') throw new Error(tx('main.js не экспортирует класс плагина'))
       if (stopped || !wanted().has(item.id)) return ph.dispose()

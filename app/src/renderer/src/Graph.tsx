@@ -4,6 +4,7 @@ import { buildGraph, type GraphFilter, type GraphLink, type GraphNode, linkTarge
 import { parseQuery, type SearchNote } from './search'
 import { ChevronRight, Pause, Play, RotateCcw, Settings2, X } from 'lucide'
 import { Icon } from './Icon'
+import { MOBILE_MAX_WIDTH } from './mobile'
 import type { Vault } from './vault'
 import { tx } from './i18n.ts'
 
@@ -49,7 +50,7 @@ function load(key: string): Settings {
 export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; localId?: string; onOpen: (node: GraphNode) => void; compact?: boolean }) {
   const storageKey = localId ? 'bedrock.graph.local' : 'bedrock.graph'
   const [settings, setSettings] = useState(() => load(storageKey))
-  const [panelOpen, setPanelOpen] = useState(!compact)
+  const [panelOpen, setPanelOpen] = useState(() => !compact && (typeof window === 'undefined' || window.innerWidth > MOBILE_MAX_WIDTH))
   const host = useRef<HTMLDivElement>(null)
   const graph = useRef<ForceGraph<Node, GraphLink>>(null)
   const [lapse, setLapse] = useState<Lapse | null>(null)
@@ -162,7 +163,8 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
       .nodePointerAreaPaint((node, paint, ctx) => {
         ctx.fillStyle = paint
         ctx.beginPath()
-        ctx.arc(node.x!, node.y!, radius(node, live.current.settings) + 2, 0, 2 * Math.PI)
+        const extra = matchMedia('(pointer: coarse)').matches ? 8 : 2
+        ctx.arc(node.x!, node.y!, radius(node, live.current.settings) + extra, 0, 2 * Math.PI)
         ctx.fill()
       })
       .onNodeHover((node) => {

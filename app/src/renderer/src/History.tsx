@@ -4,6 +4,7 @@ import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
 import { Icon } from './Icon'
 import { hunks, lineDiff } from './linediff'
+import { useBackHandler } from './mobile'
 import { userStyle, type Vault } from './vault'
 import { LOCALE, tx } from './i18n.ts'
 
@@ -17,6 +18,7 @@ const when = (ms: number) => {
 
 /** "Version history": the file's last changes with their authors, and what each one changed, as in GitHub. */
 export function HistoryDialog({ vault, id, onClose }: { vault: Vault; id: string; onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   const [changes, setChanges] = useState<Change[] | null>(null)
   const [error, setError] = useState('')
   const [picked, setPicked] = useState(0)

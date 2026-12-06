@@ -7,5 +7,6 @@ import './styles.css'
 import './controls.css'
 import './media-player.css'
 import './obsidian-bridge.css'
+import './mobile.css'
 
 createRoot(document.getElementById('root')!).render(<App />)

@@ -5,6 +5,7 @@ import type { Config, VaultInfo } from '../../preload/index.ts'
 import { confirmDialog } from './ConfirmDialog'
 import { DEFAULT_SERVER } from './defaultServer'
 import { Icon } from './Icon'
+import { isAndroid, useBackHandler } from './mobile'
 import { Scope } from './Settings'
 import './settings.css'
 import { tx } from './i18n.ts'
@@ -53,13 +54,16 @@ export function VaultSwitcher() {
 }
 
 export function ManageVaults({ onClose }: { onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   const [vaults, reload] = useVaults()
   const [adding, setAdding] = useState(false)
   const remove = async (v: VaultInfo) => {
     if (
       !(await confirmDialog({
         title: tx('Убрать хранилище?'),
-        message: tx("Убрать «{0}» из списка? Папка {1} и заметки останутся на диске.", v.label, v.vaultPath),
+        message: isAndroid()
+          ? tx('Удалить локальную копию «{0}» с телефона? Данные на сервере останутся.', v.label)
+          : tx("Убрать «{0}» из списка? Папка {1} и заметки останутся на диске.", v.label, v.vaultPath),
         confirmLabel: tx('Убрать'),
         danger: true,
       }))
@@ -101,9 +105,10 @@ export function ManageVaults({ onClose }: { onClose: () => void }) {
 
 /** The same fields as the first-run setup; saving adds the vault and switches to it. */
 function AddVault({ onCancel }: { onCancel: () => void }) {
+  const android = isAndroid()
   const [form, setForm] = useState<Config & { label: string }>({
     label: '',
-    vaultPath: '',
+    vaultPath: android ? 'Память приложения' : '',
     serverUrl: DEFAULT_SERVER,
     vaultId: 'main',
     userName: '',
@@ -126,13 +131,15 @@ function AddVault({ onCancel }: { onCancel: () => void }) {
     <form className="vault-add" onSubmit={save}>
       <h3>{tx("Новое хранилище")}</h3>
       <label>{tx("Название в списке")}<input {...field('label')} placeholder={tx("Как хранилище на сервере")} /></label>
-      <label>
-        {tx("Папка на этом компьютере")}
-        <div className="row">
-          <input {...field('vaultPath')} readOnly required placeholder={tx("Не выбрана")} />
-          <button type="button" className="secondary" onClick={pick}>{tx("Выбрать…")}</button>
-        </div>
-      </label>
+      {!android && (
+        <label>
+          {tx("Папка на этом компьютере")}
+          <div className="row">
+            <input {...field('vaultPath')} readOnly required placeholder={tx("Не выбрана")} />
+            <button type="button" className="secondary" onClick={pick}>{tx("Выбрать…")}</button>
+          </div>
+        </label>
+      )}
       <label>{tx("Сервер")}<input {...field('serverUrl')} required /></label>
       <label>{tx("Хранилище на сервере")}<input {...field('vaultId')} required /></label>
       <label>{tx("Ваше имя")}<input {...field('userName')} required /></label>

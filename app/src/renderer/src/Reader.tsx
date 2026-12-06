@@ -6,6 +6,7 @@ import { getEditorSettings } from './editorSettings'
 import { type EmbedSource, enhance, renderMarkdown } from './markdown'
 import { cssClasses, readFrontmatter, renderProperties, withFrontmatter } from './properties'
 import { onRenderChange, renderSettings } from './renderSettings'
+import { isLongPressSuppressed } from './mobile'
 import { tx } from './i18n.ts'
 
 const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)\]/
@@ -60,6 +61,7 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
     }
 
     el.onclick = (e) => {
+      if (isLongPressSuppressed()) return
       const target = e.target as HTMLElement
       const internal = target.closest<HTMLElement>('a.internal-link')
       if (internal) return open(internal.dataset.target!)

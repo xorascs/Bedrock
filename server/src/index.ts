@@ -16,8 +16,10 @@ import {
 import { handleApi, handleMcp, type Store } from './api.ts'
 import { type AdminUser, authenticate, type DynamicUser, staticGoogleUsers, validateAdminUser } from './auth.ts'
 import { deadBlobHashes } from './blobs.ts'
+import { preflight, withCors } from './cors.ts'
 import { stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
+import { makeTicket, readTicket } from './tickets.ts'
 
 // Free plan allows 100k written rows a day, so edits are written at most this often per document.
 const FLUSH_MS = 10_000
@@ -62,84 +64,91 @@ const BLOB_GC_MS = 60 * 60_000 // throttle GC during active editing (always runs
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
-    const pathname = new URL(req.url).pathname
-    const headers = new Headers(req.headers)
-    headers.delete('X-User') // the object trusts these: only set here, after authentication
-    headers.delete('X-Role')
-    const toVault = (vault: string) => env.VAULT.get(env.VAULT.idFromName(vault)).fetch(new Request(req, { headers }))
-    const adminStub = () => env.VAULT.get(env.VAULT.idFromName(':admin')) // ':' cannot match [\w-] vault routes
-    const lookupUser = async (email: string): Promise<DynamicUser | null> => {
-      const res = await adminStub().fetch(`https://admin/_admin/lookup?email=${encodeURIComponent(email)}`)
-      return res.ok ? ((await res.json()) as DynamicUser) : null
-    }
-
-    // Admin panel API: manage dynamic Google user whitelist (owner only via ADMIN_EMAILS secret).
-    if (pathname === '/admin/users') {
-      const who = await authenticate(req, env, 'USER_', undefined, lookupUser)
-      if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
-      if (!who.isAdmin) return Response.json({ error: 'Forbidden' }, { status: 403 })
-      if (req.method === 'GET') {
-        const dyn = (await (await adminStub().fetch('https://admin/_admin/users')).json()) as AdminUser[]
-        return Response.json({ users: [...staticGoogleUsers(env), ...dyn] })
-      }
-      if (req.method === 'POST') {
-        const check = validateAdminUser(await req.json().catch(() => null))
-        if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
-        await adminStub().fetch('https://admin/_admin/users', { method: 'POST', body: JSON.stringify(check.user) })
-        return Response.json({ ok: true })
-      }
-      if (req.method === 'DELETE') {
-        const email = new URL(req.url).searchParams.get('email')?.trim().toLowerCase() ?? ''
-        if (!email) return Response.json({ error: 'Bad email' }, { status: 400 })
-        await adminStub().fetch(`https://admin/_admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
-        return Response.json({ ok: true })
-      }
-      return new Response('Method not allowed', { status: 405 })
-    }
-
-    // Public site: no key, the object decides what is published.
-    const site = pathname.match(/^\/site\/([\w-]{1,64})(?:\/.*)?$/)
-    if (site) {
-      // Visitors and crawlers must not keep the vault object awake (the Free plan counts its hours): open pages are
-      // kept in Cloudflare's edge cache for their max-age. shortcut: the Cache API works only on a custom domain,
-      // not on *.workers.dev; there "Не показывать в поисковиках" is the protection.
-      const cacheable = req.method === 'GET' && !req.headers.get('Cookie')
-      const cache = (globalThis as unknown as { caches?: { default: Cache } }).caches?.default
-      const hit = cacheable && cache ? await cache.match(req) : undefined
-      if (hit) return hit
-      const res = await toVault(site[1])
-      if (cacheable && cache && res.ok && res.headers.get('Cache-Control')?.startsWith('public')) ctx.waitUntil(cache.put(req, res.clone()))
-      return res
-    }
-
-    // REST API and MCP: API tokens (secrets TOKEN_<name>).
-    const api = pathname.match(/^\/(?:api\/([\w-]{1,64})\/.+|mcp\/([\w-]{1,64}))$/)
-    if (api) {
-      const who = await authenticate(req, env, 'TOKEN_', api[1] ?? api[2])
-      if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } })
-      headers.set('X-User', who.name)
-      if (who.readOnly) headers.set('X-Role', 'ro')
-      return toVault(api[1] ?? api[2])
-    }
-
-    const route = pathname.match(/^\/v\/([\w-]{1,64})(?:\/blob\/([0-9a-f]{64})|\/history\/([\w:-]{1,64})|\/(create)|\/(whoami))?$/)
-    const vault = route?.[1]
-    if (!vault) return new Response('Not found', { status: 404 })
-    // The app checks a sign-in here without waking the vault object.
-    if (route[5]) {
-      const who = await authenticate(req, env, 'USER_', vault, lookupUser)
-      return who ? Response.json(who) : Response.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    if (route[3] && req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
-    if (route[4] && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
-    if (!route[2] && !route[3] && !route[4] && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 })
-    const who = await authenticate(req, env, 'USER_', vault, lookupUser)
-    if (!who) return new Response('Unauthorized', { status: 401 })
-    headers.set('X-User', who.name)
-    if (who.readOnly) headers.set('X-Role', 'ro')
-    return toVault(vault)
+    return preflight(req) ?? withCors(req, await route(req, env, ctx))
   },
 } satisfies ExportedHandler<Env>
+
+async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const pathname = new URL(req.url).pathname
+  const headers = new Headers(req.headers)
+  headers.delete('X-User') // the object trusts these: only set here, after authentication
+  headers.delete('X-Role')
+  const toVault = (vault: string) => env.VAULT.get(env.VAULT.idFromName(vault)).fetch(new Request(req, { headers }))
+  const adminStub = () => env.VAULT.get(env.VAULT.idFromName(':admin')) // ':' cannot match [\w-] vault routes
+  const lookupUser = async (email: string): Promise<DynamicUser | null> => {
+    const res = await adminStub().fetch(`https://admin/_admin/lookup?email=${encodeURIComponent(email)}`)
+    return res.ok ? ((await res.json()) as DynamicUser) : null
+  }
+
+  // Admin panel API: manage dynamic Google user whitelist (owner only via ADMIN_EMAILS secret).
+  if (pathname === '/admin/users') {
+    const who = await authenticate(req, env, 'USER_', undefined, lookupUser)
+    if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!who.isAdmin) return Response.json({ error: 'Forbidden' }, { status: 403 })
+    if (req.method === 'GET') {
+      const dyn = (await (await adminStub().fetch('https://admin/_admin/users')).json()) as AdminUser[]
+      return Response.json({ users: [...staticGoogleUsers(env), ...dyn] })
+    }
+    if (req.method === 'POST') {
+      const check = validateAdminUser(await req.json().catch(() => null))
+      if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
+      await adminStub().fetch('https://admin/_admin/users', { method: 'POST', body: JSON.stringify(check.user) })
+      return Response.json({ ok: true })
+    }
+    if (req.method === 'DELETE') {
+      const email = new URL(req.url).searchParams.get('email')?.trim().toLowerCase() ?? ''
+      if (!email) return Response.json({ error: 'Bad email' }, { status: 400 })
+      await adminStub().fetch(`https://admin/_admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
+      return Response.json({ ok: true })
+    }
+    return new Response('Method not allowed', { status: 405 })
+  }
+
+  // Public site: no key, the object decides what is published.
+  const site = pathname.match(/^\/site\/([\w-]{1,64})(?:\/.*)?$/)
+  if (site) {
+    // Visitors and crawlers must not keep the vault object awake (the Free plan counts its hours): open pages are
+    // kept in Cloudflare's edge cache for their max-age. shortcut: the Cache API works only on a custom domain,
+    // not on *.workers.dev; there "Не показывать в поисковиках" is the protection.
+    const cacheable = req.method === 'GET' && !req.headers.get('Cookie')
+    const cache = (globalThis as unknown as { caches?: { default: Cache } }).caches?.default
+    const hit = cacheable && cache ? await cache.match(req) : undefined
+    if (hit) return hit
+    const res = await toVault(site[1])
+    if (cacheable && cache && res.ok && res.headers.get('Cache-Control')?.startsWith('public')) ctx.waitUntil(cache.put(req, res.clone()))
+    return res
+  }
+
+  // REST API and MCP: API tokens (secrets TOKEN_<name>).
+  const api = pathname.match(/^\/(?:api\/([\w-]{1,64})\/.+|mcp\/([\w-]{1,64}))$/)
+  if (api) {
+    const who = await authenticate(req, env, 'TOKEN_', api[1] ?? api[2])
+    if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } })
+    headers.set('X-User', who.name)
+    if (who.readOnly) headers.set('X-Role', 'ro')
+    return toVault(api[1] ?? api[2])
+  }
+
+  const route = pathname.match(/^\/v\/([\w-]{1,64})(?:\/blob\/([0-9a-f]{64})|\/history\/([\w:-]{1,64})|\/(create)|\/(whoami)|\/(ticket))?$/)
+  const vault = route?.[1]
+  if (!vault) return new Response('Not found', { status: 404 })
+  // A WebSocket from a browser / Android WebView can't carry "Authorization": its ?ticket= is checked by the vault object
+  const ticketSocket = req.headers.get('Upgrade') === 'websocket' && !req.headers.get('Authorization') && new URL(req.url).searchParams.has('ticket')
+  if (!route[2] && !route[3] && !route[4] && !route[6] && ticketSocket) return toVault(vault)
+  // The app checks a sign-in here without waking the vault object.
+  if (route[5]) {
+    const who = await authenticate(req, env, 'USER_', vault, lookupUser)
+    return who ? Response.json(who) : Response.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  if (route[3] && req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
+  if ((route[4] || route[6]) && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
+  if (!route[2] && !route[3] && !route[4] && !route[6] && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 })
+  const who = await authenticate(req, env, 'USER_', vault, lookupUser)
+  if (!who) return new Response('Unauthorized', { status: 401 })
+  headers.set('X-User', who.name)
+  if (who.readOnly) headers.set('X-Role', 'ro')
+  return toVault(vault)
+}
 
 /**
  * One vault = one object: every document of the vault, its presence and storage live here, so a whole team
@@ -159,6 +168,8 @@ export class Vault extends DurableObject<Env> {
   private storedText = new Map<string, string>()
   /** The public site; dropped on any change to the vault. */
   private siteCache: Site | null = null
+  /** WebSocket tickets already used (id → expiry): each opens one socket. Lost on eviction; the 60 s expiry bounds that. */
+  private usedTickets = new Map<string, number>()
   /** Notes' paths and texts for the REST API / MCP (search, tags, backlinks); dropped on any change, like the site. */
   private notesCache: { path: string; text: string }[] | null = null
 
@@ -182,7 +193,7 @@ export class Vault extends DurableObject<Env> {
     const path = url.pathname
     if (path === '/_admin/lookup' || path === '/_admin/users') return this.adminRoute(req, url)
     const site = path.match(/^\/site\/([\w-]{1,64})(\/.*)?$/)
-    if (site) return serveSite(req, site[2] ?? '', this.site(site[1]), (h) => this.readBlob(h), () => this.siteSecret())
+    if (site) return serveSite(req, site[2] ?? '', this.site(site[1]), (h) => this.readBlob(h), () => this.secret('siteSecret'))
     const api = path.match(/^\/(api|mcp)\/[\w-]{1,64}(?:\/(.+))?$/)
     if (api) return api[1] === 'mcp' ? handleMcp(req, this.store(req)) : handleApi(req, api[2] ?? '', this.store(req))
     const ro = req.headers.get('X-Role') === 'ro'
@@ -193,11 +204,27 @@ export class Vault extends DurableObject<Env> {
     const historyOf = path.match(/\/history\/([\w:-]{1,64})$/)?.[1]
     if (historyOf) return Response.json(this.history(historyOf))
     if (path.endsWith('/create')) return ro ? refuse() : this.createOnce(req)
+    const vault = path.match(/^\/v\/([\w-]{1,64})/)?.[1] ?? ''
+    let user = req.headers.get('X-User')
+    if (path.endsWith('/ticket')) {
+      if (user === null) return new Response('Unauthorized', { status: 401 })
+      return Response.json(await makeTicket(await this.secret('ticketSecret'), { vault, user, ro }), { headers: { 'Cache-Control': 'no-store' } })
+    }
+    let readOnly = ro
+    if (user === null) {
+      // not signed in by the Worker: only a valid, unused ticket for this vault opens the socket
+      const now = Date.now()
+      const data = await readTicket(await this.secret('ticketSecret'), url.searchParams.get('ticket') ?? '', vault, now)
+      if (!data || this.usedTickets.has(data.id)) return new Response('Unauthorized', { status: 401 })
+      for (const [id, exp] of this.usedTickets) if (exp < now) this.usedTickets.delete(id)
+      this.usedTickets.set(data.id, data.exp)
+      user = data.user
+      readOnly = data.ro
+    }
     const { 0: client, 1: server } = new WebSocketPair()
     this.ctx.acceptWebSocket(server)
-    const user = req.headers.get('X-User') ?? ''
-    server.serializeAttachment({ user, ro } satisfies Attachment)
-    server.send(encodeHello(user, ro))
+    server.serializeAttachment({ user, ro: readOnly } satisfies Attachment)
+    server.send(encodeHello(user, readOnly))
     for (const ws of this.ctx.getWebSockets()) {
       const peer = ws.deserializeAttachment() as Attachment | null
       if (ws !== server && peer?.awareness) server.send(encodeAwareness(peer.awareness))
@@ -310,12 +337,12 @@ export class Vault extends DurableObject<Env> {
     return this.siteCache
   }
 
-  /** Signs site login cookies; made once per vault and kept in its storage. */
-  private async siteSecret(): Promise<string> {
-    let secret = await this.ctx.storage.get<string>('siteSecret')
+  /** Signs site login cookies ('siteSecret') and WebSocket tickets ('ticketSecret'); made once per vault, kept in its storage. */
+  private async secret(name: 'siteSecret' | 'ticketSecret'): Promise<string> {
+    let secret = await this.ctx.storage.get<string>(name)
     if (!secret) {
       secret = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
-      await this.ctx.storage.put('siteSecret', secret)
+      await this.ctx.storage.put(name, secret)
     }
     return secret
   }

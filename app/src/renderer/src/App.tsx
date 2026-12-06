@@ -1,14 +1,18 @@
+import { openSearchPanel } from '@codemirror/search'
 import { EditorView } from '@codemirror/view'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import type { AccountInfo, Config } from '../../preload/index.ts'
+import type { AccountInfo, Config, SharedContent } from '../../preload/index.ts'
 import { Appearance, useAppearance, VaultSettingsDialog } from './Appearance'
+import { type MenuItem, showContextMenu } from './ContextMenu'
+import { EditorToolbar } from './EditorToolbar'
 import { HoverPreview } from './HoverPreview'
 import { mountEmbed } from './Embeds'
 import { mediaElement, setLinkOpener, setWidgetMounter } from './markdown'
 import type { AppCtx, Command } from './appContext'
 import { type Action, ActionsBar, type Panel, SidebarTabs, VaultPanel } from './Sidebars'
 import { movePanel, normalizeSides, type Sides } from './sideLayout'
-import { LayoutView, TabBar, type Tabs, usePanes, type View } from './Tabs'
+import { LayoutView, TabBar, type Tabs, TabSwitcher, usePanes, type View } from './Tabs'
+import { classifyDrawerSwipe, formatSharedNote, isAndroid, useBackHandler, useIsMobile, useKeyboardOpen } from './mobile'
 import { fillTemplate, formatDate, parseDateName } from './templates'
 import { Editor } from './Editor'
 import { confirmDialog } from './ConfirmDialog'
@@ -45,7 +49,7 @@ import { renderQueryBlock, searchCommands, SearchView } from './SearchView'
 import { TagsView } from './TagsView'
 import { countCharacters, countWords } from './wordCount'
 import { registerCodeBlock } from './markdown'
-import { explorerCommands, OtherFileView, removeOrphans } from './Explorer'
+import { explorerCommands, MoveDialog, OtherFileView, removeOrphans } from './Explorer'
 import { getEditorSettings, useEditorSettings } from './editorSettings'
 import { foldCommands } from './folding'
 import { Graph } from './Graph'
@@ -58,7 +62,7 @@ import { PdfViewer } from './PdfViewer'
 import { Palette, rememberRecent, switcherItems } from './Palette'
 import { Avatars, Backlinks, BookmarksPanel, FileTree, OutgoingLinks, TrashPanel } from './Panels'
 import { Reader } from './Reader'
-import { ArrowLeft, BookOpen, Bookmark, CalendarDays, Clock, Code, Command as CommandIcon, Copy, ExternalLink, FilePlus, Folder, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Mic, Minus, Superscript, Tags, PanelLeft, PanelRight, PencilLine, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
+import { ArrowLeft, ArrowRight, BookOpen, Bookmark, CalendarDays, Clock, Code, Command as CommandIcon, Copy, EllipsisVertical, ExternalLink, FilePlus, Folder, FolderInput, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Mic, Minus, Superscript, Tags, PanelLeft, PanelRight, Pencil, PencilLine, Presentation, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
 import { Icon } from './Icon'
 import { BaseFile } from './BaseView'
 import { CanvasView } from './CanvasView'
@@ -67,6 +71,7 @@ import { LOCALE, tx } from './i18n.ts'
 
 export function App() {
   useAppearance()
+  useIsMobile()
   const [config, setConfig] = useState<Config | null>()
   const [account, setAccount] = useState<AccountInfo>()
   useEffect(() => {
@@ -117,7 +122,7 @@ function SignIn({ onKey }: { onKey: () => void }) {
   }
   return (
     <div className="setup">
-      <h1>Bedrock</h1>
+      <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> Bedrock</h1>
       <p className="muted">{tx('Войдите, чтобы работать с командой над общими заметками.')}</p>
       <button type="submit" onClick={signIn} disabled={waiting}>{waiting ? tx('Продолжите в браузере…') : tx('Войти через Google')}</button>
       {error && <p className="error">{tx(error)}</p>}
@@ -128,6 +133,7 @@ function SignIn({ onKey }: { onKey: () => void }) {
 
 /** Right after signing in: where the vault lives on this computer. Server and vault: defaults, changed in Settings → Server. */
 function ChooseFolder({ account }: { account: { email: string; name: string } }) {
+  const android = isAndroid()
   const [error, setError] = useState('')
   const [server, setServer] = useState(DEFAULT_SERVER)
   async function choose() {
@@ -139,15 +145,18 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
   }
   return (
     <div className="setup">
-      <h1>{tx('Папка хранилища')}</h1>
-      <p className="muted">{tx('Вы вошли как ')}{account.email}. {tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}</p>
+      <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> {android ? tx('Хранилище') : tx('Папка хранилища')}</h1>
+      <p className="muted">
+        {tx('Вы вошли как ')}{account.email}.{' '}
+        {android ? tx('Заметки будут храниться в памяти приложения и синхронизироваться с командой.') : tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}
+      </p>
       {!DEFAULT_SERVER && (
         <label>
           {tx('Адрес сервера')}
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://…" />
         </label>
       )}
-      <button type="submit" onClick={choose}>{tx('Выбрать папку…')}</button>
+      <button type="submit" onClick={choose}>{android ? tx('Открыть хранилище') : tx('Выбрать папку…')}</button>
       {error && <p className="error">{tx(error)}</p>}
       <p className="muted">{tx('Сервер и хранилище меняются в Настройках → Сервер.')}</p>
       <button type="button" className="secondary" onClick={() => void window.bedrock.signOut()}>{tx('Выйти из аккаунта')}</button>
@@ -157,12 +166,14 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
 
 /** Replaces the Windows frame: drag area, app name, minimize / maximize / close. macOS keeps its own buttons. */
 function TitleBar({ subtitle }: { subtitle?: string }) {
+  const platform = window.bedrock.platform
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
+    if (platform === 'android') return
     void window.bedrock.isMaximized().then(setMaximized)
     return window.bedrock.onMaximized(setMaximized)
-  }, [])
-  const platform = window.bedrock.platform
+  }, [platform])
+  if (platform === 'android') return null
   // macOS and Windows draw their own window buttons (Windows: with Snap Layouts); leave room for them.
   const room = platform === 'darwin' ? { paddingLeft: 80 } : platform === 'win32' ? { paddingRight: 140 } : undefined
   return (
@@ -190,8 +201,9 @@ function TitleBar({ subtitle }: { subtitle?: string }) {
 }
 
 function Setup({ initial, onCancel }: { initial: Config | null; onCancel?: () => void }) {
+  const android = isAndroid()
   const [form, setForm] = useState<Config>(() => ({
-    vaultPath: initial?.vaultPath ?? '',
+    vaultPath: initial?.vaultPath ?? (android ? 'Память приложения' : ''),
     serverUrl: initial?.serverUrl ?? DEFAULT_SERVER,
     vaultId: initial?.vaultId ?? 'main',
     userName: initial?.userName ?? '',
@@ -217,14 +229,16 @@ function Setup({ initial, onCancel }: { initial: Config | null; onCancel?: () =>
 
   return (
     <form className="setup" onSubmit={save}>
-      <h1>Bedrock</h1>
-      <label>
-       {tx("Папка хранилища на этом компьютере")}
-        <div className="row">
-          <input {...field('vaultPath')} readOnly required placeholder={tx("Не выбрана")} />
-          <button type="button" onClick={pickFolder}>{tx("Выбрать…")}</button>
-        </div>
-      </label>
+      <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> Bedrock</h1>
+      {!android && (
+        <label>
+         {tx("Папка хранилища на этом компьютере")}
+          <div className="row">
+            <input {...field('vaultPath')} readOnly required placeholder={tx("Не выбрана")} />
+            <button type="button" onClick={pickFolder}>{tx("Выбрать…")}</button>
+          </div>
+        </label>
+      )}
       <label>
        {tx("Сервер")}
         <input {...field('serverUrl')} required />
@@ -327,9 +341,42 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false)
   const [historyFor, setHistoryFor] = useState<string | null>(null)
   const [modal, setModal] = useState<{ render: (close: () => void) => ReactNode } | null>(null)
-  const [leftOpen, setLeftOpen] = useState(() => !popout && localStorage.getItem('bedrock.left') !== '0')
-  const [rightOpen, setRightOpen] = useState(() => !popout && localStorage.getItem('bedrock.right') === '1')
+  const mobile = useIsMobile()
+  const android = isAndroid()
+  const kbOpen = useKeyboardOpen()
+  const mobileRef = useRef(mobile)
+  mobileRef.current = mobile
+  const [tabSwitcherOpen, setTabSwitcherOpen] = useState(false)
+  const [editorFocused, setEditorFocused] = useState(false)
+  const [pendingShare, setPendingShare] = useState<SharedContent | null>(null)
+  const [leftOpen, setLeftOpen] = useState(() => !popout && !mobile && localStorage.getItem('bedrock.left') !== '0')
+  const [rightOpen, setRightOpen] = useState(() => !popout && !mobile && localStorage.getItem('bedrock.right') === '1')
   const [ribbonOpen, setRibbonOpen] = useState(() => !popout && localStorage.getItem('bedrock.ribbon') !== '0')
+  const toggleLeft = useCallback(() => {
+    setLeftOpen((v) => {
+      const next = !v
+      if (next && mobileRef.current) setRightOpen(false)
+      return next
+    })
+  }, [])
+  const toggleRight = useCallback(() => {
+    setRightOpen((v) => {
+      const next = !v
+      if (next && mobileRef.current) setLeftOpen(false)
+      return next
+    })
+  }, [])
+  const closeDrawers = useCallback(() => {
+    if (!mobileRef.current) return
+    setLeftOpen(false)
+    setRightOpen(false)
+  }, [])
+  useEffect(() => {
+    if (mobile) {
+      setLeftOpen(false)
+      setRightOpen(false)
+    }
+  }, [mobile])
   const [sideWidths, setSideWidths] = useState<{ left: number; right: number }>(() => {
     const saved = readJson('bedrock.sideWidths') as { left?: number; right?: number } | null
     return { left: Math.max(180, Math.min(520, saved?.left ?? 280)), right: Math.max(180, Math.min(520, saved?.right ?? 280)) }
@@ -345,14 +392,16 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   useEffect(() => {
     if (popout) return
     localStorage.setItem('bedrock.editMode', editMode)
-    localStorage.setItem('bedrock.left', leftOpen ? '1' : '0')
-    localStorage.setItem('bedrock.right', rightOpen ? '1' : '0')
-    localStorage.setItem('bedrock.ribbon', ribbonOpen ? '1' : '0')
-    localStorage.setItem('bedrock.sideWidths', JSON.stringify(sideWidths))
+    if (!mobile) {
+      localStorage.setItem('bedrock.left', leftOpen ? '1' : '0')
+      localStorage.setItem('bedrock.right', rightOpen ? '1' : '0')
+      localStorage.setItem('bedrock.ribbon', ribbonOpen ? '1' : '0')
+      localStorage.setItem('bedrock.sideWidths', JSON.stringify(sideWidths))
+    }
     localStorage.setItem('bedrock.leftTab', leftTab)
     localStorage.setItem('bedrock.rightTab', rightTab)
     localStorage.setItem('bedrock.sides', JSON.stringify(savedSides))
-  }, [editMode, leftOpen, rightOpen, ribbonOpen, sideWidths, leftTab, rightTab, savedSides])
+  }, [editMode, leftOpen, rightOpen, ribbonOpen, sideWidths, leftTab, rightTab, savedSides, mobile, popout])
 
   const startSideResize = (side: 'left' | 'right', e: React.MouseEvent) => {
     e.preventDefault()
@@ -435,7 +484,8 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     if (newTab && line === undefined) setReadingOf(activeRef.current, getEditorSettings().defaultView === 'reading')
     rememberRecent('bedrock.recent.files', id) // the quick switcher lists recent files first
     setView({ kind: 'note', id }, newTab)
-  }, [setView, setReadingOf, openInSplit])
+    closeDrawers()
+  }, [setView, setReadingOf, openInSplit, closeDrawers])
   const noteIdRef = useRef(noteId)
   noteIdRef.current = noteId
   const activePathRef = useRef<string | undefined>(undefined)
@@ -594,10 +644,15 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     const id = vault.newNote(folder, kind, activePathRef.current)
     setView({ kind: 'note', id })
     setReading(false)
-    setRenaming(id)
-    setLeftOpen(true)
-    setLeftTab('files')
-  }, [vault]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (mobileRef.current) {
+      closeDrawers()
+      if (kind === 'note') requestAnimationFrame(focusTitle)
+    } else {
+      setRenaming(id)
+      setLeftOpen(true)
+      setLeftTab('files')
+    }
+  }, [vault, closeDrawers]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const remove = async (id: string, path: string) => {
     if (
@@ -639,6 +694,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
             vault={vault}
             id={current.id}
             onJump={(line, index) => {
+              closeDrawers()
               if (reading) document.querySelectorAll('.main.active-pane .markdown-body :is(h1,h2,h3,h4,h5,h6), .markdown-body :is(h1,h2,h3,h4,h5,h6)')[index]?.scrollIntoView({ block: 'start' })
               else if (activeEditor()) jump(activeEditor()!, line)
             }}
@@ -690,9 +746,11 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const showPanel = (id: string) => {
     if (sides.right.includes(id)) {
       setRightOpen(true)
+      if (mobileRef.current) setLeftOpen(false)
       setRightTab(id)
     } else {
       setLeftOpen(true)
+      if (mobileRef.current) setRightOpen(false)
       setLeftTab(id)
     }
   }
@@ -861,7 +919,11 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     'composer-merge': 'composer', 'composer-extract': 'composer', 'composer-settings': 'composer', 'audio-record': 'recorder', 'audio-pause': 'recorder',
     'web-viewer': 'webviewer', history: 'history', trash: 'history', 'settings-history': 'history', publish: 'publish', slides: 'slides',
   }
-  const visible = commands.filter((c) => !COMMAND_PLUGIN[c.id] || on(COMMAND_PLUGIN[c.id]))
+  const DESKTOP_ONLY_COMMANDS = new Set(['open-in-window', 'export-pdf', 'check-updates', 'install-update', 'show-in-system', 'open-default-app'])
+  const WIDE_ONLY_COMMANDS = new Set(['split-right', 'split-down', 'close-pane', 'reading-beside', 'stacked', 'ribbon'])
+  const visible = commands.filter(
+    (c) => (!COMMAND_PLUGIN[c.id] || on(COMMAND_PLUGIN[c.id])) && !(android && DESKTOP_ONLY_COMMANDS.has(c.id)) && !(mobile && WIDE_ONLY_COMMANDS.has(c.id)),
+  )
   commands.length = 0
   commands.push(...visible)
   const commandsRef = useRef(commands)
@@ -977,7 +1039,11 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   useEffect(() => {
     if (!started) return
     const offUri = window.bedrock.onOpenUri((url) => outside.current.uri(url))
-    return () => offUri?.()
+    const offShare = window.bedrock.onShare((share) => setPendingShare(share))
+    return () => {
+      offUri?.()
+      offShare?.()
+    }
   }, [started])
   useEffect(() => {
     const offWeb = window.bedrock.onOpenWebLink((url) => outside.current.web(url))
@@ -1008,7 +1074,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   ]
 
   const ACTION_PLUGIN: Record<string, CorePluginId> = { daily: 'daily', graph: 'graph', 'new-canvas': 'canvas', 'new-base': 'bases', unique: 'unique', random: 'random', switcher: 'switcher', workspaces: 'workspaces', record: 'recorder' }
-  const shownActions = actions.filter((a) => !ACTION_PLUGIN[a.id] || on(ACTION_PLUGIN[a.id]))
+  const shownActions = actions.filter((a) => (!ACTION_PLUGIN[a.id] || on(ACTION_PLUGIN[a.id])) && !(mobile && a.id === 'workspaces'))
 
   /** One tab's content: a note, canvas, base, attachment, graph… `isActive`: the tab whose editor the commands use. */
   const renderView = (pane: string, paneTabs: Tabs, pv: View | null, isActive: boolean) => {
@@ -1124,24 +1190,182 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     )
   }
 
+  const swipeRef = useRef<{ x: number; y: number } | null>(null)
+  const onTouchStartApp = (e: React.TouchEvent) => {
+    if (!mobile || e.touches.length !== 1) {
+      swipeRef.current = null
+      return
+    }
+    const target = e.target as HTMLElement | null
+    if (!leftOpen && !rightOpen && target?.closest('.canvas, .graph, .leaflet-container')) {
+      swipeRef.current = null
+      return
+    }
+    swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }
+  }
+  const onTouchEndApp = (e: React.TouchEvent) => {
+    const start = swipeRef.current
+    swipeRef.current = null
+    if (!mobile || !start || !e.changedTouches.length) return
+    const t = e.changedTouches[0]
+    const action = classifyDrawerSwipe({ startX: start.x, dx: t.clientX - start.x, dy: t.clientY - start.y, width: window.innerWidth, leftOpen, rightOpen })
+    if (action === 'open-left') (setLeftOpen(true), setRightOpen(false))
+    else if (action === 'open-right') (setRightOpen(true), setLeftOpen(false))
+    else if (action === 'close-left') setLeftOpen(false)
+    else if (action === 'close-right') setRightOpen(false)
+  }
+
+  // Android Back button: close modals/sheets/drawers first, then navigate back in active tab history.
+  const backState = useRef({ modal: false, palette: false, tabSwitcherOpen: false, leftOpen: false, rightOpen: false })
+  backState.current = { modal: !!modal, palette: !!palette, tabSwitcherOpen, leftOpen, rightOpen }
+  useBackHandler(
+    true,
+    useCallback(() => {
+      const s = backState.current
+      if (s.modal) return (setModal(null), true)
+      if (s.palette) return (setPalette(null), true)
+      if (s.tabSwitcherOpen) return (setTabSwitcherOpen(false), true)
+      if (s.leftOpen || s.rightOpen) return (setLeftOpen(false), setRightOpen(false), true)
+      if (tabsRef.current.canBack) return (tabsRef.current.back(), true)
+      return false
+    }, []),
+  )
+
+  const openMobileMenu = (e: React.MouseEvent, pane: string, paneTabs: Tabs, pv: View | null) => {
+    const { noteId: pid, current: cur, canvas: cv, base: bs } = resolveView(pv)
+    const paneReading = !!readingIn[pane]
+    const items: MenuItem[] = []
+    if (paneTabs.canForward) items.push({ label: tx('Вперёд'), icon: ArrowRight, run: paneTabs.forward })
+    if (cur) {
+      const bookmarked = vault.isBookmarked({ kind: 'note', id: cur.id })
+      items.push(
+        { label: bookmarked ? tx('Убрать из закладок') : tx('Добавить в закладки'), icon: Bookmark, run: () => vault.toggleBookmark({ kind: 'note', id: cur.id }) },
+        ...(!paneReading
+          ? [
+              { label: editMode === 'live' ? tx('Исходный код') : 'Live Preview', icon: editMode === 'live' ? Code : Sparkles, run: () => setEditMode(editMode === 'live' ? 'source' : 'live') },
+              { label: tx('Поиск в заметке'), icon: Search, run: () => { const v = activeEditor(); if (v) openSearchPanel(v) } },
+            ]
+          : []),
+        ...(on('graph') ? [{ label: tx('Локальный граф'), icon: Waypoints, run: () => paneTabs.navigate({ kind: 'local', id: cur.id }) }] : []),
+        ...(on('history') ? [{ label: tx('История версий'), icon: History, run: () => setHistoryFor(cur.id) }] : []),
+        ...(on('slides') ? [{ label: tx('Слайды'), icon: Presentation, run: () => showModal((close) => <Slides text={vault.text(cur.id)} embed={embed} onClose={close} open={open} />) }] : []),
+        { separator: true },
+        { label: tx('Переименовать'), icon: Pencil, run: focusTitle },
+        { label: tx('Переместить в…'), icon: FolderInput, run: () => showModal((close) => <MoveDialog vault={vault} keys={[cur.id]} onClose={close} />) },
+        { label: tx('Удалить'), icon: Trash2, danger: true, run: () => void remove(cur.id, cur.path) },
+      )
+    } else if ((cv || bs) && pid) {
+      const entry = cv ?? bs!
+      items.push(
+        ...(on('history') ? [{ label: tx('История версий'), icon: History, run: () => setHistoryFor(pid) }] : []),
+        { label: tx('Переместить в…'), icon: FolderInput, run: () => showModal((close) => <MoveDialog vault={vault} keys={[pid]} onClose={close} />) },
+        { label: tx('Удалить'), icon: Trash2, danger: true, run: () => void remove(pid, entry.path) },
+      )
+    }
+    if (items.length) items.push({ separator: true })
+    items.push(
+      { label: tx('Настройки хранилища'), icon: Settings2, run: () => setVaultSettingsOpen(true) },
+      { label: tx('Внешний вид'), icon: Sparkles, run: () => setSettingsOpen(true) },
+    )
+    showContextMenu(e, items)
+  }
+
+  /** Compact Frost-and-slate top bar for phone layout (replaces TabBar + note-header). */
+  const renderMobileHeader = (pane: string, paneTabs: Tabs, pv: View | null) => {
+    const { noteId: pid, current: cur, canvas: cv, base: bs, attachment: att } = resolveView(pv)
+    const paneReading = !!readingIn[pane]
+    const paneBaseSource = !!baseSourceIn[pane]
+    const fullPath = cur?.path ?? cv?.path ?? bs?.path ?? att?.path ?? ''
+    const folderPart = fullPath.includes('/') ? fullPath.slice(0, fullPath.lastIndexOf('/')).split('/').join(' / ') : ''
+    const notePeers = pid ? peers.filter((p) => p.doc === pid) : []
+    const hasUnread = unread().length > 0
+    return (
+      <header className="mobile-header">
+        <button type="button" className="icon-btn mobile-drawer-btn" title={tx('Левая панель')} aria-label={tx('Левая панель')} onClick={toggleLeft}>
+          <Icon icon={PanelLeft} size={19} />
+          <span className={`dot mobile-status-dot ${vault.client.status}`} aria-label={STATUS[vault.client.status]} />
+        </button>
+        {pv?.kind === 'local' ? (
+          <button type="button" className="mobile-title-btn" onClick={() => openNote(pv.id)}>
+            <span className="mobile-title-row">
+              <Icon icon={ArrowLeft} size={15} />
+              <span className="mobile-title-text">{tabTitle(pv, vault)}</span>
+            </span>
+          </button>
+        ) : (
+          <button type="button" className="mobile-title-btn" onClick={() => setPalette('switcher')} title={tx('Быстрый переход')}>
+            <span className="mobile-title-row">
+              <span className="mobile-title-text">{tabTitle(pv, vault)}</span>
+              {vault.client.readOnly && <span className="badge">{tx('чтение')}</span>}
+            </span>
+            {folderPart && <span className="mobile-title-sub muted">{folderPart}</span>}
+          </button>
+        )}
+        {notePeers.length > 0 && <Avatars peers={notePeers} onFollow={toggleFollow} following={following} />}
+        {cur && (
+          <button
+            type="button"
+            className={`icon-btn${paneReading ? ' is-on' : ''}`}
+            title={paneReading ? tx('Редактировать') : tx('Чтение')}
+            aria-label={paneReading ? tx('Редактировать') : tx('Чтение')}
+            onClick={() => setReadingOf(pane, !paneReading)}
+          >
+            <Icon icon={paneReading ? PencilLine : BookOpen} size={18} />
+          </button>
+        )}
+        {bs && (
+          <button
+            type="button"
+            className={`icon-btn${paneBaseSource ? ' is-on' : ''}`}
+            title={tx('Показать YAML базы или её вид')}
+            aria-label={paneBaseSource ? tx('Вид') : 'YAML'}
+            onClick={() => setBaseSourceIn((m) => ({ ...m, [pane]: !paneBaseSource }))}
+          >
+            <Icon icon={paneBaseSource ? Sparkles : Code} size={18} />
+          </button>
+        )}
+        <button type="button" className="icon-btn" title={tx('Ещё')} aria-label={tx('Ещё')} onClick={(e) => openMobileMenu(e, pane, paneTabs, pv)}>
+          <Icon icon={EllipsisVertical} size={18} />
+        </button>
+        <button type="button" className="icon-btn mobile-drawer-btn" title={tx('Правая панель')} aria-label={tx('Правая панель')} onClick={toggleRight}>
+          <Icon icon={PanelRight} size={19} />
+          {hasUnread && <span className="mobile-unread-dot" />}
+        </button>
+      </header>
+    )
+  }
+
   const renderPane = (pane: string) => {
     const paneTabs = panes.tabsOf(pane)
-    const stacked = paneTabs.stacked && paneTabs.tabs.length > 1
+    const stacked = !mobile && paneTabs.stacked && paneTabs.tabs.length > 1
     return (
       <div
         key={pane}
         className={`main${panes.count > 1 && pane === activePane ? ' active-pane' : ''}`}
         onPointerDownCapture={() => panes.setActive(pane)}
-        onFocusCapture={() => panes.setActive(pane)}
+        onFocusCapture={(e) => {
+          panes.setActive(pane)
+          if ((e.target as HTMLElement | null)?.closest('.editor .cm-content')) setEditorFocused(true)
+        }}
+        onBlurCapture={(e) => {
+          if ((e.target as HTMLElement | null)?.closest('.editor .cm-content')) {
+            const next = e.relatedTarget as HTMLElement | null
+            if (!next?.closest('.editor .cm-content, .editor-toolbar')) setEditorFocused(false)
+          }
+        }}
       >
-        <TabBar
-          tabs={paneTabs}
-          title={(v) => tabTitle(v, vault)}
-          onSplit={(dir) => void panes.split(pane, dir)}
-          onClosePane={panes.count > 1 ? () => panes.closePane(pane) : undefined}
-          onTransfer={(from, index, toIndex) => panes.transfer(from, index, pane, toIndex)}
-          onOpenFile={(id) => paneTabs.navigate({ kind: 'note', id }, true)}
-        />
+        {mobile ? (
+          renderMobileHeader(pane, paneTabs, paneTabs.view)
+        ) : (
+          <TabBar
+            tabs={paneTabs}
+            title={(v) => tabTitle(v, vault)}
+            onSplit={(dir) => void panes.split(pane, dir)}
+            onClosePane={panes.count > 1 ? () => panes.closePane(pane) : undefined}
+            onTransfer={(from, index, toIndex) => panes.transfer(from, index, pane, toIndex)}
+            onOpenFile={(id) => paneTabs.navigate({ kind: 'note', id }, true)}
+          />
+        )}
         {stacked ? (
           // Obsidian's stacked tabs: every tab side by side, the active one in full width, the others as narrow spines
           <div className="stacked">
@@ -1168,55 +1392,122 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     />
   )
 
+  const showEditorToolbar = mobile && !!current && !reading && !vault.client.readOnly && (kbOpen || editorFocused)
+
   return (
     <div
-      className="app"
-      style={{ gridTemplateColumns: `${ribbonOpen ? '40px' : '0'} ${leftOpen ? `${sideWidths.left}px` : '0'} minmax(0, 1fr) ${rightOpen ? `${sideWidths.right}px` : '0'}` }}
+      className={`app${mobile ? ' is-mobile' : ''}${mobile && leftOpen ? ' drawer-left-open' : ''}${mobile && rightOpen ? ' drawer-right-open' : ''}${kbOpen ? ' kb-open' : ''}`}
+      style={mobile ? undefined : { gridTemplateColumns: `${ribbonOpen ? '40px' : '0'} ${leftOpen ? `${sideWidths.left}px` : '0'} minmax(0, 1fr) ${rightOpen ? `${sideWidths.right}px` : '0'}` }}
+      onTouchStart={mobile ? onTouchStartApp : undefined}
+      onTouchEnd={mobile ? onTouchEndApp : undefined}
     >
+      {mobile && (leftOpen || rightOpen) && (
+        <div className="drawer-backdrop" onClick={() => (setLeftOpen(false), setRightOpen(false))} aria-hidden="true" />
+      )}
+
       <nav className="ribbon" aria-label={tx('Лента действий')}>
+        {mobile && (
+          <button type="button" className="icon-btn mobile-nav-btn" title={tx('Назад')} aria-label={tx('Назад')} disabled={!tabs.canBack} onClick={tabs.back}>
+            <Icon icon={ArrowLeft} size={18} />
+          </button>
+        )}
         <ActionsBar actions={shownActions} />
+        {mobile && (
+          <button
+            type="button"
+            className="icon-btn mobile-tabs-btn"
+            title={tx('Вкладки ({0})', tabs.tabs.length)}
+            aria-label={tx('Вкладки')}
+            onClick={() => setTabSwitcherOpen(true)}
+          >
+            <span className="mobile-tabs-count">{tabs.tabs.length}</span>
+          </button>
+        )}
       </nav>
 
       <aside className="sidebar left">
         <div className="sidebar-head">
           <SidebarTabs side="left" ids={sides.left} panels={panelMap} active={leftActive} onSelect={setLeftTab} onMove={movePanelTo} />
+          {mobile && (
+            <button type="button" className="icon-btn drawer-close" title={tx('Закрыть')} aria-label={tx('Закрыть')} onClick={() => setLeftOpen(false)}>
+              <Icon icon={X} size={18} />
+            </button>
+          )}
         </div>
         <div className="sidebar-body">{leftActive && panelMap.get(leftActive)?.render()}</div>
-        <VaultPanel name={config.vaultId} status={vault.client.status} switcher={<VaultSwitcher />} onSettings={() => setVaultSettingsOpen(true)} onConnection={onConnectionSettings} />
-        {leftOpen && <div className="sidebar-resizer right" onMouseDown={(e) => startSideResize('left', e)} />}
+        <VaultPanel name={config.vaultId} status={vault.client.status} switcher={<VaultSwitcher />} onSettings={() => (closeDrawers(), setVaultSettingsOpen(true))} onConnection={() => (closeDrawers(), onConnectionSettings())} />
+        {!mobile && leftOpen && <div className="sidebar-resizer right" onMouseDown={(e) => startSideResize('left', e)} />}
       </aside>
 
       <main className="workspace">
-        <LayoutView node={panes.layout} render={renderPane} resize={panes.resize} />
+        {mobile ? renderPane(activePane) : <LayoutView node={panes.layout} render={renderPane} resize={panes.resize} />}
+        {mobile && (
+          <div className="mobile-floating-indicators">
+            <RecordingIndicator ctx={ctx} />
+            <FollowIndicator ctx={ctx} />
+          </div>
+        )}
       </main>
 
+      {showEditorToolbar && <EditorToolbar getView={activeEditor} />}
+
       <aside className="sidebar right">
-        {rightOpen && <div className="sidebar-resizer left" onMouseDown={(e) => startSideResize('right', e)} />}
+        {!mobile && rightOpen && <div className="sidebar-resizer left" onMouseDown={(e) => startSideResize('right', e)} />}
         <div className="sidebar-head">
           <SidebarTabs side="right" ids={sides.right} panels={panelMap} active={rightActive} onSelect={setRightTab} onMove={movePanelTo} />
+          {mobile && (
+            <button type="button" className="icon-btn drawer-close" title={tx('Закрыть')} aria-label={tx('Закрыть')} onClick={() => setRightOpen(false)}>
+              <Icon icon={X} size={18} />
+            </button>
+          )}
         </div>
         <div className="sidebar-body">{rightActive && panelMap.get(rightActive)?.render()}</div>
       </aside>
 
-      <footer className="status">
-        <UpdateBanner />
-        <span className={`dot ${vault.client.status}`} />
-        {STATUS[vault.client.status]}
-        {vault.client.readOnly && <span className="badge" title={tx("Ваш ключ даёт только просмотр: правки не отправляются")}>{tx("только чтение")}</span>}
-        <span className="spacer" />
-        {current && editorSettings.showModeInStatus && <span className="muted">{reading ? tx('Чтение') : editMode === 'live' ? 'Live Preview' : tx('Исходный код')}</span>}
-        {noteId && vault.lastEdit(noteId) && <span className="muted" title={tx("Кто правил последним")}>{tx("Изменил(а): ")}{vault.lastEdit(noteId)!.by}, {new Date(vault.lastEdit(noteId)!.at).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
-        <RecordingIndicator ctx={ctx} />
-        {current && on('wordcount') && <NoteStats vault={vault} id={current.id} onBacklinks={() => showPanel('backlinks')} selection={() => {
-          const v = activeEditor()
-          return v ? v.state.selection.ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join('\n') : ''
-        }} />}
-        <PluginStatusItems />
-        <FollowIndicator ctx={ctx} />
-        <Avatars peers={peers} withNames onFollow={toggleFollow} following={following} />
-      </footer>
+      {!mobile && (
+        <footer className="status">
+          <UpdateBanner />
+          <span className={`dot ${vault.client.status}`} />
+          {STATUS[vault.client.status]}
+          {vault.client.readOnly && <span className="badge" title={tx("Ваш ключ даёт только просмотр: правки не отправляются")}>{tx("только чтение")}</span>}
+          <span className="spacer" />
+          {current && editorSettings.showModeInStatus && <span className="muted">{reading ? tx('Чтение') : editMode === 'live' ? 'Live Preview' : tx('Исходный код')}</span>}
+          {noteId && vault.lastEdit(noteId) && <span className="muted" title={tx("Кто правил последним")}>{tx("Изменил(а): ")}{vault.lastEdit(noteId)!.by}, {new Date(vault.lastEdit(noteId)!.at).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>}
+          <RecordingIndicator ctx={ctx} />
+          {current && on('wordcount') && <NoteStats vault={vault} id={current.id} onBacklinks={() => showPanel('backlinks')} selection={() => {
+            const v = activeEditor()
+            return v ? v.state.selection.ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join('\n') : ''
+          }} />}
+          <PluginStatusItems />
+          <FollowIndicator ctx={ctx} />
+          <Avatars peers={peers} withNames onFollow={toggleFollow} following={following} />
+        </footer>
+      )}
+
+      {tabSwitcherOpen && (
+        <TabSwitcher
+          tabs={tabs}
+          title={(v) => tabTitle(v, vault)}
+          detail={(v) => (v?.kind === 'note' ? vault.entry(v.id)?.path : v?.kind === 'web' ? v.url : undefined)}
+          onReopen={panes.reopenClosed}
+          onClose={() => setTabSwitcherOpen(false)}
+        />
+      )}
 
       {settingsOpen && <Appearance onClose={() => setSettingsOpen(false)} vault={vault} commands={commands} initial={settingsOpen === 'server' ? 'server' : undefined} />}
+      {pendingShare && (
+        <ShareDialog
+          share={pendingShare}
+          vault={vault}
+          activeNote={current ? { id: current.id, path: current.path } : null}
+          canDaily={on('daily')}
+          onOpen={(id) => openNote(id, undefined, false)}
+          onClose={() => {
+            setPendingShare(null)
+            void window.bedrock.clearShareCache()
+          }}
+        />
+      )}
       {historyFor && <HistoryDialog vault={vault} id={historyFor} onClose={() => setHistoryFor(null)} />}
       {vaultSettingsOpen && <VaultSettingsDialog vault={vault} onClose={() => setVaultSettingsOpen(false)} />}
       {modal?.render(() => setModal(null))}
@@ -1260,6 +1551,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
 
 /** A small "name it" dialog (Electron has no window.prompt). */
 function NameDialog({ title, placeholder, initial = '', onOk, onClose }: { title: string; placeholder?: string; initial?: string; onOk: (value: string) => void; onClose: () => void }) {
+  useBackHandler(true, () => (onClose(), true))
   const [value, setValue] = useState(initial)
   return (
     <div className="modal-backdrop top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -1270,6 +1562,169 @@ function NameDialog({ title, placeholder, initial = '', onOk, onClose }: { title
         </div>
         <input autoFocus value={value} placeholder={placeholder} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && onClose()} />
         <button className="btn-primary" type="submit" disabled={!value.trim()}>{tx("Сохранить")}</button>
+      </form>
+    </div>
+  )
+}
+
+/** Frost-and-slate dialog for Android "Share to Bedrock" (text, URLs, images, PDFs). */
+function ShareDialog({
+  share,
+  vault,
+  activeNote,
+  canDaily,
+  onOpen,
+  onClose,
+}: {
+  share: SharedContent
+  vault: Vault
+  activeNote: { id: string; path: string } | null
+  canDaily: boolean
+  onOpen: (id: string) => void
+  onClose: () => void
+}) {
+  useBackHandler(true, () => (onClose(), true))
+  const fallbackTitle = tx('Заметка {0}', formatDate(new Date(), 'YYYY-MM-DD HH-mm'))
+  const initial = useMemo(() => formatSharedNote(share, [], fallbackTitle), [share, fallbackTitle])
+  const hasText = !!(share.text?.trim() || share.subject?.trim())
+  const hasFiles = share.files.length > 0
+  type Mode = 'new' | 'active' | 'daily' | 'attachment'
+  const [mode, setMode] = useState<Mode>(() => (hasFiles && !hasText ? 'attachment' : 'new'))
+  const [title, setTitle] = useState(initial.title)
+  const [busy, setBusy] = useState(false)
+
+  const formatBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`)
+
+  const renameFree = (id: string, folder: string, base: string) => {
+    const clean = base.replace(/[\\/:*?"<>|#^[\]]/g, ' ').trim() || fallbackTitle
+    if (!vault.rename(id, `${folder}${clean}.md`)) return
+    for (let i = 2; i < 100; i++) {
+      if (!vault.rename(id, `${folder}${clean} ${i}.md`)) return
+    }
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    if (busy) return
+    setBusy(true)
+    try {
+      const saveFiles = async (fromPath?: string): Promise<string[]> => {
+        const saved: string[] = []
+        for (const f of share.files) {
+          const bytes = await window.bedrock.readSharedFile(f.uri)
+          if (!bytes) continue
+          const path = await vault.saveAttachment(f.name, bytes, fromPath)
+          if (path) saved.push(path)
+        }
+        return saved
+      }
+
+      if (mode === 'attachment') {
+        const saved = await saveFiles(activeNote?.path)
+        if (!saved.length) return void notify(tx('Не удалось сохранить вложение'))
+        notify(saved.length === 1 ? tx('Сохранено вложение: {0}', saved[0]) : tx('Сохранено вложений: {0}', saved.length), 'info')
+        if (saved.length === 1) {
+          const attId = vault.idByPath(saved[0])
+          if (attId) onOpen(attId)
+        }
+        onClose()
+        return
+      }
+
+      if (mode === 'new') {
+        const id = vault.newNote(undefined, 'note', activeNote?.path)
+        const notePath = vault.entry(id)?.path ?? ''
+        const saved = await saveFiles(notePath)
+        const embeds = saved.map((p) => `!${vault.linkTo(p, notePath)}`)
+        const { body } = formatSharedNote(share, embeds, fallbackTitle)
+        if (body) vault.replaceText(id, body)
+        const folder = notePath.replace(/[^/]*$/, '')
+        renameFree(id, folder, title)
+        onOpen(id)
+        notify(tx('Сохранено в заметку'), 'info')
+        onClose()
+        return
+      }
+
+      let targetId: string | null = mode === 'active' ? (activeNote?.id ?? null) : null
+      if (mode === 'daily') targetId = (await vault.dailyNote()) ?? null
+      if (!targetId) return void notify(tx('Не удалось открыть целевую заметку'))
+      const targetPath = vault.entry(targetId)?.path ?? ''
+      const saved = await saveFiles(targetPath)
+      const embeds = saved.map((p) => `!${vault.linkTo(p, targetPath)}`)
+      const { body } = formatSharedNote(share, embeds, fallbackTitle)
+      if (body) {
+        const before = vault.text(targetId)
+        vault.replaceText(targetId, `${before}${before && !before.endsWith('\n') ? '\n\n' : ''}${body}`)
+      }
+      onOpen(targetId)
+      notify(tx('Добавлено в заметку'), 'info')
+      onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop top" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <form className="modal share-dialog" onSubmit={save}>
+        <div className="modal-head">
+          <h2>{tx('Сохранить в Bedrock')}</h2>
+          <button type="button" onClick={onClose} disabled={busy} title={tx('Закрыть')} aria-label={tx('Закрыть')}>
+            <Icon icon={X} />
+          </button>
+        </div>
+        {(share.subject || share.text) && (
+          <div className="share-preview">
+            {share.subject && <strong>{share.subject}</strong>}
+            {share.text && <p>{share.text}</p>}
+          </div>
+        )}
+        {hasFiles && (
+          <div className="share-files">
+            {share.files.map((f, i) => (
+              <span key={i} className="share-file-chip">
+                {f.name} <small className="muted">· {formatBytes(f.size)}</small>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="share-modes" role="radiogroup" aria-label={tx('Куда сохранить')}>
+          <label className={`share-mode${mode === 'new' ? ' is-on' : ''}`}>
+            <input type="radio" name="share-mode" checked={mode === 'new'} onChange={() => setMode('new')} />
+            <span>{tx('Новая заметка')}</span>
+          </label>
+          {activeNote && (
+            <label className={`share-mode${mode === 'active' ? ' is-on' : ''}`}>
+              <input type="radio" name="share-mode" checked={mode === 'active'} onChange={() => setMode('active')} />
+              <span>{tx('В текущую: {0}', displayName(activeNote.path))}</span>
+            </label>
+          )}
+          {canDaily && (
+            <label className={`share-mode${mode === 'daily' ? ' is-on' : ''}`}>
+              <input type="radio" name="share-mode" checked={mode === 'daily'} onChange={() => setMode('daily')} />
+              <span>{tx('В заметку на сегодня')}</span>
+            </label>
+          )}
+          {hasFiles && (
+            <label className={`share-mode${mode === 'attachment' ? ' is-on' : ''}`}>
+              <input type="radio" name="share-mode" checked={mode === 'attachment'} onChange={() => setMode('attachment')} />
+              <span>{tx('Только как вложение')}</span>
+            </label>
+          )}
+        </div>
+        {mode === 'new' && (
+          <label className="share-title-field">
+            <span className="muted">{tx('Название заметки')}</span>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={fallbackTitle} />
+          </label>
+        )}
+        <div className="row-actions">
+          <button type="button" onClick={onClose} disabled={busy}>{tx('Отмена')}</button>
+          <button className="btn-primary" type="submit" disabled={busy || (mode === 'new' && !title.trim())}>
+            {busy ? tx('Сохранение…') : tx('Сохранить')}
+          </button>
+        </div>
       </form>
     </div>
   )
@@ -1346,9 +1801,10 @@ function tabTitle(view: View | null, vault: Vault): string {
 function AttachmentView({ path, sub }: { path: string; sub?: string }) {
   const host = useRef<HTMLDivElement>(null)
   const media = mediaKind(path)
+  const url = media && media !== 'pdf' ? fileUrl(path) : ''
   useEffect(() => {
-    if (media && media !== 'pdf') host.current?.replaceChildren(mediaElement(fileUrl(path), media))
-  }, [path, media])
+    if (url && media && media !== 'pdf') host.current?.replaceChildren(mediaElement(url, media))
+  }, [url, media])
   if (!media) return <OtherFileView path={path} />
   return (
     <div className="pane">

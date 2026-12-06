@@ -4,13 +4,15 @@
   "workspaces": [
     "shared",
     "server",
-    "app"
+    "app",
+    "mobile"
   ],
   "scripts": {
     "server": "npm run dev -w server",
     "app": "npm run dev -w app",
-    "test": "npm test -w shared && npm test -w app && npm test -w server",
-    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w app"
+    "test": "npm test -w shared && npm test -w app && npm test -w mobile && npm test -w server",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w app && npm run typecheck -w mobile",
+    "mobile": "npm run android -w mobile"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

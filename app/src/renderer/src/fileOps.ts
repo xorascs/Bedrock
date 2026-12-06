@@ -62,7 +62,8 @@ export function allFolders(files: { path: string }[], folders: Iterable<string> 
   return out
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }) // one for all: localeCompare with options builds one per call
+const byName = collator.compare
 
 export function sortFiles(files: FileRef[], mode: SortMode, stats: Stats): FileRef[] {
   const [key, dir] = mode.split('-') as ['name' | 'mtime' | 'ctime', string]
@@ -85,6 +86,31 @@ export function visibleKeys(dir: FolderNode, isOpen: (path: string) => boolean, 
   }
   for (const f of sortFiles(dir.files, mode, stats)) out.push(f.id)
   return out
+}
+
+export type FlatTreeRow =
+  | { kind: 'folder'; key: string; folder: FolderNode; depth: number }
+  | { kind: 'file'; key: string; file: FileRef; folder: string; depth: number }
+
+/** Flattens the open folder tree in display order so large vaults can virtualize the visible slice. */
+export function flattenTree(dir: FolderNode, isOpen: (path: string) => boolean, mode: SortMode, stats: Stats, depth = 0, out: FlatTreeRow[] = []): FlatTreeRow[] {
+  for (const f of sortFolders([...dir.folders.values()], mode)) {
+    out.push({ kind: 'folder', key: f.path, folder: f, depth })
+    if (isOpen(f.path)) flattenTree(f, isOpen, mode, stats, depth + 1, out)
+  }
+  for (const file of sortFiles(dir.files, mode, stats)) {
+    out.push({ kind: 'file', key: file.id, file, folder: dir.path, depth })
+  }
+  return out
+}
+
+/** Inclusive-exclusive visible index range and spacer heights for a fixed-row-height virtual list. */
+export function visibleSlice(total: number, rowHeight: number, scrollTop: number, viewportHeight: number, overscan = 10) {
+  if (total <= 0 || rowHeight <= 0) return { start: 0, end: 0, topPad: 0, bottomPad: 0 }
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
+  const visible = Math.ceil(Math.max(viewportHeight, rowHeight) / rowHeight) + overscan * 2
+  const end = Math.min(total, start + visible)
+  return { start, end, topPad: start * rowHeight, bottomPad: (total - end) * rowHeight }
 }
 
 /** Keys from `anchor` to `target` inclusive, in display order. */

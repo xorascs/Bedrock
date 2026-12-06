@@ -15,6 +15,8 @@ export type Prefs = {
   lang: 'ru' | 'en'
   /** Sign out of Google after this many days without using the app (0: never). */
   idleDays: number
+  /** Which attachments a phone downloads by itself (none: its default, Wi-Fi only); the rest when shown. Desktop: all. */
+  attachments?: 'all' | 'wifi' | 'demand'
 }
 
 /** The Google session of this computer. `refresh` is sealed like access keys; `lastActive`: ms, for idle sign-out. */
@@ -74,6 +76,7 @@ export function cleanPrefs(patch: unknown, current: Prefs, languages: string[] |
   if (typeof p.linksInViewer === 'boolean') next.linksInViewer = p.linksInViewer
   if (p.lang === 'ru' || p.lang === 'en') next.lang = p.lang
   if (typeof p.idleDays === 'number' && [0, 1, 7, 14, 30].includes(p.idleDays)) next.idleDays = p.idleDays
+  if (p.attachments === 'all' || p.attachments === 'wifi' || p.attachments === 'demand') next.attachments = p.attachments
   if (typeof p.zoom === 'number' && Number.isFinite(p.zoom)) next.zoom = Math.min(5, Math.max(-3, p.zoom))
   return next
 }

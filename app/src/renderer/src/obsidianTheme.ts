@@ -4,6 +4,14 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getAppearance, subscribeAppearance } from './Appearance'
 
 const api = () => window.bedrock.obsidian
+let themesRev = 0
+const themeListeners = new Set<() => void>()
+const subscribeThemes = (l: () => void) => (themeListeners.add(l), () => void themeListeners.delete(l))
+/** Re-reads .obsidian/themes (e.g. after a manual SAF folder import on Android). */
+export function refreshObsidianThemes() {
+  themesRev++
+  for (const l of themeListeners) l()
+}
 
 /** Themes installed in .obsidian/themes (folders with a theme.css). */
 export async function listObsidianThemes(): Promise<string[]> {
@@ -13,14 +21,16 @@ export async function listObsidianThemes(): Promise<string[]> {
 }
 
 export function useObsidianThemes(): string[] {
+  const rev = useSyncExternalStore(subscribeThemes, () => themesRev)
   const [list, setList] = useState<string[]>([])
-  useEffect(() => void listObsidianThemes().then(setList), [])
+  useEffect(() => void listObsidianThemes().then(setList), [rev])
   return list
 }
 
 /** Applies the chosen Obsidian theme (Appearance → cssTheme) and reloads it when its file changes; once per window. */
 export function useObsidianTheme(active: boolean) {
   const name = useSyncExternalStore(subscribeAppearance, () => getAppearance().cssTheme)
+  const rev = useSyncExternalStore(subscribeThemes, () => themesRev)
   const [version, setVersion] = useState(0)
   useEffect(() => (active ? api().onChanged((rel) => rel === `themes/${name}/theme.css` && setVersion((v) => v + 1)) : undefined), [active, name])
   useEffect(() => {
@@ -45,5 +55,5 @@ export function useObsidianTheme(active: boolean) {
       style?.remove()
       document.body.classList.remove('obsidian-theme')
     }
-  }, [active, name, version])
+  }, [active, name, version, rev])
 }

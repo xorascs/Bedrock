@@ -94,8 +94,12 @@ export function mediaKind(path: string): Media | null {
   return null
 }
 
-/** URL the window can load an attachment from (served by the main process, vault files only). */
-export const fileUrl = (path: string) => `bedrock-file://vault/${path.split('/').map(encodeURIComponent).join('/')}`
+let open: Vault | null = null // the window's vault (one per window)
+/**
+ * URL the window can load an attachment from (the main process, or the app's storage on a phone). One not on this device
+ * yet is fetched now (a phone may wait for Wi-Fi or for this) and gets another URL once it is, so views show it then.
+ */
+export const fileUrl = (path: string) => open?.attachmentUrl(path) ?? api.fileUrl(path)
 
 /**
  * A vault folder on disk kept in sync with the server. Notes: the Yjs documents are the source of truth; every change
@@ -118,6 +122,13 @@ export class Vault {
   private lastDisk = new Map<string, string>() // id -> text the .md file holds as far as we know
   private adopt = new Map<string, string>() // id -> text of a local file found at a path the server already knows
   private timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private saving = new Map<string, Promise<void>>() // serialized save chain per doc id
+  private externalRenames = new Set<string>() // `${id}\0${path}` moved on disk outside the app (skip api.rename)
+  private reconcileTimer: ReturnType<typeof setTimeout> | undefined
+  private reconciling = false
+  private reconcileAgain = false
+  private paused = false
+  private offChanged: (() => void) | undefined
   private listeners = new Set<() => void>()
   private scanned = false
   private scanDone = false
@@ -125,6 +136,7 @@ export class Vault {
   private prepared = new Map<string, { path: string; text: string }>() // claimed on the server, not filled yet
   private uploads = new Set<string>() // attachment ids still to upload
   private downloads = new Set<string>() // attachment ids still to download
+  private wanted = new Set<string>() // of those, shown on screen: fetched even when the phone waits for Wi-Fi
   private pumping = false
   private pumpAgain = false
   private retryTimer: ReturnType<typeof setInterval> | undefined
@@ -137,9 +149,10 @@ export class Vault {
   constructor(config: Config) {
     this.vaultId = config.vaultId
     this.userName = config.userName
+    open = this
     const url = new URL(`/v/${config.vaultId}`, config.serverUrl.replace(/^http/, 'ws'))
     url.searchParams.set('user', config.userName) // only read by the local dev server; keys name users in production
-    this.client = new SyncClient(url.toString(), this.meta)
+    this.client = new SyncClient(() => api.socketUrl(url.toString()), this.meta)
     this.client.onStatus = (status) => {
       if (status === 'online') void this.pump()
       this.emit()
@@ -155,30 +168,15 @@ export class Vault {
     if (metaState) Y.applyUpdate(this.meta, metaState)
 
     const attachments: string[] = []
-    for (const [id, { path, hash }] of [...this.files.entries()]) {
-      if (hash) {
-        attachments.push(id)
-        continue
-      }
-      const doc = new Y.Doc()
-      const state = await api.readState(id)
-      if (state) Y.applyUpdate(doc, state)
-      const disk = await api.read(path)
-      if (disk === null && state) {
-        this.discard(id) // deleted on disk while the app was closed
-        void api.deleteState(id)
-        continue
-      }
-      if (disk !== null && !state) this.adopt.set(id, disk)
-      if (disk !== null && state) {
-        if (disk !== content(path, doc)) {
-          setContent(path, doc, disk) // edited by another program while the app was closed
-          await api.writeState(id, Y.encodeStateAsUpdate(doc)) // or a crash now would apply the same edit twice
-        }
-        this.lastDisk.set(id, disk)
-      }
-      this.attach(id, doc)
-    }
+    const notes: [string, string][] = []
+    for (const [id, { path, hash }] of this.files.entries()) (hash ? attachments.push(id) : notes.push([id, path]))
+    const missingNotes: { id: string; path: string; doc: Y.Doc; text: string }[] = []
+    // 32 at a time: on a phone every read is a trip over the native bridge, and a vault has thousands of notes
+    for (let i = 0; i < notes.length; i += 32) await Promise.all(notes.slice(i, i + 32).map(([id, path]) => this.load(id, path, missingNotes)))
+
+    const missingAttachments: { id: string; path: string; hash: string }[] = []
+    for (const id of attachments) await this.checkAttachment(id, missingAttachments)
+    if (missingNotes.length || missingAttachments.length) await this.reconcileStartupMissing(missingNotes, missingAttachments)
 
     this.meta.on('update', (update: Uint8Array, origin: unknown) => {
       this.schedule(META)
@@ -186,7 +184,7 @@ export class Vault {
       if (origin !== 'remote' && origin !== 'local-peer') api.sendLocalUpdate?.(META, update)
     })
     this.files.observe((event) => this.onFilesChanged(event))
-    api.onChanged((path) => void this.onDiskChanged(path))
+    this.offChanged = api.onChanged((path) => void this.onDiskChanged(path))
     api.onLocalUpdate?.((docId, update) => {
       if (docId === META) Y.applyUpdate(this.meta, update, 'local-peer')
       else {
@@ -195,17 +193,30 @@ export class Vault {
       }
     })
     api.onClosing(async () => {
+      this.paused = true
       this.client.flush()
+      clearInterval(this.retryTimer) // Android: the app went to the background; no work until it is back
+      clearInterval(this.snapTimer)
+      clearTimeout(this.reconcileTimer)
+      this.reconcileTimer = undefined
       await this.saveAll()
+      if (!this.paused) return // resumed while saveAll() was still running (e.g. Android onNewIntent / Share / dialog)
       this.client.stop()
       api.closeNow()
+    })
+    api.onResume(() => {
+      this.paused = false
+      clearInterval(this.retryTimer)
+      clearInterval(this.snapTimer)
+      this.retryTimer = setInterval(() => void this.pump(), RETRY_MS)
+      this.snapTimer = setInterval(() => void this.snapshot(), SNAP_MS)
+      this.client.resume()
     })
     addEventListener('beforeunload', () => {
       this.client.flush()
       void this.saveAll()
     }) // Ctrl+R
     await api.writeState(META, Y.encodeStateAsUpdate(this.meta))
-    for (const id of attachments) await this.checkAttachment(id)
     this.retryTimer = setInterval(() => void this.pump(), RETRY_MS)
     this.snapTimer = setInterval(() => void this.snapshot(), SNAP_MS)
     void this.snapshot() // baseline: what the notes say now
@@ -213,9 +224,94 @@ export class Vault {
     this.emit()
   }
 
+  /** Start-up: a note's saved state and its file, reconciled without duplicating edits after a mid-save crash. */
+  private async load(id: string, path: string, missing: { id: string; path: string; doc: Y.Doc; text: string }[]) {
+    const doc = new Y.Doc()
+    const [rawState, disk] = await Promise.all([api.readState(id), api.read(path)])
+    const state = rawState ? decodeDocState(rawState) : null
+    if (state) Y.applyUpdate(doc, state.update)
+    if (disk === null && state) {
+      if (state.hasDisk === false) {
+        // Crashed before the new note was written to disk: keep the Yjs state and flush it now.
+        this.attach(id, doc)
+        this.schedule(id)
+        return
+      }
+      missing.push({ id, path, doc, text: content(path, doc) })
+      return
+    }
+    if (disk !== null && !state) this.adopt.set(id, disk)
+    if (disk !== null && state) {
+      const current = content(path, doc)
+      if (disk !== current) {
+        if (state.diskHash && sameBytes(textFingerprint(disk), state.diskHash)) {
+          // Crashed after writeState and before writing .md: disk still holds our previous write, not an external edit.
+          this.lastDisk.set(id, disk)
+          this.attach(id, doc)
+          this.schedule(id)
+          return
+        }
+        setContent(path, doc, disk) // edited by another program while the app was closed
+        await api.writeState(id, encodeDocState(doc, disk))
+      }
+      this.lastDisk.set(id, disk)
+    }
+    this.attach(id, doc)
+  }
+
+  /** Matches files missing at start-up against untracked files on disk (external folder renames while closed). */
+  private async reconcileStartupMissing(
+    missingNotes: { id: string; path: string; doc: Y.Doc; text: string }[],
+    missingAttachments: { id: string; path: string; hash: string }[],
+  ) {
+    const onDisk = await api.list()
+    const untracked = onDisk.filter((p) => !this.idByPath(p))
+    const added: AddedItem[] = []
+    for (const p of untracked) {
+      if (docKind(p)) {
+        const text = await api.read(p)
+        if (text !== null) added.push({ path: p, isAttachment: false, key: text })
+      } else {
+        const info = await api.fileInfo(p)
+        if (info) added.push({ path: p, isAttachment: true, key: info.hash })
+      }
+    }
+    const missing: MissingItem[] = [
+      ...missingNotes.map((m) => ({ id: m.id, path: m.path, isAttachment: false, key: m.text })),
+      ...missingAttachments.map((m) => ({ id: m.id, path: m.path, isAttachment: true, key: m.hash })),
+    ]
+    const { matched, folderRenames } = matchExternalRenames(missing, added)
+    const noteById = new Map(missingNotes.map((m) => [m.id, m]))
+    const attById = new Map(missingAttachments.map((m) => [m.id, m]))
+    this.meta.transact(() => {
+      for (const [id, newPath] of matched) {
+        const entry = this.files.get(id)
+        if (entry) this.files.set(id, { ...entry, path: newPath })
+      }
+      this.applyFolderRenames(folderRenames)
+      for (const m of missingNotes) if (!matched.has(m.id)) this.discard(m.id)
+      for (const m of missingAttachments) if (!matched.has(m.id)) this.discard(m.id)
+    })
+    for (const [id, newPath] of matched) {
+      const note = noteById.get(id)
+      if (note) {
+        this.lastDisk.set(id, note.text)
+        this.attach(id, note.doc)
+      } else {
+        const att = attById.get(id)
+        if (att && newPath) await this.setKnownHash(id, att.hash)
+      }
+    }
+    for (const m of missingNotes) if (!matched.has(m.id)) void api.deleteState(m.id)
+  }
+
   stop() {
     clearInterval(this.retryTimer)
     clearInterval(this.snapTimer)
+    clearTimeout(this.reconcileTimer)
+    this.reconcileTimer = undefined
+    this.offChanged?.()
+    this.offChanged = undefined
     this.client.stop()
     void this.saveAll()
   }
@@ -807,14 +903,18 @@ export class Vault {
         } else void this.onAdded(id)
       } else if (change.action === 'update') {
         const old = change.oldValue as FileEntry
-        if (old.path !== now!.path) api.rename(old.path, now!.path).catch((e) => console.error(e))
+        if (old.path !== now!.path && !this.externalRenames.delete(`${id}\0${now!.path}`)) {
+          api.rename(old.path, now!.path).catch((e) => console.error(e))
+        }
         if (remote && now!.hash && now!.hash !== old.hash) void this.checkAttachment(id) // a colleague replaced the file
       } else {
         api.trash((change.oldValue as FileEntry).path).catch((e) => console.error(e))
         this.drop(id)
       }
     }
-    this.emit()
+    // our own change shows at once; a first sync or import brings thousands of files: redraw at most every 300 ms
+    if (remote || !this.scanDone) this.emitSoon()
+    else this.emit()
   }
 
   /** A note someone else created. */
@@ -868,24 +968,149 @@ export class Vault {
   }
 
   private async onDiskChanged(path: string) {
+    if (path.endsWith('/')) {
+      this.scheduleReconcile()
+      return
+    }
     if (!docKind(path)) return this.onAttachmentChanged(path)
     const id = this.idByPath(path)
     let disk = await api.read(path)
     if (!id) {
-      if (disk !== null && this.scanned && !this.idByPath(path)) this.createFile(path, disk, true)
+      if (disk === null || !this.scanned || this.idByPath(path)) return
+      if (this.reconcileTimer || this.reconciling) return // folder rename reconcile will match or import it
+      if (await this.tryClaimExternalRename(path, false, disk)) return
+      if (!this.idByPath(path)) this.createFile(path, disk, true)
       return
     }
     const doc = this.client.docs.get(id)
     if (!doc || this.adopt.has(id)) return
     if (disk === null) {
-      // Some editors save by deleting and re-creating: make sure it is really gone before deleting it for everyone.
+      // Some editors save by deleting and re-creating; external moves also drop the old path first.
       await sleep(1000)
       disk = await api.read(path)
-      if (disk === null && this.files.get(id)?.path === path) this.discard(id)
+      if (disk === null && this.files.get(id)?.path === path) {
+        await this.reconcileDisk()
+        if (this.files.get(id)?.path === path && (await api.read(path)) === null) this.discard(id)
+      }
       if (disk === null) return
     }
     if (disk === this.lastDisk.get(id)) return // our own write
     if (setContent(path, doc, disk)) this.lastDisk.set(id, disk) // else half-written: the next change event retries
+  }
+
+  /** Fast path when a renamed file's new path event arrives before the old path's delete finishes. */
+  private async tryClaimExternalRename(newPath: string, isAttachment: boolean, key: string): Promise<boolean> {
+    const name = baseName(newPath)
+    const candidates = this.allFiles().filter((f) => Boolean(f.hash) === isAttachment && baseName(f.path) === name)
+    for (const c of candidates) {
+      if (isAttachment) {
+        if (c.hash !== key || this.downloads.has(c.id)) continue
+        if (await api.fileInfo(c.path)) continue
+      } else {
+        const doc = this.client.docs.get(c.id)
+        if (!doc || !this.lastDisk.has(c.id) || this.adopt.has(c.id)) continue
+        if ((this.lastDisk.get(c.id) ?? content(c.path, doc)) !== key) continue
+        if ((await api.read(c.path)) !== null) continue
+      }
+      const entry = this.files.get(c.id)
+      if (!entry || entry.path !== c.path || this.idByPath(newPath)) return false
+      this.externalRenames.add(`${c.id}\0${newPath}`)
+      this.files.set(c.id, { ...entry, path: newPath })
+      if (!isAttachment) this.lastDisk.set(c.id, key)
+      return true
+    }
+    return false
+  }
+
+  private scheduleReconcile() {
+    clearTimeout(this.reconcileTimer)
+    this.reconcileTimer = setTimeout(() => {
+      this.reconcileTimer = undefined
+      void this.reconcileDisk()
+    }, 250)
+  }
+
+  /** Reconciles disk changes after a folder rename/move/delete outside the app, preserving file ids and Yjs history. */
+  private async reconcileDisk() {
+    if (this.reconciling) return void (this.reconcileAgain = true)
+    this.reconciling = true
+    this.reconcileAgain = false
+    try {
+      const onDisk = new Set(await api.list())
+      const missing: MissingItem[] = []
+      for (const [id, entry] of [...this.files.entries()]) {
+        if (onDisk.has(entry.path)) continue
+        if (entry.hash) {
+          if (!this.downloads.has(id) && (await this.knownHash(id)) === entry.hash) {
+            missing.push({ id, path: entry.path, isAttachment: true, key: entry.hash })
+          }
+        } else {
+          const doc = this.client.docs.get(id)
+          if (doc && this.lastDisk.has(id) && !this.adopt.has(id)) {
+            missing.push({ id, path: entry.path, isAttachment: false, key: this.lastDisk.get(id) ?? content(entry.path, doc) })
+          }
+        }
+      }
+      const addedPaths = [...onDisk].filter((p) => !this.idByPath(p))
+      const added: AddedItem[] = []
+      for (const p of addedPaths) {
+        if (docKind(p)) {
+          const text = await api.read(p)
+          if (text !== null) added.push({ path: p, isAttachment: false, key: text })
+        } else {
+          const info = await api.fileInfo(p)
+          if (info) added.push({ path: p, isAttachment: true, key: info.hash })
+        }
+      }
+      const { matched, folderRenames } = matchExternalRenames(missing, added)
+      if (matched.size || folderRenames.length) {
+        const addedByPath = new Map(added.map((a) => [a.path, a]))
+        this.meta.transact(() => {
+          for (const [id, newPath] of matched) {
+            const entry = this.files.get(id)
+            if (!entry || this.idByPath(newPath)) continue
+            this.externalRenames.add(`${id}\0${newPath}`)
+            this.files.set(id, { ...entry, path: newPath })
+            const item = addedByPath.get(newPath)
+            if (item && !item.isAttachment) this.lastDisk.set(id, item.key)
+          }
+          this.applyFolderRenames(folderRenames)
+        })
+      }
+      // Import truly new files once the initial server sync has scanned the vault (e.g. a folder pasted from outside).
+      if (this.scanned) {
+        const claimed = new Set(matched.values())
+        for (const a of added) {
+          if (claimed.has(a.path) || this.idByPath(a.path)) continue
+          if (a.isAttachment) await this.addAttachment(a.path)
+          else this.createFile(a.path, a.key, true)
+        }
+      }
+      // Unmatched missing files: confirm after the editor grace window, then discard.
+      const stillMissing = missing.filter((m) => !matched.has(m.id))
+      if (stillMissing.length) {
+        await sleep(1000)
+        const nowOnDisk = new Set(await api.list())
+        this.meta.transact(() => {
+          for (const m of stillMissing) {
+            if (!nowOnDisk.has(m.path) && this.files.get(m.id)?.path === m.path) this.discard(m.id)
+          }
+        })
+      }
+    } finally {
+      this.reconciling = false
+      if (this.reconcileAgain) void this.reconcileDisk()
+    }
+  }
+
+  private applyFolderRenames(renames: [string, string][]) {
+    for (const [from, to] of renames) {
+      for (const f of [...this.folders.keys()]) {
+        if (!f.startsWith(from)) continue
+        this.folders.delete(f)
+        this.folders.set(to + f.slice(from.length), true)
+      }
+    }
   }
 
   // --- attachments: files <-> server ---
@@ -908,11 +1133,17 @@ export class Vault {
     if (!info) {
       await sleep(1000)
       info = await api.fileInfo(path)
-      if (!info && id && this.files.get(id)?.path === path) this.discard(id) // deleted outside the app
+      if (!info && id && this.files.get(id)?.path === path) {
+        await this.reconcileDisk()
+        if (this.files.get(id)?.path === path && !(await api.fileInfo(path))) this.discard(id) // deleted outside the app
+      }
       return
     }
     if (!id) {
-      if (this.scanned) await this.addAttachment(path)
+      if (!this.scanned) return
+      if (this.reconcileTimer || this.reconciling) return
+      if (await this.tryClaimExternalRename(path, true, info.hash)) return
+      if (!this.idByPath(path)) await this.addAttachment(path)
       return
     }
     const entry = this.files.get(id)!
@@ -925,14 +1156,16 @@ export class Vault {
   }
 
   /** Brings one attachment on disk in line with the vault (start-up and colleagues' changes). */
-  private async checkAttachment(id: string) {
+  private async checkAttachment(id: string, missing?: { id: string; path: string; hash: string }[]) {
     const entry = this.files.get(id)
     if (!entry?.hash) return
     const known = await this.knownHash(id) // what this file was when we last saw it
     const disk = await api.fileInfo(entry.path)
     if (!disk) {
-      if (known === entry.hash) this.discard(id) // we had it and it is gone: deleted while the app was closed
-      else this.downloads.add(id)
+      if (known === entry.hash) {
+        if (missing) missing.push({ id, path: entry.path, hash: entry.hash })
+        else this.discard(id) // we had it and it is gone: deleted while the app was closed
+      } else this.downloads.add(id)
     } else if (disk.hash === entry.hash) {
       await this.setKnownHash(id, disk.hash)
     } else if (known === entry.hash) {
@@ -949,6 +1182,14 @@ export class Vault {
       this.downloads.add(id)
     }
     void this.pump()
+  }
+
+  /** fileUrl for this vault: queues a download still waiting for Wi-Fi when something shows the file. */
+  attachmentUrl(path: string): string {
+    const id = this.idByPath(path)
+    if (!id || !this.downloads.has(id)) return api.fileUrl(path)
+    if (!this.wanted.has(id)) (this.wanted.add(id), void this.pump())
+    return `${api.fileUrl(path)}?pending` // not here yet: the next render, after the download, loads the file afresh
   }
 
   /** Runs queued uploads and downloads; retried when back online and every 20 s. */
@@ -968,16 +1209,20 @@ export class Vault {
         if (result === 'ok' || result === 'changed' || result === 'too-large') this.uploads.delete(id)
         else console.warn('Bedrock: upload failed', entry.path, result)
       }
+      const all = this.downloads.size > this.wanted.size && (await api.autoDownload()) // else a phone off Wi-Fi: only what is shown
       for (const id of [...this.downloads]) {
         const entry = this.files.get(id)
         if (!entry?.hash) {
           this.downloads.delete(id)
+          this.wanted.delete(id)
           continue
         }
+        if (!all && !this.wanted.has(id)) continue
         const result = await api.downloadBlob(entry.path, entry.hash)
         if (result === 'ok') {
           await this.setKnownHash(id, entry.hash)
           this.downloads.delete(id)
+          this.wanted.delete(id)
           this.emit()
         } else if (result !== 'missing') console.warn('Bedrock: download failed', entry.path, result) // missing: not uploaded yet
       }
@@ -1005,31 +1250,61 @@ export class Vault {
     this.timers.set(id, setTimeout(() => void this.save(id), SAVE_MS))
   }
 
-  private async save(id: string) {
+  private save(id: string): Promise<void> {
+    const prev = this.saving.get(id)
+    const next = prev ? prev.then(() => this.saveNow(id), () => this.saveNow(id)) : this.saveNow(id)
+    this.saving.set(id, next)
+    void next.finally(() => {
+      if (this.saving.get(id) === next) this.saving.delete(id)
+    })
+    return next
+  }
+
+  private async saveNow(id: string) {
     this.timers.delete(id)
     const doc = id === META ? this.meta : this.client.docs.get(id)
     if (!doc) return
     try {
-      const path = this.files.get(id)?.path
-      if (path && !this.adopt.has(id)) {
-        const next = content(path, doc)
-        // shortcut: the .md is written before the state; a crash in between makes the next start re-apply this edit
-        // as an external change (duplicated text). Store the written text in the state file if that ever happens.
-        if (next !== this.lastDisk.get(id)) {
-          this.lastDisk.set(id, next)
-          await api.write(path, next)
-        }
+      if (id === META) {
+        await api.writeState(META, Y.encodeStateAsUpdate(doc))
+        return
       }
-      await api.writeState(id, Y.encodeStateAsUpdate(doc))
+      const path = this.files.get(id)?.path
+      if (!path || this.adopt.has(id)) {
+        await api.writeState(id, encodeDocState(doc, this.lastDisk.get(id) ?? null))
+        return
+      }
+      const next = content(path, doc)
+      const prevDisk = this.lastDisk.get(id) ?? null
+      if (next === prevDisk) {
+        await api.writeState(id, encodeDocState(doc, prevDisk))
+        return
+      }
+      // Crash-safe 3-step save:
+      // 1) Persist Yjs state with the hash of what is currently on disk (prevDisk).
+      await api.writeState(id, encodeDocState(doc, prevDisk))
+      // 2) Write the .md file (if it fails, roll back lastDisk so the next save retries).
+      this.lastDisk.set(id, next)
+      try {
+        await api.write(path, next)
+      } catch (e) {
+        if (prevDisk === null) this.lastDisk.delete(id)
+        else this.lastDisk.set(id, prevDisk)
+        throw e
+      }
+      // 3) Confirm `next` on disk so subsequent external edits while closed are recognized.
+      await api.writeState(id, encodeDocState(doc, next))
     } catch (e) {
       console.error('Bedrock: could not save', id, e)
     }
   }
 
   async saveAll() {
-    const ids = [...this.timers.keys()]
-    for (const id of ids) clearTimeout(this.timers.get(id))
-    await Promise.all(ids.map((id) => this.save(id)))
+    const pending = [...this.timers.keys()]
+    for (const id of pending) clearTimeout(this.timers.get(id))
+    const waits: Promise<void>[] = pending.map((id) => this.save(id))
+    for (const [id, p] of this.saving) if (!pending.includes(id)) waits.push(p)
+    await Promise.all(waits)
   }
 
   private drop(id: string) {
@@ -1039,6 +1314,7 @@ export class Vault {
     this.adopt.delete(id)
     this.uploads.delete(id)
     this.downloads.delete(id)
+    this.wanted.delete(id)
     this.client.removeDoc(id)
     void api.deleteState(id)
     void api.deleteState(`a-${id}`)
@@ -1084,4 +1360,156 @@ export function userStyle(name: string) {
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
   const hue = hash % 360
   return { name, color: `hsl(${hue} 70% 45%)`, colorLight: `hsl(${hue} 70% 45% / 0.25)` }
+}
+
+// --- crash-safe state envelope (Yjs update + 128-bit fingerprint of the last confirmed .md text on disk) ---
+
+const STATE_MAGIC = new Uint8Array([0x00, 0x42, 0x44, 0x52, 0x53, 0x54, 0x00, 0x01]) // \0BDRST\0\x01
+const STATE_HEADER = STATE_MAGIC.length + 1 + 16 + 4
+
+function textFingerprint(text: string): Uint8Array {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  let h3 = 0x85ebca6b
+  let h4 = 0xc2b2ae35
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193)
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b)
+    h3 = Math.imul(h3 ^ (c ^ (i << 5)), 0xc2b2ae35)
+    h4 = Math.imul(h4 ^ (c * 31 + i), 0x27d4eb2d)
+  }
+  h1 ^= text.length
+  h2 ^= text.length * 3
+  h3 ^= text.length * 7
+  h4 ^= text.length * 13
+  const out = new Uint8Array(16)
+  const v = new DataView(out.buffer)
+  v.setUint32(0, h1 >>> 0)
+  v.setUint32(4, h2 >>> 0)
+  v.setUint32(8, h3 >>> 0)
+  v.setUint32(12, h4 >>> 0)
+  return out
+}
+
+export function encodeDocState(doc: Y.Doc, diskText: string | null): Uint8Array {
+  const update = Y.encodeStateAsUpdate(doc)
+  const out = new Uint8Array(STATE_HEADER + update.length)
+  out.set(STATE_MAGIC, 0)
+  out[8] = diskText !== null ? 1 : 0
+  if (diskText !== null) out.set(textFingerprint(diskText), 9)
+  new DataView(out.buffer).setUint32(25, update.length)
+  out.set(update, STATE_HEADER)
+  return out
+}
+
+export function decodeDocState(bytes: Uint8Array): { update: Uint8Array; hasDisk: boolean | null; diskHash: Uint8Array | null } {
+  if (bytes.length >= STATE_HEADER && STATE_MAGIC.every((b, i) => bytes[i] === b)) {
+    const len = new DataView(bytes.buffer, bytes.byteOffset + 25, 4).getUint32(0)
+    if (STATE_HEADER + len === bytes.length) {
+      const hasDisk = bytes[8] === 1
+      return {
+        update: bytes.subarray(STATE_HEADER),
+        hasDisk,
+        diskHash: hasDisk ? bytes.subarray(9, 25) : null,
+      }
+    }
+  }
+  return { update: bytes, hasDisk: null, diskHash: null }
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i])
+
+// --- external folder / file rename matching ---
+
+type MissingItem = { id: string; path: string; isAttachment: boolean; key: string }
+type AddedItem = { path: string; isAttachment: boolean; key: string }
+
+/**
+ * Pairs vanished tracked paths with newly appeared untracked paths having identical content/hash, prioritizing
+ * common folder prefix renames (so empty or identical notes in a renamed folder still match cleanly).
+ */
+export function matchExternalRenames(
+  missing: MissingItem[],
+  added: AddedItem[],
+): { matched: Map<string, string>; folderRenames: [string, string][] } {
+  const matched = new Map<string, string>()
+  const folderRenames: [string, string][] = []
+  if (!missing.length || !added.length) return { matched, folderRenames }
+
+  const usedMissing = new Set<string>()
+  const usedAdded = new Set<string>()
+
+  // Pass 1: vote for folder prefix renames (OldDir/ -> NewDir/) across matching (suffix, content/hash) pairs.
+  const votes = new Map<string, { from: string; to: string; count: number }>()
+  for (const m of missing) {
+    const mp = m.path.split('/')
+    for (const a of added) {
+      if (m.isAttachment !== a.isAttachment || m.key !== a.key) continue
+      const ap = a.path.split('/')
+      if (mp.at(-1) !== ap.at(-1)) continue
+      let common = 1
+      while (common < mp.length && common < ap.length && mp[mp.length - 1 - common] === ap[ap.length - 1 - common]) common++
+      // Vote for every shared suffix up to the longest common one (so nested subfolders reinforce the top renamed folder).
+      for (let k = 1; k <= common; k++) {
+        const from = mp.slice(0, mp.length - k).join('/')
+        const to = ap.slice(0, ap.length - k).join('/')
+        if (!from || !to || from === to) continue
+        const pair = `${from}/\0${to}/`
+        const v = votes.get(pair)
+        if (v) v.count++
+        else votes.set(pair, { from: `${from}/`, to: `${to}/`, count: 1 })
+      }
+    }
+  }
+
+  const addedByPath = new Map(added.map((a) => [a.path, a]))
+  const ranked = [...votes.values()].sort((a, b) => b.count - a.count || a.from.length - b.from.length)
+  for (const { from, to } of ranked) {
+    let hits = 0
+    for (const m of missing) {
+      if (usedMissing.has(m.id) || !m.path.startsWith(from)) continue
+      const target = to + m.path.slice(from.length)
+      const a = addedByPath.get(target)
+      if (!a || usedAdded.has(a.path) || m.isAttachment !== a.isAttachment || m.key !== a.key) continue
+      usedMissing.add(m.id)
+      usedAdded.add(a.path)
+      matched.set(m.id, a.path)
+      hits++
+    }
+    if (hits > 0) folderRenames.push([from, to])
+  }
+
+  // Pass 2: unique non-empty content/hash match for single files renamed or moved individually.
+  const remainingMissing = missing.filter((m) => !usedMissing.has(m.id) && m.key.length > 0)
+  const remainingAdded = added.filter((a) => !usedAdded.has(a.path) && a.key.length > 0)
+  const missingByKey = new Map<string, MissingItem[]>()
+  const addedByKey = new Map<string, AddedItem[]>()
+  for (const m of remainingMissing) {
+    const k = `${m.isAttachment ? '1' : '0'}:${m.key}`
+    ;(missingByKey.get(k) ?? (missingByKey.set(k, []), missingByKey.get(k)!)).push(m)
+  }
+  for (const a of remainingAdded) {
+    const k = `${a.isAttachment ? '1' : '0'}:${a.key}`
+    ;(addedByKey.get(k) ?? (addedByKey.set(k, []), addedByKey.get(k)!)).push(a)
+  }
+  for (const [k, ms] of missingByKey) {
+    const as = addedByKey.get(k)
+    if (!as) continue
+    if (ms.length === 1 && as.length === 1) {
+      matched.set(ms[0].id, as[0].path)
+    } else {
+      // Multiple files with identical content: still match unambiguously when base names are unique.
+      for (const m of ms) {
+        const name = baseName(m.path)
+        const sameName = as.filter((a) => !usedAdded.has(a.path) && baseName(a.path) === name)
+        if (sameName.length === 1 && ms.filter((x) => baseName(x.path) === name).length === 1) {
+          usedAdded.add(sameName[0].path)
+          matched.set(m.id, sameName[0].path)
+        }
+      }
+    }
+  }
+
+  return { matched, folderRenames }
 }

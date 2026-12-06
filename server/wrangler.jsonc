@@ -13,9 +13,10 @@
     // While empty, a deployed Worker refuses every connection.
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": "",
-    // OAuth client ID of the Bedrock app ("Desktop app" client in Google Cloud). Allowed accounts: npm run google:add.
+    // OAuth client IDs whose Google tokens the server accepts, comma-separated: the desktop app ("Desktop app" client)
+    // and the Android app (its "Web application" client, passed to Google Sign-In as serverClientId). Allowed accounts: npm run google:add.
     // Empty: no Google sign-in, only personal keys.
-    "GOOGLE_CLIENT_ID": "537243570186-rcav5boodji1pmad07bq8r303fec0kl4.apps.googleusercontent.com",
+    "GOOGLE_CLIENT_ID": "537243570186-rcav5boodji1pmad07bq8r303fec0kl4.apps.googleusercontent.com,537243570186-7llbat473kl2mpr85ti5sg4p7ncf4i3m.apps.googleusercontent.com",
     // Time zone of "today" for daily notes written through the REST API / MCP.
     "TIMEZONE": "Europe/Moscow"
   }

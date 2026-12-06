@@ -5,7 +5,10 @@ import type { AccountInfo, AdminUser, Config, Prefs, UpdateStatus } from '../../
 import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
 import { confirmDialog } from './ConfirmDialog'
+import { refreshCommunityPlugins } from './communityPlugins'
 import { notify } from './notice'
+import { restartObsidianBridge } from './obsidianSync'
+import { refreshObsidianThemes } from './obsidianTheme'
 import { conflicts, displayHotkey, getOverrides, hotkeyFromEvent, hotkeysOf, normalizeHotkey, setHotkeys, subscribeHotkeys } from './hotkeys'
 import { Icon } from './Icon'
 import { renameSnippet, setSnippetEnabled, snippetMap, useEnabledSnippets, useSnippetMap } from './snippets'
@@ -30,7 +33,7 @@ export function usePrefs(): [PrefsState | null, (patch: Partial<Prefs>) => void]
 
 export function SnippetsSection({ vault }: { vault: Vault }) {
   const snippets = useSnippetMap(vault)
-  const enabled = useEnabledSnippets()
+  const enabled = useEnabledSnippets(vault.vaultId)
   const names = Object.keys(snippets).sort((a, b) => a.localeCompare(b))
   const [selected, setSelected] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -42,7 +45,7 @@ export function SnippetsSection({ vault }: { vault: Vault }) {
     let name = tx('Сниппет')
     for (let i = 2; name in snippets; i++) name = tx("Сниппет {0}", i)
     snippetMap(vault).set(name, tx('/* CSS, например: */\n.markdown-body h1 { color: var(--accent-text); }\n'))
-    setSnippetEnabled(name, true)
+    setSnippetEnabled(vault.vaultId, name, true)
     setSelected(name)
   }
   const save = () => current && draft !== snippets[current] && snippetMap(vault).set(current, draft)
@@ -85,7 +88,7 @@ export function SnippetsSection({ vault }: { vault: Vault }) {
               <Icon icon={Trash2} />
             </button>
             <label title={tx("Включить для себя (личная)")}>
-              <input type="checkbox" checked={enabled.includes(name)} onChange={(e) => setSnippetEnabled(name, e.target.checked)} />
+              <input type="checkbox" checked={enabled.includes(name)} onChange={(e) => setSnippetEnabled(vault.vaultId, name, e.target.checked)} />
             </label>
           </span>
         </div>
@@ -351,12 +354,14 @@ export const updateCommands = (): Command[] => [
 const IDLE_DAYS: [number, string][] = [[1, tx('1 день')], [7, tx('7 дней')], [14, tx('14 дней')], [30, tx('30 дней')], [0, tx('Никогда')]]
 
 /** Where this vault syncs and as whom. Any server running Bedrock's server/ works: the team's or your own. */
-export function ServerSection() {
+export function ServerSection({ vault }: { vault?: Vault } = {}) {
   const [prefs, setPrefs] = usePrefs()
   const [account, setAccount] = useState<AccountInfo | null>(null)
   const [form, setForm] = useState<Config | null>(null)
   const [forgetKey, setForgetKey] = useState(false)
   const [status, setStatus] = useState('')
+  const [transferBusy, setTransferBusy] = useState<'export' | 'import' | null>(null)
+  const [transferMsg, setTransferMsg] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
   useEffect(() => {
     void window.bedrock.getAccount().then(setAccount)
@@ -384,6 +389,58 @@ export function ServerSection() {
     const problem = await window.bedrock.signIn()
     if (problem) setStatus(tx(problem)) // on success the main process reloads the window
   }
+  async function exportFolder() {
+    if (!vault || transferBusy) return
+    setTransferBusy('export')
+    setTransferMsg(tx('Экспорт…'))
+    try {
+      await vault.saveAll()
+      const res = await window.bedrock.exportVault()
+      if (res.cancelled) return void setTransferMsg('')
+      const msg = res.skipped ? tx('Экспортировано файлов: {0} (пропущено: {1})', res.exported, res.skipped) : tx('Экспортировано файлов: {0}', res.exported)
+      setTransferMsg(msg)
+      notify(msg, 'info')
+    } catch (e) {
+      const msg = (e as Error).message || tx('Не удалось экспортировать хранилище')
+      setTransferMsg(msg)
+      notify(msg)
+    } finally {
+      setTransferBusy(null)
+    }
+  }
+  async function importFolder() {
+    if (!vault || transferBusy) return
+    const ok = await confirmDialog({
+      title: tx('Импортировать папку в хранилище?'),
+      message: tx('Заметки, вложения и разрешённые файлы .obsidian из выбранной папки будут скопированы в текущее хранилище и синхронизируются с командой. Одноимённые файлы перезапишутся.'),
+      confirmLabel: tx('Выбрать папку'),
+    })
+    if (!ok) return
+    setTransferBusy('import')
+    setTransferMsg(tx('Импорт…'))
+    try {
+      await vault.saveAll()
+      const res = await window.bedrock.importVault(!!vault.settings().showAllFiles)
+      if (res.cancelled) return void setTransferMsg('')
+      await vault.rebuild()
+      if (res.obsidian > 0) {
+        restartObsidianBridge()
+        refreshObsidianThemes()
+        refreshCommunityPlugins()
+      }
+      const msg = res.obsidian
+        ? tx('Импортировано файлов: {0}, из .obsidian: {1}', res.imported, res.obsidian)
+        : tx('Импортировано файлов: {0}', res.imported)
+      setTransferMsg(msg)
+      notify(msg, 'info')
+    } catch (e) {
+      const msg = (e as Error).message || tx('Не удалось импортировать папку')
+      setTransferMsg(msg)
+      notify(msg)
+    } finally {
+      setTransferBusy(null)
+    }
+  }
   if (!prefs || !account) return null
   return (
     <>
@@ -406,6 +463,40 @@ export function ServerSection() {
             {IDLE_DAYS.map(([days, label]) => <option key={days} value={days}>{label}</option>)}
           </select>
         </label>
+      )}
+      {window.bedrock.platform === 'android' && (
+        <>
+          <label className="setting">
+            <span>{tx('Скачивать вложения коллег')}</span>
+            <select value={prefs.attachments ?? 'wifi'} onChange={(e) => setPrefs({ attachments: e.target.value as 'all' | 'wifi' | 'demand' })}>
+              <option value="all">{tx('Всегда')}</option>
+              <option value="wifi">{tx('Только по Wi-Fi')}</option>
+              <option value="demand">{tx('Только открытые')}</option>
+            </select>
+          </label>
+          {vault && (
+            <>
+              <h3>{tx('Локальная копия (папка телефона)')}</h3>
+              <div className="setting setting-block">
+                <span>
+                  {tx('Экспорт и импорт хранилища')}
+                  <small className="muted">
+                    {tx('Ручной перенос заметок, вложений и .obsidian в обычную папку Android (SAF) — для резервных копий, Obsidian или переноса тем и плагинов.')}
+                  </small>
+                </span>
+                <div className="transfer-actions">
+                  <button type="button" className="secondary" disabled={!!transferBusy} onClick={() => void exportFolder()}>
+                    {transferBusy === 'export' ? tx('Экспорт…') : tx('Экспорт в папку…')}
+                  </button>
+                  <button type="button" className="secondary" disabled={!!transferBusy} onClick={() => void importFolder()}>
+                    {transferBusy === 'import' ? tx('Импорт…') : tx('Импорт из папки…')}
+                  </button>
+                </div>
+                {transferMsg && <small className="muted">{transferMsg}</small>}
+              </div>
+            </>
+          )}
+        </>
       )}
       {form && (
         <form className="settings-form" onSubmit={save}>

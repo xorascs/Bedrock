@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getAppearance, subscribeAppearance, updateAppearance } from './Appearance'
 import { communityEnabled, type Installed, isRestricted, isRunning, listCommunityPlugins, setCommunityEnabled, setRestricted, useCommunityVersion } from './communityPlugins'
 import { confirmDialog } from './ConfirmDialog'
+import { isAndroid, isCommunityPluginSupported } from './mobile'
 import { createObsidianFolder, hasObsidianFolder } from './obsidianSync'
 import { useObsidianThemes } from './obsidianTheme'
 import { externalPluginInfo } from './plugins'
@@ -22,6 +23,7 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
   useEffect(() => void listCommunityPlugins().then(setInstalled), [v])
   const restricted = isRestricted(vault.vaultId)
   const enabled = new Set(communityEnabled(vault.vaultId))
+  const android = isAndroid()
 
   const toggleRestricted = async (on: boolean) => {
     if (
@@ -44,13 +46,19 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
         <div className="setting">
           <span>
             {tx("В хранилище нет папки .obsidian")}
-            <small className="muted">{tx("Создайте её — и Obsidian откроет это хранилище с теми же настройками, закладками и горячими клавишами.")}</small>
+            <small className="muted">
+              {android
+                ? tx("На Android папка .obsidian хранится внутри приложения; перенести темы и плагины можно через Настройки → Сервер → Импорт из папки.")
+                : tx("Создайте её — и Obsidian откроет это хранилище с теми же настройками, закладками и горячими клавишами.")}
+            </small>
           </span>
           <button onClick={() => void createObsidianFolder().then(() => setHasFolder(true))}>{tx("Создать .obsidian")}</button>
         </div>
       ) : (
         <p className="muted modal-note">
-          {tx("Настройки, закладки, горячие клавиши, граф, ежедневные заметки, шаблоны и CSS-сниппеты синхронизируются с .obsidian в обе стороны: правки в Obsidian появляются здесь, а здешние — там.")}
+          {android
+            ? tx("Папка .obsidian хранится внутри памяти приложения. Импортируйте или экспортируйте хранилище в Настройки → Сервер, чтобы перенести темы и плагины Obsidian.")
+            : tx("Настройки, закладки, горячие клавиши, граф, ежедневные заметки, шаблоны и CSS-сниппеты синхронизируются с .obsidian в обе стороны: правки в Obsidian появляются здесь, а здешние — там.")}
         </p>
       )}
 
@@ -58,7 +66,11 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
       <label className="setting">
         <span>
           {tx("Тема из .obsidian/themes ")}<Scope />
-          <small className="muted">{tx("Поверх цветовой схемы Bedrock; положите папку темы в .obsidian/themes")}</small>
+          <small className="muted">
+            {android
+              ? tx("Поверх цветовой схемы Bedrock; импортируются из .obsidian/themes вместе с папкой хранилища")
+              : tx("Поверх цветовой схемы Bedrock; положите папку темы в .obsidian/themes")}
+          </small>
         </span>
         <select value={cssTheme} onChange={(e) => updateAppearance({ cssTheme: e.target.value })}>
           <option value="">{tx("Нет")}</option>
@@ -71,14 +83,26 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
       <label className="setting">
         <span>
           {tx("Безопасный режим ")}<Scope />
-          <small className="muted">{tx("Пока он включён, плагины из .obsidian/plugins не запускаются.")}</small>
+          <small className="muted">
+            {android
+              ? tx("Пока он включён, плагины из .obsidian/plugins не запускаются. На Android работают только мобильные плагины (isDesktopOnly: false).")
+              : tx("Пока он включён, плагины из .obsidian/plugins не запускаются.")}
+          </small>
         </span>
         <input type="checkbox" checked={restricted} onChange={(e) => void toggleRestricted(e.target.checked)} />
       </label>
-      {!installed.length && <p className="muted">{tx("В .obsidian/plugins нет плагинов. Установите их в Obsidian или скопируйте папку плагина туда.")}</p>}
+      {!installed.length && (
+        <p className="muted">
+          {android
+            ? tx("В .obsidian/plugins нет плагинов. Импортируйте папку хранилища Obsidian в Настройки → Сервер.")
+            : tx("В .obsidian/plugins нет плагинов. Установите их в Obsidian или скопируйте папку плагина туда.")}
+        </p>
+      )}
       {installed.map((p) => {
         const info = externalPluginInfo(p.id)
         const running = isRunning(p.id)
+        const supported = isCommunityPluginSupported(p.manifest, android)
+        const desktopOnly = android && !!p.manifest && !supported
         return (
           <div key={p.id} className="plugin-row">
             <div className="setting">
@@ -87,10 +111,17 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
                 {p.manifest?.author && <small className="muted"> · {p.manifest.author}</small>}
                 {p.manifest?.description && <small className="muted">{p.manifest.description}</small>}
                 {p.problem && <small className="plugin-error">{p.problem}</small>}
+                {desktopOnly && <small className="plugin-warn">{tx("Только для ПК (isDesktopOnly)")}</small>}
                 {info.error && <small className="plugin-error">{tx("Ошибка: ")}{info.error}</small>}
-                {enabled.has(p.id) && restricted && <small className="plugin-warn">{tx("Не запущен: включён безопасный режим")}</small>}
+                {enabled.has(p.id) && restricted && !desktopOnly && <small className="plugin-warn">{tx("Не запущен: включён безопасный режим")}</small>}
               </span>
-              <input type="checkbox" aria-label={tx("Включить {0}", p.manifest?.name ?? p.id)} disabled={!p.manifest || restricted} checked={enabled.has(p.id)} onChange={(e) => toggle(p.id, e.target.checked)} />
+              <input
+                type="checkbox"
+                aria-label={tx("Включить {0}", p.manifest?.name ?? p.id)}
+                disabled={!supported || restricted}
+                checked={!desktopOnly && enabled.has(p.id)}
+                onChange={(e) => toggle(p.id, e.target.checked)}
+              />
             </div>
             {running &&
               info.settingsTabs.map((tab, i) => (

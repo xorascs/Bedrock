@@ -34,12 +34,13 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
   const [hitIdx, setHitIdx] = useState(0)
   const [quote, setQuote] = useState<SelectedQuote | null>(null)
   const pagesRef = useRef<HTMLDivElement>(null)
+  const url = fileUrl(path) // changes once a phone has downloaded the file
 
   useEffect(() => {
     let alive = true
     setError(null)
     setDoc(null)
-    const task = pdfjs.getDocument({ url: fileUrl(path) })
+    const task = pdfjs.getDocument({ url })
     void task.promise
       .then(async (pdf) => {
         if (!alive) return void task.destroy()
@@ -69,7 +70,7 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
       alive = false
       void task.destroy()
     }
-  }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [url]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Scroll to target page when doc loads or hash.page changes
   const jumpToPage = (n: number) => {

@@ -25,6 +25,7 @@
     "lib0": "^0.2.120",
     "markdown-it": "^15.0.3",
     "markdown-it-footnote": "^4.0.0",
+    "yaml": "^2.9.1",
     "yjs": "^13.6.33"
   },
   "devDependencies": {

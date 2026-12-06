@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { type ConfirmOptions, type ConfirmRequest, createConfirmQueue } from './confirmQueue'
 import { Icon } from './Icon'
+import { useBackHandler } from './mobile'
 import { tx } from './i18n.ts'
 
 export type { ConfirmOptions }
@@ -28,6 +29,7 @@ const queue = createConfirmQueue((current) => {
 export const confirmDialog = (options: ConfirmOptions): Promise<boolean> => queue.ask(options)
 
 function ConfirmModal({ req, onAnswer }: { req: ConfirmRequest; onAnswer: (ok: boolean) => void }) {
+  useBackHandler(true, () => (onAnswer(false), true))
   const box = useRef<HTMLDivElement>(null)
   const cancelBtn = useRef<HTMLButtonElement>(null)
   const confirmBtn = useRef<HTMLButtonElement>(null)

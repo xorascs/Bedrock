@@ -175,6 +175,30 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     const cookie = ok.headers.get('Set-Cookie')!.split(';')[0]
     assert.equal((await fetch(`${BASE}/site/feat/Blog/Post`, { headers: { Cookie: cookie } })).status, 200)
     assert.equal((await fetch(`${BASE}/site/feat/Blog/Post`, { headers: { Cookie: `${cookie}0` } })).status, 401)
+
+    // --- the Android app: its WebView can't send "Authorization" on a WebSocket, so it opens one with a ticket ---
+    const pre = await fetch(`${BASE}/v/feat/ticket`, { method: 'OPTIONS', headers: { Origin: 'https://localhost', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization' } })
+    assert.equal(pre.status, 204)
+    assert.equal(pre.headers.get('Access-Control-Allow-Origin'), 'https://localhost')
+    const issued = await fetch(`${BASE}/v/feat/ticket?user=dora&ro=1`, { method: 'POST', headers: { Origin: 'https://localhost' } })
+    assert.equal(issued.headers.get('Access-Control-Allow-Origin'), 'https://localhost')
+    const { ticket } = (await issued.json()) as { ticket: string }
+    assert.equal((await fetch(`${BASE}/v/feat/ticket?user=dora`)).status, 405) // POST only
+    const opens = (query: string) =>
+      new Promise<boolean>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v/feat?${query}`)
+        ws.onopen = () => (ws.close(), resolve(true))
+        ws.onerror = () => resolve(false)
+      })
+    const dora = connect(`ticket=${ticket}`) // no ?user=: who it is comes from the ticket alone
+    await until('dora online by ticket', () => dora.client.user === 'dora')
+    assert.equal(dora.client.readOnly, true) // the ticket keeps the read-only role
+    await until('dora reads the vault', () => dora.files.has('note-1'))
+    dora.client.stop()
+    assert.equal(await opens(`ticket=${ticket}`), false) // used once already
+    assert.equal(await opens(`ticket=${ticket.slice(0, -2)}xx`), false) // forged
+    const otherVault = (await (await fetch(`${BASE}/v/other/ticket?user=dora`, { method: 'POST' })).json()) as { ticket: string }
+    assert.equal(await opens(`ticket=${otherVault.ticket}`), false) // another vault's
     alice.client.stop()
   } finally {
     for (const c of clients) c.stop()
