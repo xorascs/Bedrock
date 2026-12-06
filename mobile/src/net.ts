@@ -37,9 +37,9 @@ export function jwtClaims(token: string): { email: string; name: string; exp: nu
 
 /** Signs in with Google; `silent`: with the account already chosen, without asking (to renew the ID token). */
 export async function googleSignIn(silent: boolean): Promise<string> {
-  initialized ??= SocialLogin.initialize({ google: { webClientId: WEB_CLIENT_ID } })
+  initialized ??= SocialLogin.initialize({ google: { webClientId: WEB_CLIENT_ID, skipAuthOnlyAuthorizationAfterSignIn: true } })
   await initialized
-  const res = await SocialLogin.login({ provider: 'google', options: silent ? { filterByAuthorizedAccounts: true, autoSelectEnabled: true } : { scopes: ['email', 'profile'] } })
+  const res = await SocialLogin.login({ provider: 'google', options: silent ? { filterByAuthorizedAccounts: true, autoSelectEnabled: true } : {} })
   const token = (res.result as { idToken?: string | null }).idToken
   if (!token) throw new Error('Google не выдал вход')
   idToken = { token, exp: jwtClaims(token).exp }
