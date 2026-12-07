@@ -27,4 +27,4 @@ fileAssociations:
     name: Markdown
     description: Заметка Markdown
     role: Editor
-# Auto-update feed: electron-builder.config.cjs adds `publish` (generic, url from BEDROCK_UPDATE_URL) so latest.yml is produced.
+# Auto-update feed: electron-builder.config.cjs adds fixed GitHub Releases publish (xorascs/Bedrock) so latest.yml is produced.

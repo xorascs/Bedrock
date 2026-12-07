@@ -4,7 +4,7 @@
 import { EditorView } from '@codemirror/view'
 import { useSyncExternalStore } from 'react'
 import type { AppCtx } from './appContext'
-import { isAndroid, isCommunityPluginSupported } from './mobile'
+import { isAndroid, isCommunityPluginSupported, isWeb } from './mobile'
 import { notify } from './notice'
 import { bindObsidianApi, construct, Editor, editorEditorField, editorInfoField, editorLivePreviewField, MarkdownView, obsidianRequire, type Plugin, type PluginManifest, vaultEvent, WorkspaceLeaf } from './obsidianApi'
 import { installObsidianDom } from './obsidianDom'
@@ -83,6 +83,7 @@ export function refreshCommunityPlugins() {
 
 /** Runs the enabled community plugins of `vault` (main window) and follows changes; returns the stop function. */
 export function startCommunityPlugins(vault: Vault, vaultId: string, ctx: () => AppCtx, runCommand: (id: string) => boolean): () => void {
+  if (isWeb()) return () => {} // Arbitrary community JS plugins stay disabled in web mode to protect session tokens.
   let stopped = false
   let compat: ReturnType<typeof hostPlugin> = null
   let app: ReturnType<typeof bindObsidianApi> = null

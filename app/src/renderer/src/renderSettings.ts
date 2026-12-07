@@ -2,10 +2,11 @@
 // Views that render notes subscribe with onRenderChange and redraw.
 
 export type PropertiesMode = 'visible' | 'hidden' | 'source'
-export type RenderSettings = { propertiesMode: PropertiesMode; strictLineBreaks: boolean }
+export type NoteTitleSource = 'filename' | 'title' | 'h1' | 'auto'
+export type RenderSettings = { propertiesMode: PropertiesMode; strictLineBreaks: boolean; dateFormat: string; noteTitleSource: NoteTitleSource }
 
 const KEY = 'bedrock.render'
-export const RENDER_DEFAULTS: RenderSettings = { propertiesMode: 'visible', strictLineBreaks: false }
+export const RENDER_DEFAULTS: RenderSettings = { propertiesMode: 'visible', strictLineBreaks: false, dateFormat: '', noteTitleSource: 'filename' }
 const DEFAULTS = RENDER_DEFAULTS
 
 function load(): RenderSettings {

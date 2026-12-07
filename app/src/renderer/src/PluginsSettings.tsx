@@ -3,7 +3,7 @@ import { ChevronRight, X } from 'lucide'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
-import { useBackHandler } from './mobile'
+import { isWeb, useBackHandler } from './mobile'
 import { parseHeader, pluginId, type PluginManifest } from './pluginModel'
 import {
   disablePlugin,
@@ -66,6 +66,7 @@ type Pending = { id: string; manifest: PluginManifest }
 /** Settings → Plugins: the vault's plugins, each enabled personally after a warning. */
 export function PluginsSection() {
   usePlugins()
+  const web = isWeb()
   const plugins = pluginList()
   const [confirming, setConfirming] = useState<{ id: string; manifest: PluginManifest } | null>(null)
   const [naming, setNaming] = useState<Pending | null>(null)
@@ -98,6 +99,11 @@ export function PluginsSection() {
 
   return (
     <>
+      {web && (
+        <p className="muted modal-note">
+          {tx("В веб-версии запуск сторонних JS-плагинов отключён для защиты токенов сессии и локального кэша браузера.")}
+        </p>
+      )}
       <p className="muted modal-note">
         {tx("Плагины общие: их код хранится в хранилище и виден всем. Запускается плагин только у тех, кто его включил ")}<Scope />.
       </p>

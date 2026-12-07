@@ -12,7 +12,7 @@ import type { AppCtx, Command } from './appContext'
 import { type Action, ActionsBar, type Panel, SidebarTabs, VaultPanel } from './Sidebars'
 import { movePanel, normalizeSides, type Sides } from './sideLayout'
 import { LayoutView, TabBar, type Tabs, TabSwitcher, usePanes, type View } from './Tabs'
-import { classifyDrawerSwipe, formatSharedNote, isAndroid, useBackHandler, useIsMobile, useKeyboardOpen } from './mobile'
+import { classifyDrawerSwipe, formatQuickCaptureEntry, formatSharedNote, isAndroid, isNonDesktop, isWeb, sanitizeInboxPath, useBackHandler, useIsMobile, useKeyboardOpen } from './mobile'
 import { fillTemplate, formatDate, parseDateName } from './templates'
 import { Editor } from './Editor'
 import { confirmDialog } from './ConfirmDialog'
@@ -42,9 +42,10 @@ import { audioCommands, RecordingIndicator } from './AudioRecorder'
 import { vaultLinkHost } from './linkHost'
 import { addInternalLink, insertCallout, insertTable, markdownCommands } from './markdownCommands'
 import { composerCommands } from './NoteComposer'
-import { OutlineView } from './OutlineView'
+import { OutlineView, RenameHeadingDialog } from './OutlineView'
 import { PropertiesView } from './PropertiesView'
 import { bindPropertyTypes, localDate } from './propertyTypes'
+import { onRenderChange } from './renderSettings'
 import { renderQueryBlock, searchCommands, SearchView } from './SearchView'
 import { TagsView } from './TagsView'
 import { countCharacters, countWords } from './wordCount'
@@ -131,26 +132,28 @@ function SignIn({ onKey }: { onKey: () => void }) {
   )
 }
 
-/** Right after signing in: where the vault lives on this computer. On Android the folder is created automatically in app storage. */
+/** Right after signing in: where the vault lives on this computer. On Android and Web storage is automatic. */
 function ChooseFolder({ account }: { account: { email: string; name: string } }) {
-  const android = isAndroid()
+  const autoStorage = isNonDesktop()
+  const web = isWeb()
+  const folderLabel = web ? 'Память браузера (IndexedDB)' : 'Память приложения'
   const [error, setError] = useState('')
   const [server, setServer] = useState(DEFAULT_SERVER)
-  const [opening, setOpening] = useState(android && !!DEFAULT_SERVER)
-  const openAndroid = async (url: string) => {
+  const [opening, setOpening] = useState(autoStorage && !!DEFAULT_SERVER)
+  const openAuto = async (url: string) => {
     setOpening(true)
     setError('')
-    const problem = await window.bedrock.setConfig({ vaultPath: 'Память приложения', serverUrl: url, vaultId: 'main', userName: account.name || account.email })
+    const problem = await window.bedrock.setConfig({ vaultPath: folderLabel, serverUrl: url, vaultId: 'main', userName: account.name || account.email })
     if (problem) {
       setOpening(false)
       setError(problem)
     } else void window.bedrock.reload()
   }
   useEffect(() => {
-    if (android && DEFAULT_SERVER) void openAndroid(DEFAULT_SERVER)
+    if (autoStorage && DEFAULT_SERVER) void openAuto(DEFAULT_SERVER)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   async function choose() {
-    if (android) return void openAndroid(server)
+    if (autoStorage) return void openAuto(server)
     const vaultPath = await window.bedrock.pickFolder()
     if (!vaultPath) return
     const problem = await window.bedrock.setConfig({ vaultPath, serverUrl: server, vaultId: 'main', userName: account.name || account.email })
@@ -159,11 +162,15 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
   }
   return (
     <div className="setup">
-      <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> {android ? tx('Хранилище') : tx('Папка хранилища')}</h1>
+      <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> {autoStorage ? tx('Хранилище') : tx('Папка хранилища')}</h1>
       <p className="muted">
         {tx('Вы вошли как ')}{account.email}.{' '}
-        {android
-          ? (opening ? tx('Подключение…') : tx('Укажите адрес сервера синхронизации — папка хранилища создастся автоматически в памяти приложения.'))
+        {autoStorage
+          ? (opening
+              ? tx('Подключение…')
+              : web
+                ? tx('Укажите адрес сервера синхронизации — локальный снимок хранилища сохранится в IndexedDB браузера.')
+                : tx('Укажите адрес сервера синхронизации — папка хранилища создастся автоматически в памяти приложения.'))
           : tx('Выберите папку на этом компьютере: в ней будут заметки, общие с командой. Подойдёт пустая или ваша папка Obsidian.')}
       </p>
       {!DEFAULT_SERVER && (
@@ -172,8 +179,8 @@ function ChooseFolder({ account }: { account: { email: string; name: string } })
           <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://…" />
         </label>
       )}
-      {(!android || !opening) && (
-        <button type="submit" onClick={choose}>{android ? tx('Открыть хранилище') : tx('Выбрать папку…')}</button>
+      {(!autoStorage || !opening) && (
+        <button type="submit" onClick={choose}>{autoStorage ? tx('Открыть хранилище') : tx('Выбрать папку…')}</button>
       )}
       {error && <p className="error">{tx(error)}</p>}
       <p className="muted">{tx('Сервер и хранилище меняются в Настройках → Сервер.')}</p>
@@ -187,11 +194,11 @@ function TitleBar({ subtitle }: { subtitle?: string }) {
   const platform = window.bedrock.platform
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
-    if (platform === 'android') return
+    if (platform === 'android' || platform === 'web') return
     void window.bedrock.isMaximized().then(setMaximized)
     return window.bedrock.onMaximized(setMaximized)
   }, [platform])
-  if (platform === 'android') return null
+  if (platform === 'android' || platform === 'web') return null
   // macOS and Windows draw their own window buttons (Windows: with Snap Layouts); leave room for them.
   const room = platform === 'darwin' ? { paddingLeft: 80 } : platform === 'win32' ? { paddingRight: 140 } : undefined
   return (
@@ -219,9 +226,10 @@ function TitleBar({ subtitle }: { subtitle?: string }) {
 }
 
 function Setup({ initial, onCancel }: { initial: Config | null; onCancel?: () => void }) {
-  const android = isAndroid()
+  const nonDesktop = isNonDesktop()
+  const web = isWeb()
   const [form, setForm] = useState<Config>(() => ({
-    vaultPath: initial?.vaultPath ?? (android ? 'Память приложения' : ''),
+    vaultPath: initial?.vaultPath ?? (web ? 'Память браузера (IndexedDB)' : nonDesktop ? 'Память приложения' : ''),
     serverUrl: initial?.serverUrl ?? DEFAULT_SERVER,
     vaultId: initial?.vaultId ?? 'main',
     userName: initial?.userName ?? '',
@@ -248,7 +256,7 @@ function Setup({ initial, onCancel }: { initial: Config | null; onCancel?: () =>
   return (
     <form className="setup" onSubmit={save}>
       <h1><span className="titlebar-mark setup-mark" aria-hidden="true" /> Bedrock</h1>
-      {!android && (
+      {!nonDesktop && (
         <label>
          {tx("Папка хранилища на этом компьютере")}
           <div className="row">
@@ -484,26 +492,32 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     void vault.saveAll().then(() => window.bedrock.openWindow(v))
   }, [vault])
 
-  /** Opens a file, optionally at a line (search results, backlinks, outline). Without `inNewTab`, the click decides. */
-  const openNote = useCallback((id: string, line?: number, inNewTab?: boolean) => {
+  /** Opens a file, optionally at a line (search results, backlinks, outline) or PDF subpath (`page=N`). Without `inNewTab`, settings & click modifiers decide. */
+  const openNote = useCallback((id: string, line?: number, inNewTab?: boolean, sub?: string) => {
     const how = takeIntent()
-    if (inNewTab === undefined && how?.split) return openInSplit({ kind: 'note', id })
-    const newTab = inNewTab ?? how?.newTab ?? false
+    if (inNewTab === undefined && how?.split) return openInSplit({ kind: 'note', id, ...(sub ? { sub } : {}) })
+    const es = getEditorSettings()
+    const forceNewTab = inNewTab === true || (inNewTab === undefined && !!how?.newTab)
+    const targetView: View = { kind: 'note', id, ...(sub ? { sub } : {}) }
+    const reuseExisting = es.reuseExistingTab && !forceNewTab
+    const existing = reuseExisting ? panes.findTab(targetView, activeRef.current) : null
+    const newTab = inNewTab ?? (how?.newTab ? true : es.openInNewTab)
+    const reuseEmpty = inNewTab === undefined && !how?.newTab && es.openInNewTab
+    const targetPane = existing?.pane ?? activeRef.current
     if (line !== undefined) {
-      const pane = activeRef.current
-      setReadingOf(pane, false)
-      pendingJump.current = { pane, line }
-      const editor = editorViews.current.get(pane)
-      if (editor && noteIdRef.current === id && !newTab) {
+      setReadingOf(targetPane, false)
+      pendingJump.current = { pane: targetPane, line }
+      const editor = editorViews.current.get(targetPane)
+      if (editor && (existing || (noteIdRef.current === id && !newTab))) {
         jump(editor, line)
         pendingJump.current = null
       }
     }
-    if (newTab && line === undefined) setReadingOf(activeRef.current, getEditorSettings().defaultView === 'reading')
+    if (!existing && newTab && line === undefined) setReadingOf(targetPane, es.defaultView === 'reading')
     rememberRecent('bedrock.recent.files', id) // the quick switcher lists recent files first
-    setView({ kind: 'note', id }, newTab)
+    setView(targetView, newTab, undefined, { reuseExisting, reuseEmpty })
     closeDrawers()
-  }, [setView, setReadingOf, openInSplit, closeDrawers])
+  }, [setView, setReadingOf, openInSplit, closeDrawers, panes.findTab])
   const noteIdRef = useRef(noteId)
   noteIdRef.current = noteId
   const activePathRef = useRef<string | undefined>(undefined)
@@ -515,14 +529,17 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     if (!id) return
     const entry = vault.entry(id)
     if (entry?.hash && mediaKind(entry.path) === 'pdf' && sub) {
+      const es = getEditorSettings()
       rememberRecent('bedrock.recent.files', id)
-      setView({ kind: 'note', id, sub }, false)
+      setView({ kind: 'note', id, sub }, es.openInNewTab, undefined, { reuseExisting: es.reuseExistingTab, reuseEmpty: es.openInNewTab })
       return
     }
     const line = sub ? findSubpathLine(vault.text(id), sub) : null
     openNote(id, line ?? undefined)
   }, [vault, openNote, setView])
   const embed = useCallback((target: string) => vault.embedSource(target, noteIdRef.current ?? undefined), [vault])
+  const [, setRenderTick] = useState(0)
+  useEffect(() => onRenderChange(() => setRenderTick((t) => t + 1)), [])
   useMemo(() => bindPropertyTypes(vault.meta), [vault]) // the vault's shared property types
   useMemo(() => registerCodeBlock('query', (el, source) => renderQueryBlock(el, source, { vault, openNote })), [vault, openNote])
   /** A date property's day: open (or create) that daily note. */
@@ -626,6 +643,55 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     if (next) openNote(next.id, undefined, false)
     else notify(dir < 0 ? tx('Более ранних ежедневных заметок нет') : tx('Более поздних ежедневных заметок нет'))
   }
+  // Android Quick Capture widget + WorkManager background sync: keep daily folder/format synced and drain any queued captures on start/resume.
+  useEffect(() => {
+    if (!isAndroid() || popout) return
+    const syncMeta = () => {
+      const s = vault.settings()
+      void window.bedrock.configureBackgroundSync({ dailyFolder: s.dailyFolder, dailyFormat: s.dailyFormat }).catch(() => {})
+    }
+    const drain = async () => {
+      if (vault.client.readOnly) return
+      const items = await window.bedrock.takeQuickCaptures().catch(() => [])
+      if (!items.length) return
+      const status = await window.bedrock.getBackgroundSyncStatus().catch(() => null)
+      const inboxPath = sanitizeInboxPath(status?.inboxPath || 'Inbox.md')
+      let saved = 0
+      for (const item of items) {
+        const entry = formatQuickCaptureEntry(item.text, item.createdAt)
+        if (!entry) continue
+        if (item.target === 'daily') {
+          const id = await vault.dailyNote(new Date(item.createdAt))
+          if (id) {
+            const cur = vault.text(id)
+            vault.replaceText(id, cur ? `${cur.replace(/\s+$/, '')}\n${entry}\n` : `${entry}\n`)
+            saved++
+            continue
+          }
+        }
+        const existing = vault.idByPath(inboxPath)
+        if (existing) {
+          const cur = vault.text(existing)
+          vault.replaceText(existing, cur ? `${cur.replace(/\s+$/, '')}\n${entry}\n` : `${entry}\n`)
+          saved++
+        } else {
+          const created = vault.createAt(inboxPath, `${entry}\n`)
+          if ('id' in created) saved++
+        }
+      }
+      if (saved) notify(tx('Сохранено быстрых заметок: {0}', saved), 'info')
+    }
+    syncMeta()
+    void drain()
+    const offResume = window.bedrock.onResume(() => {
+      syncMeta()
+      void drain()
+    })
+    return () => {
+      offResume()
+    }
+  }, [vault, popout])
+
   // what the vault settings ask to open when it opens (main window only)
   onStarted.current = () => {
     if (popout) return
@@ -725,7 +791,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
       ...BUILTIN_PANELS[9],
       render: () => (current ? <FootnotesView text={vault.text(current.id)} onJump={(line) => activeEditor() ? jump(activeEditor()!, line) : openNote(current.id, line)} /> : noFile),
     },
-    { ...BUILTIN_PANELS[8], render: () => <PropertiesView vault={vault} onSearch={(q) => (setQuery(q), showPanel('search'))} activeId={current?.id} openDate={openDate} /> },
+    { ...BUILTIN_PANELS[8], render: () => <PropertiesView vault={vault} onSearch={(q) => (setQuery(q), showPanel('search'))} activeId={current || activeCanvas ? noteId : null} openDate={openDate} /> },
     {
       ...BUILTIN_PANELS[10],
       render: () =>
@@ -883,6 +949,19 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
           { id: 'reading-beside', label: tx('Чтение и редактирование рядом'), run: () => setReadingOf(panes.split(activePane, 'row'), !reading) },
           { id: 'source', label: tx('Live Preview / исходный код'), run: () => setEditMode((m) => (m === 'live' ? 'source' : 'live')) },
           { id: 'rename', label: tx('Переименовать заметку'), hotkey: 'F2', run: focusTitle },
+          ...(!vault.client.readOnly
+            ? [
+                {
+                  id: 'rename-heading',
+                  label: tx('Переименовать заголовок (с обновлением ссылок)'),
+                  run: () => {
+                    const ed = activeEditor()
+                    const cursorLine = ed ? ed.state.doc.lineAt(ed.state.selection.main.head).number - 1 : undefined
+                    showModal((close) => <RenameHeadingDialog vault={vault} id={current.id} initialLine={cursorLine} onClose={close} />)
+                  },
+                },
+              ]
+            : []),
           { id: 'delete', label: tx('Удалить заметку'), run: () => remove(current.id, current.path) },
           { id: 'template', label: tx('Вставить шаблон'), hotkey: 'Alt+T', run: () => setPalette('templates') },
           { id: 'insert-date', label: tx('Вставить текущую дату'), run: () => insertText(formatDate(new Date(), vault.settings().dateFormat)) },
@@ -940,7 +1019,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   const DESKTOP_ONLY_COMMANDS = new Set(['open-in-window', 'export-pdf', 'check-updates', 'install-update', 'show-in-system', 'open-default-app'])
   const WIDE_ONLY_COMMANDS = new Set(['split-right', 'split-down', 'close-pane', 'reading-beside', 'stacked', 'ribbon'])
   const visible = commands.filter(
-    (c) => (!COMMAND_PLUGIN[c.id] || on(COMMAND_PLUGIN[c.id])) && !(android && DESKTOP_ONLY_COMMANDS.has(c.id)) && !(mobile && WIDE_ONLY_COMMANDS.has(c.id)),
+    (c) => (!COMMAND_PLUGIN[c.id] || on(COMMAND_PLUGIN[c.id])) && !(isNonDesktop() && DESKTOP_ONLY_COMMANDS.has(c.id)) && !(mobile && WIDE_ONLY_COMMANDS.has(c.id)),
   )
   commands.length = 0
   commands.push(...visible)
@@ -1011,7 +1090,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
     const show = (id: string, line: number | undefined, pane?: PaneType) => {
       if (pane === 'window') void window.bedrock.openWindow({ kind: 'note', id })
       else if (pane === 'split') openInSplit({ kind: 'note', id })
-      else openNote(id, line, pane === 'tab')
+      else openNote(id, line, pane === 'tab' ? true : undefined)
     }
     if (a.action === 'open') {
       let id = vault.resolve(a.file.replace(/\.md$/, ''))
@@ -1158,7 +1237,14 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
             <div className="note-scroll" data-path={current.path}>
               {editorSettings.inlineTitle && <InlineTitle key={current.path} path={current.path} rename={(path) => vault.rename(current.id, path)} />}
               {paneReading ? (
-                <Reader doc={doc} open={open} embed={(t) => vault.embedSource(t, current.id)} refreshKey={vault.version} openDate={openDate} />
+                <Reader
+                  doc={doc}
+                  open={open}
+                  embed={(t) => vault.embedSource(t, current.id)}
+                  refreshKey={vault.version}
+                  openDate={openDate}
+                  onEdit={() => !vault.client.readOnly && setReadingOf(pane, false)}
+                />
               ) : (
                 <Editor id={current.id} doc={doc} awareness={vault.client.awareness} mode={editMode} host={host} notesKey={notesKey + vault.version} onView={isActive ? onViewOf(pane) : undefined} commands={allCommands} readOnly={vault.client.readOnly} />
               )}
@@ -1171,7 +1257,7 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
           </div>
         )}
         {!pv && <div className="empty">{tx("Выберите заметку слева или создайте новую (Ctrl+N). Ctrl+O — быстрый переход, Ctrl+P — команды.")}</div>}
-        {attachment && <AttachmentView path={attachment.path} sub={pv?.kind === 'note' ? pv.sub : undefined} />}
+        {attachment && <AttachmentView path={attachment.path} sub={pv?.kind === 'note' ? pv.sub : undefined} vault={vault} onOpenNote={(id) => openNote(id)} />}
         {canvas && doc && noteId && (
           <div className="pane">
             <div className="note-header">
@@ -1551,12 +1637,12 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
               const id = vault.resolve(item.id.slice('unresolved:'.length), true)
               if (id) {
                 if (split) openInSplit({ kind: 'note', id })
-                else openNote(id, undefined, inNewTab)
+                else openNote(id, undefined, inNewTab || undefined)
               }
               return
             }
             if (split) openInSplit({ kind: 'note', id: item.id })
-            else openNote(item.id, undefined, inNewTab)
+            else openNote(item.id, undefined, inNewTab || undefined)
           }}
           onCreate={(name) => open(name)}
           onClose={() => setPalette(null)}
@@ -1811,12 +1897,12 @@ function tabTitle(view: View | null, vault: Vault): string {
   if (!view) return tx('Новая вкладка')
   if (view.kind === 'graph') return tx('Граф')
   if (view.kind === 'web') return webTitles.get(view.url) || view.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]
-  const path = vault.entry(view.id)?.path ?? ''
-  return view.kind === 'local' ? tx("Граф: {0}", displayName(path)) : displayName(path)
+  const label = vault.noteTitle(view.id) || displayName(vault.entry(view.id)?.path ?? '')
+  return view.kind === 'local' ? tx("Граф: {0}", label) : label
 }
 
 /** An attachment opened from the file tree: picture, PDF.js viewer, audio or video. */
-function AttachmentView({ path, sub }: { path: string; sub?: string }) {
+function AttachmentView({ path, sub, vault, onOpenNote }: { path: string; sub?: string; vault: Vault; onOpenNote: (id: string) => void }) {
   const host = useRef<HTMLDivElement>(null)
   const media = mediaKind(path)
   const url = media && media !== 'pdf' ? fileUrl(path) : ''
@@ -1829,7 +1915,7 @@ function AttachmentView({ path, sub }: { path: string; sub?: string }) {
       <div className="note-header">
         <span className="breadcrumb muted">{path.split('/').join(' / ')}</span>
       </div>
-      {media === 'pdf' ? <PdfViewer path={path} sub={sub} /> : <div className="attachment-view" ref={host} />}
+      {media === 'pdf' ? <PdfViewer path={path} sub={sub} vault={vault} onOpenNote={onOpenNote} /> : <div className="attachment-view" ref={host} />}
     </div>
   )
 }

@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
         registerPlugin(LocalNetworkPlugin.class);
         registerPlugin(ShareIntentPlugin.class);
         registerPlugin(VaultTransferPlugin.class);
+        registerPlugin(QuickCapturePlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (getBridge() != null && getBridge().getWebView() != null) {

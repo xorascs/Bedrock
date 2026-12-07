@@ -18,6 +18,9 @@ export type PdfOptions = { pageSize?: 'A3' | 'A4' | 'A5' | 'Legal' | 'Letter' | 
 export type PdfRequest = { html: string; css: string; title: string; options?: PdfOptions }
 export type SharedFile = { name: string; mimeType: string; uri: string; size: number }
 export type SharedContent = { subject?: string; text?: string; files: SharedFile[] }
+export type QuickCaptureItem = { id: string; text: string; target: 'inbox' | 'daily'; createdAt: number }
+export type BackgroundSyncConfig = { intervalMinutes: number; wifiOnly: boolean; inboxPath: string }
+export type BackgroundSyncStatus = BackgroundSyncConfig & { pending: number; lastSyncAt: number; lastSyncStatus: string }
 export type VaultExportResult = { cancelled: boolean; exported: number; skipped: number }
 export type VaultImportResult = { cancelled: boolean; imported: number; obsidian: number; skipped: number }
 
@@ -122,6 +125,28 @@ const api = {
   exportVault: async (): Promise<VaultExportResult> => ({ cancelled: true, exported: 0, skipped: 0 }),
   /** Imports notes, attachments and allowed .obsidian/ files from a user-picked SAF folder on Android. */
   importVault: async (_allFileTypes?: boolean): Promise<VaultImportResult> => ({ cancelled: true, imported: 0, obsidian: 0, skipped: 0 }),
+  /** Drains notes captured from the Android home-screen Quick Capture widget; empty on desktop. */
+  takeQuickCaptures: async (): Promise<QuickCaptureItem[]> => [],
+  /** Configures WorkManager background sync & widget Inbox/Daily paths on Android. */
+  configureBackgroundSync: async (_cfg: Partial<BackgroundSyncConfig> & { dailyFolder?: string; dailyFormat?: string }): Promise<BackgroundSyncStatus> => ({
+    intervalMinutes: 0,
+    wifiOnly: false,
+    inboxPath: 'Inbox.md',
+    pending: 0,
+    lastSyncAt: 0,
+    lastSyncStatus: '',
+  }),
+  /** Reads current WorkManager background sync settings and last run status on Android. */
+  getBackgroundSyncStatus: async (): Promise<BackgroundSyncStatus> => ({
+    intervalMinutes: 0,
+    wifiOnly: false,
+    inboxPath: 'Inbox.md',
+    pending: 0,
+    lastSyncAt: 0,
+    lastSyncStatus: '',
+  }),
+  /** Requests an immediate one-shot WorkManager sync on Android. */
+  triggerBackgroundSync: async (): Promise<void> => {},
 
   /** Personal settings of this computer (spellcheck languages, update address…); `languages`: what the spellchecker offers. */
   /** Reloads this window from scratch (no cache). */
@@ -159,8 +184,8 @@ const api = {
   /** x-success / x-error of a bedrock:// link (another program's address). */
   openCallback: (url: string): Promise<void> => ipcRenderer.invoke('shell:open-callback', url),
 
-  /** Custom title bar ('win32', 'darwin'…); the Android app's bridge says 'android'. */
-  platform: process.platform,
+  /** Custom title bar ('win32', 'darwin'…); Android says 'android', Browser Web App says 'web'. */
+  platform: process.platform as NodeJS.Platform | 'web',
   /** Repaints the Windows caption buttons in the theme's colours ('#rrggbb'). */
   setTheme: (theme: 'light' | 'dark', colors?: { color: string; symbolColor: string }) => ipcRenderer.send('window:theme', theme, colors),
   minimize: () => ipcRenderer.send('window:minimize'),

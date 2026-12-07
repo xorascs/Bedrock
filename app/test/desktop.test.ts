@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId } from '../src/main/config.ts'
+import { cleanPrefs, DEFAULT_PREFS, DEFAULT_UPDATE_REPO, migrate, newVaultId, resolveUpdateFeed } from '../src/main/config.ts'
 import { absolutizeCss } from '../src/renderer/src/pdfOptions.ts'
 import { conflicts, findCommand, hotkeyFromEvent, hotkeysOf, normalizeHotkey } from '../src/renderer/src/hotkeys.ts'
 import { accentVars, THEMES, themeCss, themePreview, titleBarColours } from '../src/renderer/src/theme.ts'
@@ -26,13 +26,27 @@ test('new config: bad entries dropped, missing active falls back to the first', 
 })
 
 test('prefs: only valid values are kept', () => {
-  const p = cleanPrefs({ updateUrl: 'http://insecure/', spellcheck: ['ru', 'xx', 'ru', 5], zoom: 99, linksInViewer: 'yes' }, DEFAULT_PREFS, ['ru', 'en-US'])
-  assert.equal(p.updateUrl, '')
+  const p = cleanPrefs({ autoUpdate: 'no', spellcheck: ['ru', 'xx', 'ru', 5], zoom: 99, linksInViewer: 'yes' }, DEFAULT_PREFS, ['ru', 'en-US'])
+  assert.equal(p.autoUpdate, true)
   assert.deepEqual(p.spellcheck, ['ru'])
   assert.equal(p.zoom, 5)
   assert.equal(p.linksInViewer, false)
-  assert.equal(cleanPrefs({ updateUrl: ' https://files.team/bedrock ' }, DEFAULT_PREFS).updateUrl, 'https://files.team/bedrock/')
-  assert.equal(cleanPrefs({ updateUrl: '' }, { ...DEFAULT_PREFS, updateUrl: 'https://a/' }).updateUrl, '')
+  assert.equal(cleanPrefs({ autoUpdate: false }, DEFAULT_PREFS).autoUpdate, false)
+})
+
+test('auto-update feed: fixed GitHub Releases feed, toggleable off, legacy config preserved', () => {
+  assert.deepEqual(resolveUpdateFeed(DEFAULT_PREFS), { provider: 'github', ...DEFAULT_UPDATE_REPO })
+  assert.equal(resolveUpdateFeed({ autoUpdate: false }), null)
+  // Legacy config.json with old updateUrl upgrades to fixed GitHub auto-updates while preserving per-user server & key
+  const legacy = migrate({
+    vaults: [{ id: 'v1', label: 'Team', vaultPath: 'D:/Notes', serverUrl: 'https://custom.example', vaultId: 'team', userName: 'ann', accessKey: 'enc:secret' }],
+    active: 'v1',
+    prefs: { updateUrl: 'https://old.mirror/', spellcheck: ['ru'], linksInViewer: false, zoom: 0, lang: 'ru', idleDays: 14 },
+  })
+  assert.equal(legacy.prefs.autoUpdate, true)
+  assert.equal('updateUrl' in legacy.prefs, false)
+  assert.equal(legacy.vaults[0].serverUrl, 'https://custom.example')
+  assert.equal(legacy.vaults[0].accessKey, 'enc:secret')
 })
 
 test('hotkeys normalise to one spelling', () => {

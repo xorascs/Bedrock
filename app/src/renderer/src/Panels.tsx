@@ -1,6 +1,7 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { displayName, linkingLines, linkMention, linkTargets, mentionLines, resolveLink } from './links'
 import { noteAliases } from './properties'
+import { MarkdownSnippet } from './SearchView'
 import { ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, RotateCcw, TextQuote, X } from 'lucide'
 import { confirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
@@ -69,6 +70,22 @@ export function Backlinks({ vault, id, onOpen, compact }: { vault: Vault; id: st
   if (!self) return null
   const name = displayName(self.path)
   const q = filter.trim().toLowerCase()
+  const filterHighlight = useMemo(() => {
+    if (!q) return undefined
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+    return (s: string) => {
+      const out: { text: string; hit: boolean }[] = []
+      let at = 0
+      re.lastIndex = 0
+      for (let m = re.exec(s); m && m[0].length; m = re.exec(s)) {
+        if (m.index > at) out.push({ text: s.slice(at, m.index), hit: false })
+        out.push({ text: m[0], hit: true })
+        at = m.index + m[0].length
+      }
+      if (at < s.length || !out.length) out.push({ text: s.slice(at), hit: false })
+      return out
+    }
+  }, [q])
   const others = notes
     .filter((n) => n.id !== id && !vault.isExcluded(n.path))
     .sort((a, b) => (sortDesc ? b.path.localeCompare(a.path) : a.path.localeCompare(b.path)))
@@ -125,8 +142,8 @@ export function Backlinks({ vault, id, onOpen, compact }: { vault: Vault; id: st
             lines.map((i) => {
               const snippet = moreContext ? allLines.slice(Math.max(0, i - 1), Math.min(allLines.length, i + 2)).join('\n').trim() : (allLines[i] ?? '').trim()
               return (
-                <div key={i} className={`result-line${moreContext ? ' context' : ''}`} onClick={() => onOpen(n.id, i)}>
-                  {snippet}
+                <div key={i} className={`result-line${moreContext ? ' context' : ''}${link ? ' has-action' : ''}`} onClick={() => onOpen(n.id, i)}>
+                  <MarkdownSnippet text={snippet} highlight={filterHighlight} />
                   {link && (
                     <button className="link-mention" onClick={(e) => (e.stopPropagation(), linkOne(n.id, n.path, i))}>
                       {tx("Связать")}
@@ -198,8 +215,8 @@ export function OutgoingLinks({ vault, id, onOpenTarget }: { vault: Vault; id: s
           <div key={n.id} className="result">
             <div className="result-title" onClick={() => onOpenTarget(n.path)}>{n.path.replace(/\.md$/, '')}</div>
             {hitLines.slice(0, 3).map((i) => (
-              <div key={i} className="result-line">
-                {(lines[i] ?? '').trim()}
+              <div key={i} className="result-line has-action">
+                <MarkdownSnippet text={(lines[i] ?? '').trim()} />
                 <button
                   className="link-mention"
                   onClick={(e) => (

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -20,7 +21,7 @@ const BOT = 'b'.repeat(40)
 const READER = 'r'.repeat(40)
 
 async function startServer(): Promise<ChildProcess> {
-  const vars = [`TOKEN_bot:${sha(BOT)}`, `TOKEN_reader:ro:${sha(READER)}`, 'TIMEZONE:Europe/Moscow'].flatMap((v) => ['--var', v])
+  const vars = [`TOKEN_bot:${sha(BOT)}`, `TOKEN_reader:ro:${sha(READER)}`, 'TIMEZONE:Europe/Moscow', 'WEB_APP_ORIGIN:https://app.bedrock.pages.dev'].flatMap((v) => ['--var', v])
   const proc = spawn(process.execPath, [wrangler, 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', mkdtempSync(join(tmpdir(), 'bedrock-feat-')), ...vars], {
     cwd: serverDir,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
@@ -199,6 +200,93 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     assert.equal(await opens(`ticket=${ticket.slice(0, -2)}xx`), false) // forged
     const otherVault = (await (await fetch(`${BASE}/v/other/ticket?user=dora`, { method: 'POST' })).json()) as { ticket: string }
     assert.equal(await opens(`ticket=${otherVault.ticket}`), false) // another vault's
+
+    // --- Android Quick Capture / WorkManager: POST /v/<vault>/append writes live CRDT diff ---
+    assert.equal((await fetch(`${BASE}/v/feat/append?user=alice`)).status, 405) // POST only
+    assert.equal(
+      (await fetch(`${BASE}/v/feat/append?user=dora&ro=1`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'Inbox.md', text: '- blocked' }) })).status,
+      403,
+    )
+    assert.equal(
+      (await fetch(`${BASE}/v/feat/append?user=alice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '../evil.md', text: '- nope' }) })).status,
+      400,
+    )
+    const app1 = await fetch(`${BASE}/v/feat/append?user=alice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'Inbox.md', text: '- 09:15 Quick idea' }),
+    })
+    assert.equal(app1.status, 200)
+    const { id: inboxId, created } = (await app1.json()) as { id: string; created: boolean }
+    assert.equal(created, true)
+    const app2 = await fetch(`${BASE}/v/feat/append?user=alice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'Inbox.md', text: '- 09:20 Follow up' }),
+    })
+    assert.equal(app2.status, 200)
+    assert.equal(((await app2.json()) as { created: boolean }).created, false)
+    await until('alice sees quick-capture Inbox.md', () => alice.files.has(inboxId))
+    const inboxDoc = new Y.Doc()
+    alice.client.addDoc(inboxId, inboxDoc)
+    await until('alice receives appended quick-capture lines', () => inboxDoc.getText('text').toString().includes('Follow up'))
+    assert.equal(inboxDoc.getText('text').toString(), '- 09:15 Quick idea\n- 09:20 Follow up')
+
+    // --- Web App CORS, Referrer-Policy, CSWSH Origin guard (including mixed-case Upgrade), and live .base/.canvas site ---
+    const webPre = await fetch(`${BASE}/v/feat/ticket`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://app.bedrock.pages.dev', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization' },
+    })
+    assert.equal(webPre.status, 204)
+    assert.equal(webPre.headers.get('Access-Control-Allow-Origin'), 'https://app.bedrock.pages.dev')
+    assert.equal(webPre.headers.get('Referrer-Policy'), 'no-referrer')
+    const webTicketRes = await fetch(`${BASE}/v/feat/ticket?user=dora`, { method: 'POST', headers: { Origin: 'https://app.bedrock.pages.dev' } })
+    assert.equal(webTicketRes.headers.get('Referrer-Policy'), 'no-referrer')
+    const { ticket: webTicket } = (await webTicketRes.json()) as { ticket: string }
+
+    const rawWsStatus = (upgradeValue: string, origin: string, path: string) =>
+      new Promise<number>((resolve, reject) => {
+        const r = httpRequest(
+          {
+            host: '127.0.0.1',
+            port: PORT,
+            path,
+            headers: { Upgrade: upgradeValue, Connection: 'Upgrade', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13', Origin: origin },
+          },
+          (res) => {
+            res.resume()
+            resolve(res.statusCode ?? 0)
+          },
+        )
+        r.on('error', reject)
+        r.end()
+      })
+    assert.equal(await rawWsStatus('websocket', 'https://evil.example', `/v/feat?ticket=${webTicket}`), 403)
+    assert.equal(await rawWsStatus('WebSocket', 'https://evil.example', `/v/feat?ticket=${webTicket}`), 403)
+
+    // Live published .base and .canvas on /site/feat/ (turn off password first for clean GET verification)
+    alice.meta.getMap('publish').set('password', '')
+    const baseDoc = new Y.Doc()
+    baseDoc.getText('text').insert(0, 'publish: true\nviews:\n  - type: table\n    name: Main\n')
+    alice.client.addDoc('base-1', baseDoc)
+    alice.files.set('base-1', { path: 'Board.base' })
+    const canvasDoc = new Y.Doc()
+    canvasDoc.getMap('nodes').set('c1', { id: 'c1', type: 'text', x: 0, y: 0, width: 200, height: 100, text: 'Canvas live card' })
+    canvasDoc.getMap('properties').set('publish', true)
+    alice.client.addDoc('canvas-1', canvasDoc)
+    alice.files.set('canvas-1', { path: 'Diagram.canvas' })
+    await sleep(600)
+
+    const liveBase = await fetch(`${BASE}/site/feat/Board.base`)
+    assert.equal(liveBase.status, 200)
+    assert.equal(liveBase.headers.get('Referrer-Policy'), 'no-referrer')
+    assert.match(liveBase.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
+    assert.match(await liveBase.text(), /class="site-base"/)
+
+    const liveCanvas = await fetch(`${BASE}/site/feat/Diagram.canvas`)
+    assert.equal(liveCanvas.status, 200)
+    assert.match(await liveCanvas.text(), /Canvas live card/)
+
     alice.client.stop()
   } finally {
     for (const c of clients) c.stop()

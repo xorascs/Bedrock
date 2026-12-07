@@ -1,11 +1,12 @@
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ClipboardCopy, Download, Eye, EyeOff, FilePlus, LayoutGrid, List, Map as MapIcon, Plus, Settings2, SquareKanban, Table, Trash2, X } from 'lucide'
+import { ArrowDown, ArrowUp, Calendar, ChevronDown, ChevronRight, ClipboardCopy, Download, Eye, EyeOff, FileCode2, FilePlus, LayoutGrid, List, Map as MapIcon, Plus, Settings2, SquareKanban, Table, Trash2, X } from 'lucide'
 import { Fragment, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import './bases/bases-extra.css'
 import { type Document, parseDocument } from 'yaml'
 import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
-import { type BaseConfig, type BaseView as View, columnLabel, groupId, newNoteDefaults, normalize, parseBase, parseCoords, placeCard, type Row, runView, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
+import { type BaseConfig, type BaseView as View, columnLabel, groupId, newNoteDefaults, normalize, parseBase, parseCoords, placeCard, type Row, runView, splitSwimlanes, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
 import { BaseMap } from './bases/BaseMap'
+import { CalendarView } from './bases/CalendarView'
 import DOMPurify from 'dompurify'
 import { DateValue, display, Duration, FileRef, Link, Rich } from './bases/expr'
 import { FilterEditor } from './bases/FilterEditor'
@@ -15,9 +16,11 @@ import { notify } from './notice'
 import { showContextMenu } from './ContextMenu'
 import { downloadBlob } from './download'
 import { Icon } from './Icon'
+import { displayName } from './links'
 import { iconByName } from './plugins'
-import { YAML_STYLE } from './properties'
+import { applyTemplateProperties, parsePropsYaml, readFrontmatter, YAML_STYLE } from './properties'
 import { inferKind, propertyType } from './propertyTypes'
+import { fillTemplate } from './templates'
 import { useDocVersion } from './useDoc'
 import { fileUrl, mediaKind, type Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -37,8 +40,8 @@ type Props = {
   openFile: (id: string) => void
 }
 
-const VIEW_ICONS = { table: Table, cards: LayoutGrid, list: List, kanban: SquareKanban, map: MapIcon }
-const VIEW_NAMES: Record<ViewType, string> = { table: tx('Таблица'), cards: tx('Карточки'), list: tx('Список'), kanban: tx('Канбан'), map: tx('Карта') }
+const VIEW_ICONS = { table: Table, cards: LayoutGrid, list: List, kanban: SquareKanban, calendar: Calendar, map: MapIcon }
+const VIEW_NAMES: Record<ViewType, string> = { table: tx('Таблица'), cards: tx('Карточки'), list: tx('Список'), kanban: tx('Канбан'), calendar: tx('Календарь'), map: tx('Карта') }
 const FILE_COLUMNS = ['file.name', 'file.basename', 'file.path', 'file.folder', 'file.ext', 'file.size', 'file.ctime', 'file.mtime', 'file.tags', 'file.links', 'file.backlinks']
 
 let lastStats: Record<string, { ctime: number; mtime: number; size: number }> = {}
@@ -133,15 +136,30 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     )
   }
 
-  const moveCard = (path: string, from: string, to: string, index: number, shownTo: string[], sample?: Row) => {
+  const moveCard = (
+    path: string,
+    from: string,
+    to: string,
+    index: number,
+    shownTo: string[],
+    sample?: Row,
+    lane?: { from: string; to: string; sample?: Row },
+  ) => {
     const prop = normalize(view.groupBy!.property)
+    const id = vault.idByPath(path)
     if (from !== to) {
       if (!prop.startsWith('note.')) return void notify(tx('Колонки по этому свойству нельзя менять перетаскиванием'))
-      const id = vault.idByPath(path)
       if (!id || !path.endsWith('.md')) return
       const key = prop.slice('note.'.length)
       // a card from that column carries the exact value (a [[link]], a list); an empty column only has its name
       vault.setProperty(id, key, to === '' ? null : sample ? sample.file.props[key] : parseInput(to, false))
+    }
+    if (lane && lane.from !== lane.to && view.swimlaneBy) {
+      const lProp = normalize(view.swimlaneBy)
+      if (!lProp.startsWith('note.')) return void notify(tx('Дорожки по этому свойству нельзя менять перетаскиванием'))
+      if (!id || !path.endsWith('.md')) return
+      const lKey = lProp.slice('note.'.length)
+      vault.setProperty(id, lKey, lane.to === '' ? null : lane.sample ? lane.sample.file.props[lKey] : parseInput(lane.to, false))
     }
     edit?.((d) => {
       d.setIn(viewPath('cardOrder', to), d.createNode(placeCard(shownTo, path, index)))
@@ -210,13 +228,37 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     setChosen(config.views.length)
   }
 
-  /** A note that lands in this view: folder and properties from its filters (and the kanban column, if any). */
-  const newNote = (extra: Record<string, unknown> = {}) => {
+  const templates = vault.templates()
+  /** A note that lands in this view: optional template + folder and properties from its filters (and column/swimlane/date). */
+  const newNote = (extra: Record<string, unknown> = {}, templateId?: string) => {
     const { folder, props } = newNoteDefaults(config, view)
     const id = vault.newNote(folder ? `${folder}/` : '')
-    for (const [k, v] of Object.entries({ ...props, ...extra })) vault.setProperty(id, k, v)
+    const tplId =
+      templateId === ''
+        ? undefined
+        : templateId ?? (view.template ? vault.idByPath(view.template) ?? templates.find((t) => t.path === view.template)?.id : undefined)
+    if (tplId) {
+      const path = vault.entry(id)?.path ?? ''
+      const filled = fillTemplate(vault.text(tplId), displayName(path), vault.settings())
+      const { noteText, body } = applyTemplateProperties('', filled)
+      if (noteText || body) vault.replaceText(id, noteText + body)
+    }
+    const merged: Record<string, unknown> = { ...props, ...extra }
+    if (Array.isArray(merged.tags)) {
+      const fm = readFrontmatter(vault.text(id))
+      const existing = fm ? parsePropsYaml(fm.yaml).tags : undefined
+      const prev = Array.isArray(existing) ? existing.map(String) : typeof existing === 'string' && existing ? [existing] : []
+      merged.tags = [...new Set([...prev, ...merged.tags.map(String)])]
+    }
+    for (const [k, v] of Object.entries(merged)) vault.setProperty(id, k, v)
     openFile(id)
   }
+  const pickTemplateNewNote = (e: React.MouseEvent) =>
+    showContextMenu(e, [
+      ...templates.map((t) => ({ label: displayName(t.path), icon: FileCode2, run: () => newNote({}, t.id) })),
+      { separator: true as const },
+      { label: tx('Пустая заметка (без шаблона)'), icon: FilePlus, run: () => newNote({}, '') },
+    ])
 
   const csv = () => {
     const cell = (s: string) => (/[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
@@ -313,6 +355,11 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
         <button className="icon-btn" title={copied ? tx('Скопировано') : tx('Скопировать как CSV')} aria-label={tx("Скопировать как CSV")} onClick={copyCsv}><Icon icon={ClipboardCopy} size={15} /></button>
         <button className="icon-btn" title={tx("Сохранить как CSV")} aria-label={tx("Сохранить как CSV")} onClick={saveCsv}><Icon icon={Download} size={15} /></button>
         <button className="icon-btn" title={tx("Новая заметка")} aria-label={tx("Новая заметка")} onClick={() => newNote()}><Icon icon={FilePlus} size={15} /></button>
+        {templates.length > 0 && (
+          <button className="icon-btn" title={tx("Новая заметка по шаблону")} aria-label={tx("Новая заметка по шаблону")} onClick={pickTemplateNewNote}>
+            <Icon icon={FileCode2} size={15} />
+          </button>
+        )}
         {edit && (
           <button className={`icon-btn${settings ? ' is-on' : ''}`} title={tx("Настроить вид")} aria-label={tx("Настроить вид")} onClick={() => setSettings(!settings)}><Icon icon={Settings2} size={15} /></button>
         )}
@@ -336,6 +383,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
           edit={edit}
           index={index}
           groupIds={allGroupIds}
+          templates={templates}
           remove={() => {
             edit((d) => d.deleteIn(['views', index]))
             setChosen(0)
@@ -465,13 +513,45 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
                 next.splice(before == null ? next.length : Math.max(0, next.indexOf(before)), 0, id)
                 edit((d) => d.setIn(viewPath('groupOrder'), d.createNode(next)))
               } : undefined}
-              onNew={normalize(view.groupBy!.property).startsWith('note.') ? (key, sample) => {
+              swimlanes={view.swimlaneBy ? splitSwimlanes(visible, view.swimlaneBy) : undefined}
+              swimlaneHead={(key) => <Value value={key} vault={vault} open={open} openPath={openPath} empty={tx("(без дорожки)")} />}
+              onNew={normalize(view.groupBy!.property).startsWith('note.') ? (key, sample, lane) => {
                 const prop = normalize(view.groupBy!.property).slice('note.'.length)
-                newNote(key === '' ? {} : { [prop]: sample ? sample.file.props[prop] : parseInput(key, false) })
+                const extra: Record<string, unknown> = key === '' ? {} : { [prop]: sample ? sample.file.props[prop] : parseInput(key, false) }
+                if (lane && lane.id !== '' && view.swimlaneBy && normalize(view.swimlaneBy).startsWith('note.')) {
+                  const lProp = normalize(view.swimlaneBy).slice('note.'.length)
+                  extra[lProp] = lane.sample ? lane.sample.file.props[lProp] : parseInput(lane.id, false)
+                }
+                newNote(extra)
               } : undefined}
             />
           ) : (
             <div className="base-empty muted">{tx("Выберите свойство для колонок: «Настроить вид» → «Группировка».")}</div>
+          ))}
+
+        {view.type === 'calendar' &&
+          (view.dateProperty ? (
+            <CalendarView
+              rows={visible.flatMap((g) => g.rows)}
+              dateProperty={view.dateProperty}
+              columns={columns}
+              openPath={openPath}
+              onNew={
+                normalize(view.dateProperty).startsWith('note.')
+                  ? (date) => newNote({ [normalize(view.dateProperty!).slice('note.'.length)]: date })
+                  : undefined
+              }
+              onReschedule={
+                normalize(view.dateProperty).startsWith('note.')
+                  ? (path, date) => {
+                      const id = vault.idByPath(path)
+                      if (id) vault.setProperty(id, normalize(view.dateProperty!).slice('note.'.length), date)
+                    }
+                  : undefined
+              }
+            />
+          ) : (
+            <div className="base-empty muted">{tx("Выберите свойство даты: «Настроить вид» → «Поле даты».")}</div>
           ))}
 
         {view.type === 'map' &&
@@ -572,11 +652,12 @@ type SettingsProps = {
   index: number
   /** The view's groups as shown (kanban columns), for ordering and hiding. */
   groupIds: string[]
+  templates: { id: string; path: string }[]
   remove: () => void
 }
 
 /** The view's options, written back to the YAML. */
-function ViewSettings({ config, view, available, label, canDelete, edit, index, groupIds, remove }: SettingsProps) {
+function ViewSettings({ config, view, available, label, canDelete, edit, index, groupIds, templates, remove }: SettingsProps) {
   const put = (d: Document, path: (string | number)[], value: unknown) =>
     value === undefined || value === '' ? d.deleteIn(['views', index, ...path]) : d.setIn(['views', index, ...path], d.createNode(value))
   const set = (path: (string | number)[], value: unknown) => edit((d) => put(d, path, value))
@@ -619,6 +700,14 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
             <select value={view.image ?? ''} onChange={(e) => set(['image'], e.target.value || undefined)}>
               <option value="">{tx("нет")}</option>
               {available.filter((c) => !c.startsWith('file.')).map((c) => <option key={c} value={c}>{label(c)}</option>)}
+            </select>
+          </label>
+        )}
+        {templates.length > 0 && (
+          <label>{tx("Шаблон")}
+            <select value={view.template ?? ''} onChange={(e) => set(['template'], e.target.value || undefined)}>
+              <option value="">{tx("без шаблона")}</option>
+              {templates.map((t) => <option key={t.id} value={t.path}>{displayName(t.path)}</option>)}
             </select>
           </label>
         )}
@@ -694,6 +783,30 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
           })}
           {view.groupOrder?.length ? <button className="base-link-btn" onClick={() => set(['groupOrder'], undefined)}>{tx("Сбросить порядок")}</button> : null}
         </div>
+      )}
+
+      {view.type === 'kanban' && (
+        <>
+          <h4>{tx("Дорожки (Swimlanes)")}</h4>
+          <div className="base-settings-row">
+            <select value={view.swimlaneBy ?? ''} onChange={(e) => set(['swimlaneBy'], e.target.value || undefined)}>
+              <option value="">{tx("без дорожек")}</option>
+              {options(view.swimlaneBy)}
+            </select>
+          </div>
+        </>
+      )}
+
+      {view.type === 'calendar' && (
+        <>
+          <h4>{tx("Поле даты")}</h4>
+          <div className="base-settings-row">
+            <select value={view.dateProperty ?? ''} onChange={(e) => set(['dateProperty'], e.target.value || undefined)}>
+              <option value="">{tx("выберите свойство")}</option>
+              {options(view.dateProperty)}
+            </select>
+          </div>
+        </>
       )}
 
       {view.type === 'map' && (

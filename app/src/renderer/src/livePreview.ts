@@ -10,7 +10,7 @@ import { headings, stripTarget } from './links'
 import { openImageLightbox } from './lightbox'
 import { isLongPressSuppressed } from './mobile'
 import { type LinkNote, newBlockId, noteBlocks, parseLinkQuery, searchBlocks, searchHeadings, withBlockId } from './linkSuggest'
-import { CALLOUT_TYPES, type EmbedSource, enhance, hasCodeBlock, renderMarkdown } from './markdown'
+import { CALLOUT_TYPES, createWidgetElement, type EmbedSource, enhance, hasCodeBlock, renderMarkdown } from './markdown'
 import { findInlineMath, renderMath } from './math'
 import { cssClasses, focusNewProperty, isValidFrontmatter, readFrontmatter, renderProperties, withFrontmatter } from './properties'
 import { onRenderChange, renderSettings } from './renderSettings'
@@ -89,15 +89,16 @@ class TextWidget extends WidgetType {
 
 /** A formula, rendered until the cursor goes in (a click puts it there). */
 class MathWidget extends WidgetType {
-  constructor(readonly tex: string, readonly display: boolean) {
+  constructor(readonly tex: string, readonly display: boolean, readonly indentCols = 0) {
     super()
   }
   eq(other: MathWidget) {
-    return other.tex === this.tex && other.display === this.display
+    return other.tex === this.tex && other.display === this.display && other.indentCols === this.indentCols
   }
   toDOM() {
     const el = document.createElement(this.display ? 'div' : 'span')
     el.className = this.display ? 'cm-math math-block' : 'cm-math'
+    if (this.display && this.indentCols > 0) el.style.marginLeft = `${this.indentCols}ch`
     el.innerHTML = renderMath(this.tex, this.display)
     return el
   }
@@ -229,23 +230,55 @@ class SwatchWidget extends WidgetType {
 /** Next cell to open in the interactive table editor after a Tab/Enter commit re-renders the widget. */
 let pendingTableCell: { from: number; row: number; col: number } | null = null
 
+/** Visual column width of leading whitespace `s`. */
+function indentColumns(s: string, tabSize: number): number {
+  let col = 0
+  for (const ch of s) col = ch === '\t' ? col + tabSize - (col % tabSize) : col + 1
+  return col
+}
+
+/** Length of leading whitespace on `line` covering up to `cols` visual columns. */
+function indentPrefixLength(line: string, cols: number, tabSize: number): number {
+  let i = 0
+  let col = 0
+  while (i < line.length && col < cols && (line[i] === ' ' || line[i] === '\t')) {
+    col = line[i] === '\t' ? col + tabSize - (col % tabSize) : col + 1
+    i++
+  }
+  return i
+}
+
+/** Strips up to `cols` columns of leading indentation from every line of a nested block. */
+function dedentBlock(text: string, cols: number, tabSize: number): string {
+  return cols ? text.split('\n').map((l) => l.slice(indentPrefixLength(l, cols, tabSize))).join('\n') : text
+}
+
+/** Re-applies `indent` to every line when writing an edited nested table back into a list item. */
+const reindentBlock = (text: string, indent: string) => (indent ? text.split('\n').map((l) => indent + l).join('\n') : text)
+
 /** Tables and callouts: rendered like Reading view until the cursor goes in (tables stay editable inline). */
 class RenderedWidget extends WidgetType {
-  constructor(readonly source: string, readonly host: LinkHost) {
+  constructor(readonly source: string, readonly host: LinkHost, readonly indent = '', readonly indentCols = 0) {
     super()
   }
   eq(other: RenderedWidget) {
-    return other.source === this.source
+    return other.source === this.source && other.indent === this.indent && other.indentCols === this.indentCols
   }
   toDOM(view: EditorView) {
     const div = document.createElement('div')
     div.className = 'cm-rendered markdown-body'
-    div.innerHTML = renderMarkdown(this.source)
+    if (this.indentCols > 0) div.style.marginLeft = `${this.indentCols}ch`
+    const dedented = dedentBlock(this.source, this.indentCols, view.state.tabSize)
+    div.innerHTML = renderMarkdown(dedented)
     enhance(div, this.host.embed)
     const tableEl = div.querySelector<HTMLTableElement>(':scope > table')
-    const parsedTable = tableEl ? T.parseTable(this.source) : null
-    if (tableEl && parsedTable && !view.state.readOnly) {
-      this.enhanceTable(div, tableEl, parsedTable, view)
+    const parsedTable = tableEl ? T.parseTable(dedented) : null
+    if (tableEl && parsedTable) {
+      if (view.state.readOnly) {
+        for (const box of tableEl.querySelectorAll<HTMLInputElement>('input.task-checkbox')) box.disabled = true
+      } else {
+        this.enhanceTable(div, tableEl, parsedTable, view)
+      }
     }
     div.oncontextmenu = (e) => {
       const target = e.target as HTMLElement
@@ -253,8 +286,8 @@ class RenderedWidget extends WidgetType {
       const from = view.posAtDOM(div)
       if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return // changed meanwhile
       const cell = target.closest<HTMLTableCellElement>('td, th')
-      const table = cell && T.parseTable(this.source)
-      if (cell && table) return showContextMenu(e, tableMenu(view, from, this.source.length, table, (cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex))
+      const table = cell && T.parseTable(dedented)
+      if (cell && table) return showContextMenu(e, tableMenu(view, from, this.source.length, table, (cell.parentElement as HTMLTableRowElement).rowIndex, cell.cellIndex, this.indent))
       const callout = target.closest<HTMLElement>('.callout')
       if (callout) showContextMenu(e, calloutMenu(view, from, this.source, [...div.querySelectorAll('.callout')].indexOf(callout)))
     }
@@ -280,7 +313,7 @@ class RenderedWidget extends WidgetType {
       const from = view.posAtDOM(div)
       if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return
       if (focusCell) pendingTableCell = { from, ...focusCell }
-      view.dispatch({ changes: { from, to: from + this.source.length, insert: T.formatTable(next) } })
+      view.dispatch({ changes: { from, to: from + this.source.length, insert: reindentBlock(T.formatTable(next), this.indent) } })
     }
 
     const openCell = (cell: HTMLTableCellElement, row: number, col: number) => {
@@ -336,6 +369,21 @@ class RenderedWidget extends WidgetType {
 
     tableEl.onclick = (e) => {
       const target = e.target as HTMLElement
+      if (target.matches('input.task-checkbox')) {
+        e.stopPropagation()
+        const td = target.closest<HTMLTableCellElement>('td[data-line][data-col], th[data-line][data-col]')
+        if (!td) return
+        const from = view.posAtDOM(div)
+        if (view.state.sliceDoc(from, from + this.source.length) !== this.source) return
+        const lineIdx = Number(td.dataset.line)
+        const lines = this.source.split('\n')
+        const found = T.findTableTaskOffset(lines[lineIdx] ?? '', Number(td.dataset.col), Number(target.dataset.taskIndex ?? 0))
+        if (!found) return
+        const lineStart = lines.slice(0, lineIdx).reduce((n, l) => n + l.length + 1, 0)
+        const at = from + lineStart + found.offset
+        view.dispatch({ changes: { from: at, to: at + 1, insert: found.status === ' ' ? 'x' : ' ' } })
+        return
+      }
       if (target.closest('a, input')) return
       const cell = target.closest<HTMLTableCellElement>('td, th')
       if (!cell) return
@@ -387,17 +435,45 @@ class RenderedWidget extends WidgetType {
   }
 }
 
-/** ![[Note]] / ![[Note#Heading]]: the other note's text, rendered, until the cursor comes in. */
+/** ![[Note]] / ![[Note#Heading]]: live editable note/section embed, media, or missing placeholder until the cursor comes in. */
 class EmbedWidget extends WidgetType {
-  constructor(readonly target: string, readonly size: string, readonly markdown: string | null, readonly host: LinkHost) {
+  constructor(
+    readonly target: string,
+    readonly size: string,
+    readonly markdown: string | null,
+    readonly host: LinkHost,
+    readonly noteEmbed: { id: string; sub: string } | null = null,
+  ) {
     super()
   }
   eq(other: EmbedWidget) {
-    return other.target === this.target && other.size === this.size && other.markdown === this.markdown
+    return (
+      other.target === this.target &&
+      other.size === this.size &&
+      other.markdown === this.markdown &&
+      other.noteEmbed?.id === this.noteEmbed?.id &&
+      other.noteEmbed?.sub === this.noteEmbed?.sub
+    )
   }
   toDOM(view: EditorView) {
     const div = document.createElement('div')
     div.className = 'cm-rendered cm-embed markdown-body'
+    if (this.noteEmbed) {
+      const mounted = createWidgetElement({
+        kind: 'note',
+        id: this.noteEmbed.id,
+        target: this.target,
+        sub: this.noteEmbed.sub,
+        onEditRaw: () => {
+          view.dispatch({ selection: { anchor: view.posAtDOM(div) } })
+          view.focus()
+        },
+      })
+      if (mounted) {
+        div.append(mounted)
+        return div
+      }
+    }
     div.innerHTML = renderMarkdown(`![[${this.target}${this.size ? `|${this.size}` : ''}]]`)
     enhance(div, this.host.embed)
     const img = div.querySelector<HTMLImageElement>('img.attachment-image')
@@ -433,8 +509,8 @@ class EmbedWidget extends WidgetType {
 }
 
 /** Right-click on a rendered table: edits the table's Markdown (row 0 is the header). */
-function tableMenu(view: EditorView, from: number, length: number, table: T.Table, row: number, col: number): MenuItem[] {
-  const put = (next: T.Table | null) => view.dispatch({ changes: { from, to: from + length, insert: next ? T.formatTable(next) : '' } })
+function tableMenu(view: EditorView, from: number, length: number, table: T.Table, row: number, col: number, indent = ''): MenuItem[] {
+  const put = (next: T.Table | null) => view.dispatch({ changes: { from, to: from + length, insert: next ? reindentBlock(T.formatTable(next), indent) : '' } })
   const body = row > 0
   const last = table.rows.length - 1
   const cols = table.align.length
@@ -460,7 +536,7 @@ function tableMenu(view: EditorView, from: number, length: number, table: T.Tabl
   ]
 }
 
-const CALLOUT_LINE = /^((?:>\s*)+)\[!([\w-]+)\]/
+const CALLOUT_LINE = /^([ \t]*(?:>\s*)+)\[!([\w-]+)\]/
 
 /** Right-click on a rendered callout: change its type (the `index`-th callout of the block, nested ones counted). */
 function calloutMenu(view: EditorView, from: number, source: string, index: number): MenuItem[] {
@@ -526,7 +602,14 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
     const l = doc.lineAt(pos)
     return touched(l.from, l.to)
   }
-  const wholeLines = (from: number, to: number) => doc.lineAt(from).from === from && doc.lineAt(to).to === to
+  /** Matches a block occupying full lines, optionally preceded by pure list indentation. */
+  const indentedBlock = (from: number, to: number): { lineFrom: number; indent: string; cols: number } | null => {
+    const first = doc.lineAt(from)
+    if (doc.lineAt(to).to !== to) return null
+    const indent = doc.sliceString(first.from, from)
+    if (!/^[ \t]*$/.test(indent)) return null
+    return { lineFrom: first.from, indent, cols: indentColumns(indent, state.tabSize) }
+  }
   const add = (deco: Decoration, from: number, to: number) => {
     if (to > from) out.push(deco.range(from, to)) // empty mark ranges are not allowed
   }
@@ -623,9 +706,10 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
           if (isEmbed && !touched(from, to)) {
             const [full, size = ''] = inner.split('|').map((p) => p.trim())
             const source = host.embed(full)
-            // what the widget shows: a note's text, or an attachment's URL (it changes once a phone downloads the file)
-            const markdown = source && 'markdown' in source ? source.markdown : source && 'url' in source ? source.url : null
-            out.push(Decoration.replace({ widget: new EmbedWidget(full, size, markdown, host) }).range(from, to))
+            // Live note embeds stay mounted across edits so in-place CM6 editing never loses focus; attachments track URL changes.
+            const noteEmbed = source && 'markdown' in source && source.id ? { id: source.id, sub: source.sub ?? '' } : null
+            const markdown = noteEmbed ? null : source && 'markdown' in source ? source.markdown : source && 'url' in source ? source.url : null
+            out.push(Decoration.replace({ widget: new EmbedWidget(full, size, markdown, host, noteEmbed) }).range(from, to))
             return false
           }
           const target = stripTarget(inner)
@@ -679,12 +763,20 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
           return false
         }
         case 'Blockquote': {
-          if (/^>\s*\[![\w-]+\]/.test(doc.sliceString(from, from + 40)) && !touched(from, to) && wholeLines(from, to)) {
-            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+          const block = indentedBlock(from, to)
+          if (block && /^>\s*\[![\w-]+\]/.test(doc.sliceString(from, from + 40)) && !touched(block.lineFrom, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(block.lineFrom, to), host, block.indent, block.cols), block: true }).range(block.lineFrom, to))
             return false
           }
+          const cols = block?.cols ?? 0
           for (let l = doc.lineAt(from); ; l = doc.line(l.number + 1)) {
-            out.push(lineClass('cm-quote').range(l.from))
+            if (cols > 0 && !lineTouched(l.from)) {
+              out.push(Decoration.line({ class: 'cm-quote', attributes: { style: `margin-left: ${cols}ch` } }).range(l.from))
+              const p = indentPrefixLength(l.text, cols, state.tabSize)
+              if (p > 0) out.push(hide.range(l.from, l.from + p))
+            } else {
+              out.push(lineClass('cm-quote').range(l.from))
+            }
             if (l.to >= to || l.number === doc.lines) break
           }
           break
@@ -730,32 +822,58 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
           return false
         }
         case 'BlockMath': {
-          if (touched(from, to) || !wholeLines(from, to)) return false
-          const src = doc.sliceString(from, to).trim()
+          const block = indentedBlock(from, to)
+          if (!block || touched(block.lineFrom, to)) return false
+          const src = dedentBlock(doc.sliceString(block.lineFrom, to), block.cols, state.tabSize).trim()
           const tex = src.length >= 4 && src.endsWith('$$') ? src.slice(2, -2) : src.slice(2)
-          out.push(Decoration.replace({ widget: new MathWidget(tex, true), block: true }).range(from, to))
+          out.push(Decoration.replace({ widget: new MathWidget(tex, true, block.cols), block: true }).range(block.lineFrom, to))
           return false
         }
         case 'FencedCode': {
           const info = node.node.getChild('CodeInfo')
           const lang = info ? doc.sliceString(info.from, info.to).trim() : ''
-          if (hasCodeBlock(lang.split(/\s/)[0]) && !touched(from, to) && wholeLines(from, to)) {
-            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+          const block = indentedBlock(from, to)
+          if (block && hasCodeBlock(lang.split(/\s/)[0]) && !touched(block.lineFrom, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(block.lineFrom, to), host, block.indent, block.cols), block: true }).range(block.lineFrom, to))
             return false
           }
           const first = doc.lineAt(from).number
           const last = doc.lineAt(to).number
+          const nested = block && block.cols > 0 && !touched(block.lineFrom, to) ? block.cols : 0
           for (let n = first; n <= last; n++) {
+            const line = doc.line(n)
             const edge = n === first ? ' cm-codeblock-begin' : n === last ? ' cm-codeblock-end' : ''
-            out.push(lineClass(`cm-codeblock${edge}`).range(doc.line(n).from))
+            if (nested > 0) {
+              out.push(Decoration.line({ class: `cm-codeblock${edge}`, attributes: { style: `margin-left: ${nested}ch` } }).range(line.from))
+              const p = indentPrefixLength(line.text, nested, state.tabSize)
+              if (p > 0) out.push(hide.range(line.from, line.from + p))
+            } else {
+              out.push(lineClass(`cm-codeblock${edge}`).range(line.from))
+            }
           }
           return false
         }
-        case 'Table':
-          if (!touched(from, to) && wholeLines(from, to)) {
-            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(from, to), host), block: true }).range(from, to))
+        case 'Table': {
+          const block = indentedBlock(from, to)
+          if (block && !touched(block.lineFrom, to)) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(block.lineFrom, to), host, block.indent, block.cols), block: true }).range(block.lineFrom, to))
           }
           return false
+        }
+        case 'Paragraph': {
+          // Fallback when Lezer's GFM table parser skips a table whose header contains `|` inside `$LaTeX$` or `` `code` ``.
+          const block = indentedBlock(from, to)
+          if (!block || touched(block.lineFrom, to)) break
+          const raw = doc.sliceString(block.lineFrom, to)
+          if (!raw.includes('|')) break
+          const dedented = dedentBlock(raw, block.cols, state.tabSize)
+          const lines = dedented.split('\n')
+          if (lines.length >= 2 && T.parseTable(dedented) && T.splitRow(lines[0]).length === T.splitRow(lines[1]).length) {
+            out.push(Decoration.replace({ widget: new RenderedWidget(raw, host, block.indent, block.cols), block: true }).range(block.lineFrom, to))
+            return false
+          }
+          break
+        }
         case 'HTMLTag': {
           const tag = doc.sliceString(from, to)
           if (tag.startsWith('<!--')) {

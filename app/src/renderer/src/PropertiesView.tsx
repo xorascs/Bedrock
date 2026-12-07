@@ -1,14 +1,17 @@
 // All properties of the vault + active File properties panel; search, sort, rename, delete, and change type across vault.
 import { useEffect, useRef, useState } from 'react'
-import { Pencil, Trash2 } from 'lucide'
+import { Pencil, Replace, SlidersHorizontal, Trash2 } from 'lucide'
+import { canvasProperties, setCanvasProperties } from '../../../../shared/canvas.ts'
 import { confirmDialog } from './ConfirmDialog'
 import { showContextMenu } from './ContextMenu'
 import { notify } from './notice'
 import { Icon } from './Icon'
-import { frontmatterProps, readFrontmatter, renderProperties, withFrontmatter } from './properties'
+import { frontmatterProps, parsePropsYaml, readFrontmatter, renderProperties, stringifyPropsYaml, withFrontmatter } from './properties'
 import { convertValue, PROPERTY_KINDS, type PropertyKind, setPropertyType } from './propertyTypes'
+import { onRenderChange } from './renderSettings'
 import { deleteProperty, PROPERTY_TYPES, renameProperty, vaultProperties } from './vaultRefactor'
-import type { Vault } from './vault'
+import { WranglerModal, type WranglerInitial } from './WranglerModal'
+import { docKind, type Vault } from './vault'
 import './views.css'
 import { tx } from './i18n.ts'
 
@@ -66,21 +69,40 @@ export function changePropertyTypeInVault(vault: Vault, name: string, kind: Prop
   }
 }
 
-/** Obsidian's "File properties" sidebar view for the active note. */
+/** Obsidian's "File properties" sidebar view for the active note or canvas. */
 export function FilePropertiesView({ vault, id, openDate }: { vault: Vault; id: string | null; openDate?: (d: string) => void }) {
   const host = useRef<HTMLDivElement>(null)
-  const text = id ? vault.text(id) : ''
+  const entry = id ? vault.entry(id) : undefined
+  const kind = entry ? docKind(entry.path) : null
+  const text = id && kind === 'note' ? vault.text(id) : ''
+  const doc = id && kind === 'canvas' ? vault.doc(id) : undefined
+  const [tick, setTick] = useState(0)
+  useEffect(() => onRenderChange(() => setTick((t) => t + 1)), [])
+  useEffect(() => {
+    if (!doc) return
+    const bump = () => setTick((t) => t + 1)
+    doc.on('update', bump)
+    return () => doc.off('update', bump)
+  }, [doc])
 
   useEffect(() => {
     const el = host.current
     if (!el || !id) return
+    if (kind === 'canvas' && doc) {
+      const yaml = stringifyPropsYaml(canvasProperties(doc))
+      const panel = renderProperties(yaml, (nextYaml) => setCanvasProperties(doc, parsePropsYaml(nextYaml)), { openDate })
+      if (panel) el.replaceChildren(panel)
+      else el.replaceChildren()
+      return
+    }
+    if (kind !== 'note') return el.replaceChildren()
     const fm = readFrontmatter(text)
     const panel = renderProperties(fm?.yaml ?? '', (yaml) => vault.replaceText(id, withFrontmatter(vault.text(id), yaml)), { openDate })
     if (panel) el.replaceChildren(panel)
     else el.replaceChildren()
-  }, [vault, id, text, openDate])
+  }, [vault, id, kind, text, doc, openDate, tick])
 
-  if (!id) return <div className="panel muted">{tx('Нет открытой заметки')}</div>
+  if (!id || (kind !== 'note' && kind !== 'canvas')) return <div className="panel muted">{tx('Нет открытой заметки')}</div>
   return <div className="panel file-props-panel" ref={host} />
 }
 
@@ -89,10 +111,14 @@ export function PropertiesView({ vault, onSearch, activeId, openDate }: { vault:
   const [sort, setSort] = useState<'name' | 'count'>(() => (localStorage.getItem(SORT_KEY) === 'name' ? 'name' : 'count'))
   const [filter, setFilter] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [wrangler, setWrangler] = useState<WranglerInitial | null>(null)
   const types = vault.meta.getMap<string>('propertyTypes').toJSON() as Record<string, string>
   const q = filter.trim().toLowerCase()
   const list = vaultProperties(
-    vault.notesWithText().filter((n) => !vault.isExcluded(n.path)).map((n) => n.props),
+    [
+      ...vault.notesWithText().filter((n) => !vault.isExcluded(n.path)).map((n) => n.props),
+      ...vault.canvasesWithMeta().filter((c) => !vault.isExcluded(c.path)).map((c) => c.props),
+    ],
     types,
   )
     .filter((p) => !q || p.name.toLowerCase().includes(q))
@@ -133,18 +159,23 @@ export function PropertiesView({ vault, onSearch, activeId, openDate }: { vault:
         <button className={`pill-btn${tab === 'file' ? ' is-on' : ''}`} onClick={() => setTab('file')}>{tx('Файл')}</button>
         <span className="spacer" />
         {tab === 'all' && (
-          <select
-            value={sort}
-            aria-label={tx("Сортировка свойств")}
-            onChange={(e) => {
-              const v = e.target.value as 'name' | 'count'
-              setSort(v)
-              localStorage.setItem(SORT_KEY, v)
-            }}
-          >
-            <option value="count">{tx("По количеству")}</option>
-            <option value="name">{tx("По имени")}</option>
-          </select>
+          <>
+            <button className="icon-btn" title={tx('Массовые правки тегов и свойств')} aria-label={tx('Массовые правки тегов и свойств')} onClick={() => setWrangler({ action: 'set-prop' })}>
+              <Icon icon={SlidersHorizontal} size={14} />
+            </button>
+            <select
+              value={sort}
+              aria-label={tx("Сортировка свойств")}
+              onChange={(e) => {
+                const v = e.target.value as 'name' | 'count'
+                setSort(v)
+                localStorage.setItem(SORT_KEY, v)
+              }}
+            >
+              <option value="count">{tx("По количеству")}</option>
+              <option value="name">{tx("По имени")}</option>
+            </select>
+          </>
         )}
       </div>
       {tab === 'file' ? (
@@ -187,6 +218,9 @@ export function PropertiesView({ vault, onSearch, activeId, openDate }: { vault:
               >
                 {PROPERTY_TYPES[p.type]}
               </button>
+              <button className="row-action" title={tx("Заменить значение во всех заметках")} aria-label={tx("Заменить значение свойства")} onClick={(e) => (e.stopPropagation(), setWrangler({ action: 'replace-prop', prop: p.name }))}>
+                <Icon icon={Replace} size={13} />
+              </button>
               <button className="row-action" title={tx("Переименовать во всех заметках")} aria-label={tx("Переименовать свойство")} onClick={(e) => (e.stopPropagation(), setRenaming(p.name))}>
                 <Icon icon={Pencil} size={13} />
               </button>
@@ -198,6 +232,7 @@ export function PropertiesView({ vault, onSearch, activeId, openDate }: { vault:
           ))}
         </>
       )}
+      {wrangler && <WranglerModal vault={vault} initial={wrangler} onClose={() => setWrangler(null)} />}
     </div>
   )
 }

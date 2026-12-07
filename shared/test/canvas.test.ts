@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { applyCanvasJson, canvasNodes, canvasText, canvasToJson, cardText, ensureCardText, nodeText } from '../canvas.ts'
+import { applyCanvasJson, canvasNodes, canvasProperties, canvasText, canvasToJson, cardText, ensureCardText, nodeText, setCanvasProperties } from '../canvas.ts'
 
 const file = {
   nodes: [
@@ -91,4 +91,26 @@ test('canvasText: card texts, group labels and edge labels for search', () => {
   const doc = new Y.Doc()
   applyCanvasJson(doc, JSON.stringify(file))
   assert.equal(canvasText(doc), 'Hello\n\nGroup\n\nsee')
+})
+
+test('canvas properties sync across peers and round-trip through .canvas JSON', () => {
+  const a = new Y.Doc()
+  const b = new Y.Doc()
+  applyCanvasJson(a, JSON.stringify(file))
+  assert.equal('properties' in JSON.parse(canvasToJson(a)), false) // empty properties omitted
+
+  setCanvasProperties(a, { tags: ['board', 'design'], status: 'active' })
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+  assert.deepEqual(canvasProperties(b), { tags: ['board', 'design'], status: 'active' })
+  const json = canvasToJson(b)
+  assert.deepEqual(JSON.parse(json).properties, { tags: ['board', 'design'], status: 'active' })
+
+  const c = new Y.Doc()
+  assert.ok(applyCanvasJson(c, json))
+  assert.deepEqual(canvasProperties(c), { tags: ['board', 'design'], status: 'active' })
+
+  setCanvasProperties(c, { status: 'done' })
+  assert.deepEqual(canvasProperties(c), { status: 'done' })
+  assert.ok(applyCanvasJson(c, JSON.stringify(file)))
+  assert.deepEqual(canvasProperties(c), {})
 })

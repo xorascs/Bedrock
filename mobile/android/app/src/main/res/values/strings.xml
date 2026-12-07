@@ -4,4 +4,15 @@
     <string name="title_activity_main">Bedrock</string>
     <string name="package_name">app.bedrock</string>
     <string name="custom_url_scheme">app.bedrock</string>
+    <string name="widget_name">Bedrock — Быстрая заметка</string>
+    <string name="widget_desc">Быстрая запись в Inbox или ежедневную заметку</string>
+    <string name="qc_title">Быстрая заметка</string>
+    <string name="qc_placeholder">Запишите мысль или задачу…</string>
+    <string name="qc_inbox">Inbox</string>
+    <string name="qc_daily">Сегодня</string>
+    <string name="qc_search">Поиск</string>
+    <string name="qc_cancel">Отмена</string>
+    <string name="qc_save">Сохранить</string>
+    <string name="qc_saved">Сохранено в Bedrock</string>
+    <string name="qc_status_ready">Быстрая запись</string>
 </resources>

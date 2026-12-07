@@ -5,6 +5,8 @@ export const MOBILE_MAX_WIDTH = 768
 const MOBILE_QUERY = `(max-width: ${MOBILE_MAX_WIDTH}px)`
 
 export const isAndroid = () => typeof window !== 'undefined' && window.bedrock?.platform === 'android'
+export const isWeb = () => typeof window !== 'undefined' && window.bedrock?.platform === 'web'
+export const isNonDesktop = () => isAndroid() || isWeb()
 
 let media: MediaQueryList | null = null
 const getMedia = () => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? (media ??= window.matchMedia(MOBILE_QUERY)) : null)
@@ -24,6 +26,7 @@ export function useIsMobile(): boolean {
   useEffect(() => {
     document.documentElement.classList.toggle('is-mobile', mobile)
     document.documentElement.classList.toggle('is-android', isAndroid())
+    document.documentElement.classList.toggle('is-web', isWeb())
   }, [mobile])
   return mobile
 }
@@ -275,4 +278,21 @@ export function formatSharedNote(
   else if (subject && !embedLinks.length) parts.push(subject)
   if (embedLinks.length) parts.push(embedLinks.join('\n'))
   return { title, body: parts.join('\n\n') }
+}
+
+/** Sanitizes the target Inbox path for Android Quick Capture (defaults to `Inbox.md`). */
+export function sanitizeInboxPath(raw: string): string {
+  const clean = raw.trim().replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!clean || clean.includes('..')) return 'Inbox.md'
+  return clean.toLowerCase().endsWith('.md') ? clean : `${clean}.md`
+}
+
+/** Formats a timestamped bullet entry for Android Quick Capture (matches native SyncWorker output). */
+export function formatQuickCaptureEntry(text: string, createdAt: number): string {
+  const d = new Date(createdAt)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const lines = text.replace(/\r\n?/g, '\n').trim().split('\n')
+  if (!lines.length || !lines[0]) return ''
+  return [`- ${hh}:${mm} ${lines[0]}`, ...lines.slice(1).map((l) => `  ${l}`)].join('\n')
 }

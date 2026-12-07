@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { getAppearance, subscribeAppearance, updateAppearance } from './Appearance'
 import { communityEnabled, type Installed, isRestricted, isRunning, listCommunityPlugins, setCommunityEnabled, setRestricted, useCommunityVersion } from './communityPlugins'
 import { confirmDialog } from './ConfirmDialog'
-import { isAndroid, isCommunityPluginSupported } from './mobile'
+import { isAndroid, isCommunityPluginSupported, isWeb } from './mobile'
 import { createObsidianFolder, hasObsidianFolder } from './obsidianSync'
 import { useObsidianThemes } from './obsidianTheme'
 import { externalPluginInfo } from './plugins'
@@ -24,6 +24,17 @@ export function ObsidianSection({ vault }: { vault: Vault }) {
   const restricted = isRestricted(vault.vaultId)
   const enabled = new Set(communityEnabled(vault.vaultId))
   const android = isAndroid()
+  const web = isWeb()
+  if (web) {
+    return (
+      <>
+        <h3>Obsidian</h3>
+        <p className="muted modal-note">
+          {tx("В веб-версии папка .obsidian и сторонние плагины сообщества отключены для защиты сессии и токенов в браузере.")}
+        </p>
+      </>
+    )
+  }
 
   const toggleRestricted = async (on: boolean) => {
     if (

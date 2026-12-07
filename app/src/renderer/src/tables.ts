@@ -1,27 +1,135 @@
 // Markdown (GFM) tables as data: parse, edit (rows, columns, sort, alignment) and write back.
+import { findInlineMath } from './math'
 
 export type Align = 'left' | 'center' | 'right' | null
 /** rows[0] is the header. Cells keep their Markdown (escaped \| included). */
 export type Table = { rows: string[][]; align: Align[] }
 
-/** Cells of one table line; a backslash-escaped pipe stays inside its cell. */
+/** End index (exclusive) of a CommonMark backtick code span starting at `start`, or -1 if unclosed. */
+function codeSpanEnd(s: string, start: number): number {
+  let ticks = 0
+  while (s[start + ticks] === '`') ticks++
+  for (let i = start + ticks; i < s.length; ) {
+    if (s[i] !== '`') {
+      i++
+      continue
+    }
+    let run = 0
+    while (s[i + run] === '`') run++
+    if (run === ticks) return i + run
+    i += run
+  }
+  return -1
+}
+
+/**
+ * Walks one table line, calling `onPipe` only for unescaped `|` outside `` `code` `` and `$math$` spans.
+ * Passes each non-delimiter slice (including intact code/math spans and backslash pairs) to `onText`.
+ */
+function scanTableLine(s: string, onText: (chunk: string) => void, onPipe: (index: number) => void) {
+  let start = 0
+  const flush = (end: number) => {
+    if (end > start) onText(s.slice(start, end))
+    start = end
+  }
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i]
+    if (ch === '\\' && i + 1 < s.length) {
+      i += 2
+      continue
+    }
+    if (ch === '`') {
+      const end = codeSpanEnd(s, i)
+      if (end > 0) {
+        i = end
+        continue
+      }
+      while (s[i] === '`') i++
+      continue
+    }
+    if (ch === '$') {
+      const m = findInlineMath(s, i)
+      if (m) {
+        i = m.to
+        continue
+      }
+    }
+    if (ch === '|') {
+      flush(i)
+      onPipe(i)
+      start = i + 1
+    }
+    i++
+  }
+  flush(s.length)
+}
+
+/** Cells of one table line; `\|` and pipes inside `` `inline code` `` or `$LaTeX$` stay inside their cell. */
 export function splitRow(line: string): string[] {
-  let s = line.trim()
-  if (s.startsWith('|')) s = s.slice(1)
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1)
+  const s = line.trim()
   const cells: string[] = []
   let cell = ''
-  for (let i = 0; i < s.length; i++) {
-    if (s[i] === '\\' && s[i + 1] === '|') {
-      cell += '\\|'
-      i++
-    } else if (s[i] === '|') {
+  let startedWithPipe = false
+  let lastPipe = -1
+  scanTableLine(
+    s,
+    (chunk) => (cell += chunk),
+    (idx) => {
+      if (idx === 0) startedWithPipe = true
+      lastPipe = idx
       cells.push(cell.trim())
       cell = ''
-    } else cell += s[i]
-  }
+    },
+  )
   cells.push(cell.trim())
+  if (cells.length > 1 && startedWithPipe) cells.shift()
+  if (cells.length > 1 && lastPipe === s.length - 1) cells.pop()
   return cells
+}
+
+/** Unescapes `\|` inside a parsed table cell for Markdown rendering (keeps `\\|` as `\|`). */
+export const unescapeTableCell = (cell: string) => cell.replace(/\\\|/g, '|')
+
+/** Recognised task statuses inside table cells (avoids turning `[1]` or `[A]` into checkboxes). */
+export const TABLE_TASK_RE = /^([ \t]*)\[([ xX\-/?!>])\](?: |$)/
+
+/**
+ * Character offset (in `line`) and status char of the `taskIndex`-th `[ ]`/`[x]` checkbox inside cell `col` of a
+ * Markdown table row (supports multiple checkboxes separated by `<br>` and leading list indentation).
+ */
+export function findTableTaskOffset(line: string, col: number, taskIndex = 0): { offset: number; status: string } | null {
+  const lead = /^\s*/.exec(line)![0].length
+  const s = line.trim()
+  const pipes: number[] = []
+  scanTableLine(s, () => {}, (idx) => pipes.push(idx))
+  const spans: [number, number][] = []
+  let prev = 0
+  for (const p of pipes) {
+    spans.push([prev, p])
+    prev = p + 1
+  }
+  spans.push([prev, s.length])
+  if (spans.length > 1 && pipes[0] === 0) spans.shift()
+  if (spans.length > 1 && pipes.at(-1) === s.length - 1) spans.pop()
+  const span = spans[col]
+  if (!span) return null
+  const cell = s.slice(span[0], span[1])
+  let seen = 0
+  let segStart = 0
+  const br = /<br\s*\/?>/gi
+  for (;;) {
+    const nextBr = br.exec(cell)
+    const segEnd = nextBr ? nextBr.index : cell.length
+    const seg = cell.slice(segStart, segEnd)
+    const m = TABLE_TASK_RE.exec(seg)
+    if (m) {
+      if (seen === taskIndex) return { offset: lead + span[0] + segStart + m[1].length + 1, status: m[2] }
+      seen++
+    }
+    if (!nextBr) break
+    segStart = nextBr.index + nextBr[0].length
+  }
+  return null
 }
 
 const DELIMITER = /^\s*:?-+:?\s*$/
@@ -116,9 +224,11 @@ export function alignColumn(t: Table, c: number, align: Align): Table {
   return { ...t, align: t.align.map((a, j) => (j === c ? align : a)) }
 }
 
-/** Updates one cell (escapes unescaped `|` and collapses newlines to `<br>`). */
+/** Updates one cell (escapes unescaped `|` outside code/math spans and collapses newlines to `<br>`). */
 export function setCell(t: Table, row: number, col: number, value: string): Table {
-  const clean = value.replace(/\r?\n/g, '<br>').replace(/(?<!\\)\|/g, '\\|').trim()
+  const flat = value.replace(/\r?\n/g, '<br>').trim()
+  let clean = ''
+  scanTableLine(flat, (chunk) => (clean += chunk), () => (clean += '\\|'))
   return { ...t, rows: t.rows.map((r, i) => (i === row ? r.map((v, j) => (j === col ? clean : v)) : r)) }
 }
 

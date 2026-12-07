@@ -18,6 +18,9 @@
     // Set as a secret, not here (a var of the same name would clash with it and a deploy would blank it):
     // `npx wrangler secret put GOOGLE_CLIENT_ID`. Unset: no Google sign-in, only personal keys.
     // Time zone of "today" for daily notes written through the REST API / MCP.
-    "TIMEZONE": "Europe/Moscow"
+    "TIMEZONE": "Europe/Moscow",
+    // Allowed browser Web App origin(s), comma-separated (e.g. "https://bedrock-web.pages.dev").
+    // Keep the Web App on its own origin separate from /site/<vault>/ for strict origin isolation.
+    "WEB_APP_ORIGIN": ""
   }
 }

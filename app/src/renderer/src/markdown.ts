@@ -13,6 +13,7 @@ import { createMediaPlayer } from './mediaPlayer'
 import { renderSettings } from './renderSettings'
 import { colorHighlights, embedFrameUrl } from './syntaxExtras'
 import { resolveIcon } from './lucideIcons'
+import { splitRow, TABLE_TASK_RE, unescapeTableCell } from './tables'
 import { tx } from './i18n.ts'
 
 // breaks: Obsidian keeps single line breaks by default (renderMarkdown follows the "strict line breaks" setting)
@@ -171,6 +172,92 @@ md.renderer.rules.list_item_open = (tokens, idx, options, _env, self) => {
   return self.renderToken(tokens, idx, options)
 }
 
+// GFM tables using splitRow so pipes inside `inline code` and $LaTeX$ stay inside their cell.
+md.block.ruler.at(
+  'table',
+  (state, startLine, endLine, silent) => {
+    if (startLine + 2 > endLine) return false
+    const lineOf = (n: number) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n])
+    const delimLine = startLine + 1
+    if (state.sCount[delimLine] < state.blkIndent || state.sCount[delimLine] - state.blkIndent >= 4) return false
+    const delimRaw = lineOf(delimLine)
+    if (!delimRaw || !/^[\s|:-]+$/.test(delimRaw) || !delimRaw.includes('-') || /^-\s/.test(delimRaw)) return false
+    const delimParts = delimRaw.split('|')
+    const aligns: string[] = []
+    for (let i = 0; i < delimParts.length; i++) {
+      const t = delimParts[i].trim()
+      if (!t) {
+        if (i === 0 || i === delimParts.length - 1) continue
+        return false
+      }
+      if (!/^:?-+:?$/.test(t)) return false
+      aligns.push(t.endsWith(':') ? (t.startsWith(':') ? 'center' : 'right') : t.startsWith(':') ? 'left' : '')
+    }
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false
+    const headRaw = lineOf(startLine).trim()
+    if (!headRaw.includes('|')) return false
+    let columns = splitRow(headRaw)
+    const columnCount = columns.length
+    if (columnCount === 0 || columnCount !== aligns.length) return false
+    if (silent) return true
+
+    const oldParent = state.parentType
+    state.parentType = 'table' as typeof state.parentType
+    const terminators = state.md.block.ruler.getRules('blockquote')
+    const tableLines: [number, number] = [startLine, 0]
+    state.push('table_open', 'table', 1).map = tableLines
+    state.push('thead_open', 'thead', 1).map = [startLine, startLine + 1]
+    state.push('tr_open', 'tr', 1).map = [startLine, startLine + 1]
+    for (let i = 0; i < columnCount; i++) {
+      const th = state.push('th_open', 'th', 1)
+      th.attrs = [['data-line', String(startLine)], ['data-col', String(i)], ...(aligns[i] ? [['style', `text-align:${aligns[i]}`] as [string, string]] : [])]
+      const inline = state.push('inline', '', 0)
+      inline.content = unescapeTableCell(columns[i])
+      inline.children = []
+      state.push('th_close', 'th', -1)
+    }
+    state.push('tr_close', 'tr', -1)
+    state.push('thead_close', 'thead', -1)
+
+    let tbodyLines: [number, number] | undefined
+    let autocompleted = 0
+    let nextLine = startLine + 2
+    for (; nextLine < endLine; nextLine++) {
+      if (state.sCount[nextLine] < state.blkIndent || state.sCount[nextLine] - state.blkIndent >= 4) break
+      if (terminators.some((fn) => fn(state, nextLine, endLine, true))) break
+      const rowRaw = lineOf(nextLine).trim()
+      if (!rowRaw) break
+      columns = splitRow(rowRaw)
+      autocompleted += columnCount - columns.length
+      if (autocompleted > 0x10000) break
+      if (nextLine === startLine + 2) {
+        tbodyLines = [startLine + 2, 0]
+        state.push('tbody_open', 'tbody', 1).map = tbodyLines
+      }
+      state.push('tr_open', 'tr', 1).map = [nextLine, nextLine + 1]
+      for (let i = 0; i < columnCount; i++) {
+        const td = state.push('td_open', 'td', 1)
+        td.attrs = [['data-line', String(nextLine)], ['data-col', String(i)], ...(aligns[i] ? [['style', `text-align:${aligns[i]}`] as [string, string]] : [])]
+        const inline = state.push('inline', '', 0)
+        inline.content = columns[i] ? unescapeTableCell(columns[i]) : ''
+        inline.children = []
+        state.push('td_close', 'td', -1)
+      }
+      state.push('tr_close', 'tr', -1)
+    }
+    if (tbodyLines) {
+      tbodyLines[1] = nextLine
+      state.push('tbody_close', 'tbody', -1)
+    }
+    state.push('table_close', 'table', -1)
+    tableLines[1] = nextLine
+    state.parentType = oldParent
+    state.line = nextLine
+    return true
+  },
+  { alt: ['paragraph', 'reference'] },
+)
+
 const CALLOUT_ALIASES: Record<string, string> = {
   summary: 'abstract', tldr: 'abstract', hint: 'tip', important: 'tip', check: 'success', done: 'success',
   help: 'question', faq: 'question', caution: 'warning', attention: 'warning', fail: 'failure', missing: 'failure',
@@ -188,21 +275,98 @@ export function renderMarkdown(source: string, lineOffset = 0): string {
   const html = colorHighlights(md.render(source, {}))
   const clean = DOMPurify.sanitize(html, {
     ADD_TAGS: ['iframe'],
-    ADD_ATTR: ['data-target', 'data-line', 'allow', 'allowfullscreen', 'frameborder', 'referrerpolicy'],
+    ADD_ATTR: ['data-target', 'data-line', 'data-col', 'allow', 'allowfullscreen', 'frameborder', 'referrerpolicy'],
   })
   if (!lineOffset) return clean
   return clean.replace(/data-line="(\d+)"/g, (_m, n) => `data-line="${Number(n) + lineOffset}"`)
 }
 
-/** A live view inside a note: an embedded base, canvas, or PDF viewer. */
-export type WidgetSpec = { kind: 'base'; path?: string; yaml?: string; view?: string } | { kind: 'canvas'; path: string } | { kind: 'pdf'; path: string; sub?: string }
+/** Splits text into plain and matched parts (same shape as search.ts ParsedQuery.highlight). */
+export type SnippetHighlight = (text: string) => { text: string; hit: boolean }[]
+
+/** Compact Markdown preview into `el` (Search, Backlinks, ```query): sanitized HTML, disabled task boxes, and text-node match highlights. */
+export function renderSnippetInto(el: HTMLElement, source: string, highlight?: SnippetHighlight) {
+  el.innerHTML = renderMarkdown(source)
+  for (const span of el.querySelectorAll<HTMLElement>('span.embed[data-embed]')) {
+    span.className = 'snippet-embed'
+    span.textContent = span.dataset.embed ?? ''
+  }
+  for (const img of el.querySelectorAll<HTMLImageElement>('img')) {
+    const label = document.createElement('span')
+    label.className = 'snippet-embed'
+    label.textContent = img.alt || img.getAttribute('src') || ''
+    img.replaceWith(label)
+  }
+  for (const li of el.querySelectorAll<HTMLElement>('li')) {
+    const first = li.firstChild
+    const text = first?.nodeType === Node.TEXT_NODE && first.textContent?.trim() ? first : li.firstElementChild?.firstChild
+    const m = text && /^\[(.)\] /.exec(text.textContent ?? '')
+    if (!text || !m) continue
+    text.textContent = text.textContent!.slice(4)
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.className = 'task-checkbox'
+    box.dataset.task = m[1]
+    box.checked = m[1] !== ' '
+    box.disabled = true
+    li.classList.add('task-item')
+    li.dataset.task = m[1]
+    if (box.checked) li.classList.add('is-checked')
+    li.prepend(box)
+  }
+  enhanceTableCheckboxes(el, true)
+  if (!highlight) return
+  const nodes: Text[] = []
+  const walk = (node: Node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.nodeValue) nodes.push(child as Text)
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const tag = (child as Element).tagName.toUpperCase()
+        if (tag !== 'SVG' && tag !== 'MATH' && tag !== 'STYLE' && tag !== 'SCRIPT') walk(child)
+      }
+    }
+  }
+  walk(el)
+  for (const node of nodes) {
+    const parts = highlight(node.nodeValue!)
+    if (parts.length === 1 && !parts[0].hit) continue
+    const frag = document.createDocumentFragment()
+    for (const p of parts) {
+      if (p.hit) {
+        const m = document.createElement('mark')
+        m.className = 'search-hit'
+        m.textContent = p.text
+        frag.append(m)
+      } else {
+        frag.append(p.text)
+      }
+    }
+    node.replaceWith(frag)
+  }
+}
+
+/** A live view inside a note: an embedded base, canvas, PDF viewer, or editable note/section. */
+export type WidgetSpec =
+  | { kind: 'base'; path?: string; yaml?: string; view?: string }
+  | { kind: 'canvas'; path: string }
+  | { kind: 'pdf'; path: string; sub?: string }
+  | { kind: 'note'; id: string; target: string; sub: string; onEditRaw?: () => void }
 /** What ![[target]] shows: a note or section ("Note#Heading"), an attachment, a base or canvas; null when there is none. */
-export type EmbedSource = (target: string) => { markdown: string } | { url: string; media: 'image' | 'audio' | 'video' | 'pdf' } | { widget: WidgetSpec } | null
+export type EmbedSource = (target: string) => { id?: string; markdown: string; sub?: string } | { url: string; media: 'image' | 'audio' | 'video' | 'pdf' } | { widget: WidgetSpec } | null
 
 let mountWidget: ((el: HTMLElement, spec: WidgetSpec) => void) | null = null
-/** Set by the app: renders bases and canvases (React) into embeds. */
+/** Set by the app: renders bases, canvases, PDFs, and editable note embeds (React) into embeds. */
 export function setWidgetMounter(mount: typeof mountWidget) {
   mountWidget = mount
+}
+/** Mounts a live widget (base/canvas/PDF/editable note) into a new container element; null when no mounter is registered. */
+export function createWidgetElement(spec: WidgetSpec): HTMLElement | null {
+  if (!mountWidget) return null
+  const box = document.createElement('div')
+  box.className = spec.kind === 'note' ? 'embed-widget embed-note-widget' : 'embed-widget'
+  mountWidget(box, spec)
+  return box
 }
 let openLinkHandler: ((target: string) => void) | null = null
 /** Set by the app: lets Mermaid `class node internal-link` open vault notes. */
@@ -387,7 +551,8 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
     if (note) ref.title = note.textContent!.replace(/↩︎?/g, '').trim()
   }
   for (const li of root.querySelectorAll<HTMLElement>('li[data-line]')) {
-    const text = li.firstChild?.nodeType === Node.TEXT_NODE ? li.firstChild : li.firstElementChild?.firstChild
+    const first = li.firstChild
+    const text = first?.nodeType === Node.TEXT_NODE && first.textContent?.trim() ? first : li.firstElementChild?.firstChild
     const m = text && /^\[(.)\] /.exec(text.textContent ?? '')
     if (!text || !m) continue
     text.textContent = text.textContent!.slice(4)
@@ -401,11 +566,44 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
     if (box.checked) li.classList.add('is-checked')
     li.prepend(box)
   }
+  enhanceTableCheckboxes(root, false)
   for (const p of postProcessors) {
     try {
       p(root)
     } catch (e) {
       console.error('Markdown post-processor failed', e)
+    }
+  }
+}
+
+/** Turns `[ ]`/`[x]` markers at cell starts (or right after `<br>`) into task checkboxes inside table cells. */
+function enhanceTableCheckboxes(root: HTMLElement, disabled: boolean) {
+  for (const cell of root.querySelectorAll<HTMLTableCellElement>('td, th')) {
+    let atStart = true
+    let index = 0
+    for (const node of [...cell.childNodes]) {
+      if (node.nodeType === Node.ELEMENT_NODE && (node as Element).tagName === 'BR') {
+        atStart = true
+        continue
+      }
+      if (atStart && node.nodeType === Node.TEXT_NODE) {
+        const raw = node.textContent ?? ''
+        const m = TABLE_TASK_RE.exec(raw)
+        if (m) {
+          node.textContent = raw.slice(m[0].length)
+          const box = document.createElement('input')
+          box.type = 'checkbox'
+          box.className = 'task-checkbox table-task-checkbox'
+          box.dataset.task = m[2]
+          box.dataset.taskIndex = String(index++)
+          box.checked = m[2] !== ' '
+          if (disabled) box.disabled = true
+          cell.insertBefore(box, node)
+        }
+        atStart = false
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        atStart = false
+      }
     }
   }
 }

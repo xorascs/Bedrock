@@ -4,7 +4,7 @@ import { showContextMenu } from './ContextMenu'
 import { Icon } from './Icon'
 import { isLayout, leaves, setSizes } from './layout'
 import { useBackHandler } from './mobile'
-import { type Closed, closeTab, emptyTab, loadTabs, navigateIn, type PaneTabs, reopen, serialize, splitPane, type State, transferTab, type View, withoutPane } from './tabState'
+import { type Closed, closeTab, emptyTab, findExistingTab, loadTabs, navigateState, type NavigateOpts, type PaneTabs, reopen, serialize, splitPane, type State, transferTab, type View, withoutPane } from './tabState'
 import { tx } from './i18n.ts'
 
 export type { View } from './tabState'
@@ -52,7 +52,14 @@ export function usePanes(vaultId: string, exists: (view: View) => boolean, persi
     })
   }, [])
 
-  const navigate = useCallback((next: View | null, inNewTab = false, pane?: string) => update((t) => navigateIn(t, next, inNewTab), pane), [update])
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const navigate = useCallback(
+    (next: View | null, inNewTab = false, pane?: string, opts?: Pick<NavigateOpts, 'reuseExisting' | 'reuseEmpty'>) =>
+      setState((s) => navigateState(s, next, { inNewTab, pane, ...opts })),
+    [],
+  )
+  const findTab = useCallback((target: View, preferredPane?: string) => findExistingTab(stateRef.current, target, preferredPane), [])
   const setActive = useCallback((pane: string) => setState((s) => (s.active === pane || !s.panes[pane] ? s : { ...s, active: pane })), [])
   /** A new pane next to `pane` with the same view, or with `view`; returns its id. */
   const split = useCallback((pane: string, dir: 'row' | 'column', view?: View | null) => {
@@ -118,6 +125,7 @@ export function usePanes(vaultId: string, exists: (view: View) => boolean, persi
     panes: leaves(state.layout),
     tabsOf,
     navigate,
+    findTab,
     setActive,
     split,
     closePane,

@@ -1,9 +1,9 @@
 import { toBlob } from 'html-to-image'
-import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Trash2, Undo2 } from 'lucide'
+import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, cardText, colorOf, ensureCardText, newId, nodeText, setCardText, type Side, sortedNodes } from '../../../../shared/canvas.ts'
+import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, canvasProperties, cardText, colorOf, ensureCardText, newId, nodeText, setCanvasProperties, setCardText, type Side, sortedNodes } from '../../../../shared/canvas.ts'
 import { BaseFile } from './BaseView'
 import { CardEditor } from './CardEditor'
 import { Editor } from './Editor'
@@ -13,7 +13,7 @@ import type { LinkHost } from './livePreview'
 import { parseBase } from './bases/base'
 import './canvas-extra.css'
 import { type Align, align, arrange, bounds, type Box, distribute, pinchViewport, type Positions, snap } from './canvasLayout'
-import { isAndroid } from './mobile'
+import { isAndroid, isNonDesktop } from './mobile'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
@@ -24,6 +24,8 @@ import { enhance, type EmbedSource, mediaElement, renderMarkdown } from './markd
 import { Palette, type PaletteItem } from './Palette'
 import { DRAG } from './Panels'
 import { PdfViewer } from './PdfViewer'
+import { parsePropsYaml, renderProperties, stringifyPropsYaml } from './properties'
+import { onRenderChange } from './renderSettings'
 import { useDocVersion } from './useDoc'
 import { fileUrl, mediaKind, type Vault } from './vault'
 import { tx } from './i18n.ts'
@@ -39,7 +41,7 @@ type Drag =
   | { kind: 'box'; start: Point; at: Point }
   | { kind: 'reconnect'; edge: string; end: 'from' | 'to'; at: Point }
 type Pick = { placeholder: string; items: PaletteItem[]; onPick: (item: PaletteItem) => void }
-type Popover = 'web' | 'export' | 'settings' | 'find' | null
+type Popover = 'web' | 'export' | 'settings' | 'find' | 'props' | null
 
 const DIR: Record<Side, Point> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 const SIDES = Object.keys(DIR) as Side[]
@@ -1019,6 +1021,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         )}
         <span className="cv-sep" />
         <button className={popover === 'find' ? 'is-on' : undefined} title={tx("Найти на холсте (Ctrl+F)")} aria-label={tx("Найти на холсте")} onClick={() => setPopover(popover === 'find' ? null : 'find')}><Icon icon={Search} /></button>
+        <button className={popover === 'props' ? 'is-on' : undefined} title={tx("Свойства холста")} aria-label={tx("Свойства холста")} onClick={() => setPopover(popover === 'props' ? null : 'props')}><Icon icon={Tags} /></button>
         <button title={tx("Перейти к группе")} aria-label={tx("Перейти к группе")} onClick={(e) => menuAt(e, groupsMenu())}><Icon icon={Group} /></button>
         <button title={tx("Исходящие ссылки холста")} aria-label={tx("Исходящие ссылки")} onClick={(e) => menuAt(e, linksMenu())}><Icon icon={Link2} /></button>
         <button className={popover === 'export' ? 'is-on' : undefined} title={tx("Сохранить как картинку (PNG)")} aria-label={tx("Сохранить как PNG")} onClick={() => setPopover(popover === 'export' ? null : 'export')}><Icon icon={ImageDown} /></button>
@@ -1033,6 +1036,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
 
       {popover === 'web' && <WebPopover onAdd={addWeb} />}
       {popover === 'find' && <FindPopover doc={doc} nodes={list} vault={vault} onShow={(n) => (zoomTo([n]), setSelected(new Set([n.id])))} onClose={() => (setPopover(null), box.current?.focus())} />}
+      {popover === 'props' && <CanvasPropsPopover doc={doc} readOnly={ro} />}
       {popover === 'export' && <ExportPopover onExport={(o) => void exportPng(o)} />}
       {popover === 'settings' && (
         <div className="cv-popover">
@@ -1049,6 +1053,27 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       {pick && <Palette placeholder={pick.placeholder} items={pick.items} onPick={pick.onPick} onClose={() => setPick(null)} />}
     </div>
   )
+}
+
+function CanvasPropsPopover({ doc, readOnly }: { doc: Y.Doc; readOnly: boolean }) {
+  const host = useRef<HTMLDivElement>(null)
+  const [tick, setTick] = useState(0)
+  useDocVersion(doc)
+  useEffect(() => onRenderChange(() => setTick((t) => t + 1)), [])
+  const props = canvasProperties(doc)
+  const yaml = stringifyPropsYaml(props)
+  useEffect(() => {
+    const el = host.current
+    if (!el) return
+    const panel = renderProperties(yaml, (next) => !readOnly && setCanvasProperties(doc, parsePropsYaml(next)))
+    if (panel) {
+      if (readOnly) {
+        for (const inp of panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')) inp.disabled = true
+      }
+      el.replaceChildren(panel)
+    }
+  }, [doc, yaml, readOnly, tick])
+  return <div className="cv-popover cv-props-popover" ref={host} />
 }
 
 function WebPopover({ onAdd }: { onAdd: (url: string) => void }) {
@@ -1108,7 +1133,7 @@ function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardPr
     return (
       <>
         <div className="cv-file-name">{displayName(node.file ?? '')}{node.subpath ?? ''}</div>
-        <div className="cv-nodrag cv-pdf-body"><PdfViewer path={src.widget.path} sub={src.widget.sub} embedded /></div>
+        <div className="cv-nodrag cv-pdf-body"><PdfViewer path={src.widget.path} sub={src.widget.sub} embedded vault={vault} onOpenNote={openFile} /></div>
       </>
     )
   }
@@ -1154,8 +1179,8 @@ function WebCard({ url }: { url: string }) {
       return url
     }
   })()
-  const openUrl = () => void (isAndroid() ? window.bedrock.openInBrowser(url) : window.open(url))
-  if (isAndroid()) {
+  const openUrl = () => void (isAndroid() ? window.bedrock.openInBrowser(url) : window.open(url, '_blank', 'noopener,noreferrer'))
+  if (isNonDesktop()) {
     return (
       <>
         <div className="cv-web-head">

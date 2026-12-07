@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { googleAudiences } from '../src/auth.ts'
-import { preflight, withCors } from '../src/cors.ts'
+import { isAllowedSocketOrigin, preflight, withCors } from '../src/cors.ts'
 import { makeTicket, readTicket, TICKET_TTL_MS } from '../src/tickets.ts'
 
 test('tickets: signed, for one vault, short-lived, tamper-proof', async () => {
@@ -45,4 +45,27 @@ test('Google: one client id or several, comma-separated', () => {
   assert.deepEqual(googleAudiences({ GOOGLE_CLIENT_ID: 'desk.apps.googleusercontent.com' } as Env), ['desk.apps.googleusercontent.com'])
   assert.deepEqual(googleAudiences({ GOOGLE_CLIENT_ID: ' desk , android-web ,' } as Env), ['desk', 'android-web'])
   assert.deepEqual(googleAudiences({ GOOGLE_CLIENT_ID: '' } as Env), [])
+})
+
+test('CORS + CSWSH: WEB_APP_ORIGIN allowlist and WebSocket Origin guard', () => {
+  const env = { WEB_APP_ORIGIN: 'https://app.bedrock.pages.dev, https://team.example.org/extra' }
+  const req = (path: string, origin: string | null, method = 'GET') =>
+    new Request(`https://srv.workers.dev${path}`, { method, headers: origin ? { Origin: origin } : {} })
+
+  const pre = preflight(req('/v/main/ticket', 'https://app.bedrock.pages.dev', 'OPTIONS'), env)!
+  assert.equal(pre.status, 204)
+  assert.equal(pre.headers.get('Access-Control-Allow-Origin'), 'https://app.bedrock.pages.dev')
+  assert.equal(pre.headers.get('Referrer-Policy'), 'no-referrer')
+  assert.equal(preflight(req('/v/main/ticket', 'https://team.example.org', 'OPTIONS'), env)?.status, 204)
+  assert.equal(preflight(req('/v/main/ticket', 'https://evil.example', 'OPTIONS'), env), null)
+
+  // CSWSH WebSocket origin guard: browsers send Origin; Electron/Node omit it
+  assert.equal(isAllowedSocketOrigin(req('/v/main', null), env), true)
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://app.bedrock.pages.dev'), env), true)
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://localhost'), env), true)
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://srv.workers.dev'), env), true)
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://evil.example'), env), false)
+  // Dev localhost ports only allowed when DEV=1
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'http://localhost:5173'), env), false)
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'http://localhost:5173'), { ...env, DEV: '1' }), true)
 })

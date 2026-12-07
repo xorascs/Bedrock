@@ -3,7 +3,7 @@ import { X } from 'lucide'
 import { useState } from 'react'
 import type { PdfOptions } from '../../preload/index.ts'
 import type { AppCtx, Command } from './appContext'
-import { absolutizeCss } from './pdfOptions'
+import { absolutizeCss, rewritePdfAnchors } from './pdfOptions'
 import { Icon } from './Icon'
 import { displayName } from './links'
 import { enhance, renderMarkdown } from './markdown'
@@ -36,8 +36,8 @@ function pageCss(): string {
     .join('\n')
 }
 
-/** Renders the note offscreen (embeds, formulas, diagrams) and returns its HTML. */
-async function renderNote(vault: Vault, id: string): Promise<string> {
+/** Renders the note offscreen (embeds, formulas, diagrams) and returns its HTML with working internal PDF anchors. */
+async function renderNote(vault: Vault, id: string, notePath: string): Promise<string> {
   const text = vault.text(id)
   const body = document.createElement('div')
   body.className = 'markdown-body'
@@ -50,6 +50,7 @@ async function renderNote(vault: Vault, id: string): Promise<string> {
     // Mermaid and embedded bases/canvases draw asynchronously.
     for (let i = 0; i < 30 && body.querySelector('.mermaid-diagram:empty'); i++) await new Promise((r) => setTimeout(r, 100))
     await new Promise((r) => setTimeout(r, 200))
+    rewritePdfAnchors(body, notePath)
     return body.innerHTML
   } finally {
     body.remove()
@@ -69,7 +70,7 @@ export function ExportPdfDialog({ vault, file, onClose }: { vault: Vault; file: 
     setBusy(true)
     setMessage('')
     try {
-      const saved = await window.bedrock.exportPdf({ html: await renderNote(vault, file.id), css: pageCss(), title: displayName(file.path), options: o })
+      const saved = await window.bedrock.exportPdf({ html: await renderNote(vault, file.id, file.path), css: pageCss(), title: displayName(file.path), options: o })
       if (saved) onClose()
     } catch (e) {
       setMessage(tx("Не удалось сохранить PDF: {0}", (e as Error).message))

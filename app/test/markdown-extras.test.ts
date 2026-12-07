@@ -30,6 +30,14 @@ test('tables: parse and format', () => {
   assert.deepEqual(t.rows, [['Name', 'Qty'], ['b', '10'], ['a', '9']])
   assert.equal(T.formatTable(t), '| Name | Qty |\n| :--- | --: |\n| b    | 10  |\n| a    | 9   |')
   assert.deepEqual(T.splitRow('| a \\| b | c |'), ['a \\| b', 'c'])
+  assert.deepEqual(T.splitRow('| $|a| + |b|$ | `x | y` |'), ['$|a| + |b|$', '`x | y`'])
+  assert.deepEqual(T.splitRow('| $$P(A|B)$$ | ``a `|` b`` |'), ['$$P(A|B)$$', '``a `|` b``'])
+  assert.deepEqual(T.splitRow('| costs $5 | $10 |'), ['costs $5', '$10'])
+  assert.deepEqual(T.splitRow('| a \\\\| b |'), ['a \\\\', 'b'])
+  assert.equal(T.unescapeTableCell('a \\| b'), 'a | b')
+  assert.equal(T.unescapeTableCell('$|a|$'), '$|a|$')
+  const mathTable = T.parseTable('| $|a|$ | `x | y` |\n| --- | --- |\n| $|x| + |y|$ | `p | q` |')!
+  assert.deepEqual(mathTable.rows, [['$|a|$', '`x | y`'], ['$|x| + |y|$', '`p | q`']])
   assert.equal(T.parseTable('just text\nmore'), null)
 })
 
@@ -102,9 +110,25 @@ test('property types', () => {
   assert.equal(convertValue(['a', 'b'], 'text'), 'a, b')
 })
 
-test('table setCell and PDF hash/quote helpers', async () => {
+test('table setCell, table task offsets, and PDF hash/quote helpers', async () => {
   const t = T.parseTable(TABLE)!
   assert.equal(T.setCell(t, 1, 0, 'x|y\nz').rows[1][0], 'x\\|y<br>z')
+  assert.equal(T.setCell(t, 1, 0, '`a | b` | $|x|$').rows[1][0], '`a | b` \\| $|x|$')
+  assert.equal(T.setCell(t, 1, 0, '$|a| + |b|$').rows[1][0], '$|a| + |b|$')
+
+  const row = '  | $|a| + |b|$ | [ ] first<br>[x] second | [ ] | [1] note | `[ ]` |'
+  const t0 = T.findTableTaskOffset(row, 1, 0)!
+  assert.equal(t0.status, ' ')
+  assert.equal(row[t0.offset], ' ')
+  const t1 = T.findTableTaskOffset(row, 1, 1)!
+  assert.equal(t1.status, 'x')
+  assert.equal(row[t1.offset], 'x')
+  const tSolo = T.findTableTaskOffset(row, 2, 0)!
+  assert.equal(tSolo.status, ' ')
+  assert.equal(row[tSolo.offset], ' ')
+  assert.equal(T.findTableTaskOffset(row, 3, 0), null) // [1] is not a task checkbox
+  assert.equal(T.findTableTaskOffset(row, 4, 0), null) // inline code `[ ]` is not a task checkbox
+
   const { formatPdfLink, formatPdfQuote, parsePdfHash } = await import('../src/renderer/src/pdfHash.ts')
   assert.deepEqual(parsePdfHash('#page=4&selection=1,2,3,4&height=500'), { page: 4, selection: [1, 2, 3, 4], height: 500 })
   assert.equal(formatPdfLink('Docs/a.pdf', 4, [1, 2, 3, 4]), '[[Docs/a.pdf#page=4&selection=1,2,3,4]]')

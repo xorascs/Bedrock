@@ -9,12 +9,20 @@ export type FoldOptions = { heading: boolean; indent: boolean }
 
 const options = Facet.define<FoldOptions, FoldOptions>({ combine: (v) => v[0] ?? { heading: false, indent: false } })
 
-const HEADING = /^#{1,6}(\s|$)/
+const HEADING_NODE = /^(?:ATX|Setext)Heading[1-6]$/
 
 /** What folding the line at `line` hides, if the settings allow folding it. */
 export function foldRangeAt(state: EditorState, line: Line) {
   const o = state.facet(options)
-  return (HEADING.test(line.text) ? o.heading : o.indent) ? foldable(state, line.from, line.to) : null
+  const indent = /^\s*/.exec(line.text)![0].length
+  const pos = Math.min(line.from + indent, line.to)
+  let heading = false
+  for (let node: ReturnType<ReturnType<typeof syntaxTree>['resolveInner']> | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if ((node.name === 'FencedCode' || node.name === 'CodeBlock') && line.from > state.doc.lineAt(node.from).from) return null
+    if (node.name === 'Frontmatter') return null
+    if (HEADING_NODE.test(node.name)) heading = true
+  }
+  return (heading ? o.heading : o.indent) ? foldable(state, line.from, line.to) : null
 }
 
 type Range = { from: number; to: number }

@@ -145,3 +145,82 @@ test('the editor markdown parser with Obsidian syntax builds (block parsers are 
   syntaxTree(state).iterate({ enter: (n) => void names.add(n.name) })
   assert.ok(names.has('BlockComment') && names.has('BlockMath'), [...names].join(','))
 })
+
+test('folding ignores # headings and lines inside FencedCode and YAML frontmatter', async () => {
+  const { languages } = await import('@codemirror/language-data')
+  const { yamlFrontmatter } = await import('@codemirror/lang-yaml')
+  const { foldRangeAt } = await import('../src/renderer/src/folding.ts')
+  await languages.find((l) => l.name === 'Markdown')!.load()
+  await languages.find((l) => l.name === 'Python')!.load()
+
+  const doc = [
+    '---',
+    '# yaml comment',
+    'title: demo',
+    '---',
+    '# Real heading',
+    '```markdown',
+    '# Fake heading',
+    'body',
+    '```',
+    '```python',
+    '# python comment',
+    'def foo():',
+    '  return 1',
+    '```',
+    'after',
+  ].join('\n')
+
+  const baseExt = [yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }), codeFolding()]
+  const both = make(doc, [...baseExt, folding({ heading: true, indent: true })])
+  ensureSyntaxTree(both, both.doc.length, 5000)
+  // Real heading folds; opening fences fold under indent; nothing inside frontmatter or fenced code folds.
+  assert.ok(foldRangeAt(both, both.doc.line(5))) // # Real heading
+  assert.equal(foldRangeAt(both, both.doc.line(2)), null) // # yaml comment
+  assert.ok(foldRangeAt(both, both.doc.line(6))) // ```markdown opening line
+  assert.equal(foldRangeAt(both, both.doc.line(7)), null) // # Fake heading inside ```markdown
+  assert.ok(foldRangeAt(both, both.doc.line(10))) // ```python opening line
+  assert.equal(foldRangeAt(both, both.doc.line(11)), null) // # python comment
+  assert.equal(foldRangeAt(both, both.doc.line(12)), null) // def foo(): inside ```python
+
+  const headingsOnly = make(doc, [...baseExt, folding({ heading: true, indent: false })])
+  ensureSyntaxTree(headingsOnly, headingsOnly.doc.length, 5000)
+  assert.equal(foldAllEffects(headingsOnly).length, 1) // only # Real heading, never # Fake heading or fences
+})
+
+test('cleanCopyElement strips theme styles, classes and UI chrome while preserving semantic HTML', async () => {
+  const { createRequire } = await import('node:module')
+  const domino = createRequire(import.meta.url)('@mixmark-io/domino') as { createDocument: (html: string) => Document }
+  const { cleanCopyElement } = await import('../src/renderer/src/paste.ts')
+  const doc = domino.createDocument(`
+    <div id="box">
+      <h2 class="has-fold" style="color: rgb(230, 237, 240); background-color: rgb(22, 33, 39);">
+        <button class="reader-fold"><svg></svg></button>Heading
+      </h2>
+      <p style="background: #162127; color: #e6edf0;">
+        <a class="internal-link" data-target="Note">Note</a>
+        <a href="https://example.com" class="ext" style="color: #4cc2cd;">Link</a>
+        <a href="javascript:alert(1)">Bad</a>
+      </p>
+      <ul>
+        <li class="task-item is-checked" data-line="4"><input type="checkbox" class="task-checkbox" data-task="x">Done</li>
+      </ul>
+      <pre class="has-copy" style="background: #1c2a31;"><code class="language-js"><span class="tok-keyword" style="color: #79b8ff;">const</span> x = 1</code><button class="code-copy-btn">copy</button></pre>
+      <table><tr><th style="text-align: right; background: #18242a;" data-col="0">Num</th></tr></table>
+      <span class="katex"><span class="katex-mathml"><math><mi>x</mi></math></span><span class="katex-html" aria-hidden="true">x</span></span>
+    </div>
+  `)
+  const box = doc.getElementById('box')! as unknown as HTMLElement
+  const cb = box.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement
+  cb.checked = true
+  cleanCopyElement(box)
+  const out = box.innerHTML
+  assert.doesNotMatch(out, /background|rgb\(|class=|data-|reader-fold|code-copy-btn|katex-html|javascript:/i)
+  assert.match(out, /<h2>\s*Heading\s*<\/h2>/)
+  assert.match(out, /<a href="https:\/\/example\.com">Link<\/a>/)
+  assert.match(out, /Note/)
+  assert.match(out, /<input type="checkbox" checked="">/)
+  assert.match(out, /<pre><code>const x = 1<\/code><\/pre>/)
+  assert.match(out, /<th style="text-align:right">Num<\/th>/)
+  assert.match(out, /<math><mi>x<\/mi><\/math>/)
+})

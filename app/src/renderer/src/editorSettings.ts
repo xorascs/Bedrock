@@ -14,6 +14,12 @@ export type EditorSettings = {
   alwaysFocus: boolean
   /** App shell: show Backlinks section at the bottom of every note. */
   backlinksInDoc: boolean
+  /** Reading view: double-tap / double-click on note body switches to editing mode. */
+  doubleTapToEdit: boolean
+  /** Tabs: IDE-style deduplication — focus an already open tab instead of opening a duplicate. */
+  reuseExistingTab: boolean
+  /** Tabs: open clicked notes in a new tab by default instead of replacing the current tab. */
+  openInNewTab: boolean
   foldHeading: boolean
   foldIndent: boolean
   lineNumbers: boolean
@@ -36,6 +42,9 @@ export const EDITOR_DEFAULTS: EditorSettings = {
   inlineTitle: true,
   alwaysFocus: true,
   backlinksInDoc: false,
+  doubleTapToEdit: true,
+  reuseExistingTab: false,
+  openInNewTab: false,
   foldHeading: true,
   foldIndent: true,
   lineNumbers: false,

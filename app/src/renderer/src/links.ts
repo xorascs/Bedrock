@@ -47,21 +47,50 @@ function resolveRelPath(fromPath: string, rel: string): string {
   return parts.join('/')
 }
 
-/** Obsidian's resolution: full/relative path from the vault root, otherwise the note name (case-insensitive). */
+/** Finds the folder note for `folder` ('A/B/' or 'A/B'): `<folder>/<FolderName>.md` or `<folder>/index.md`. */
+export function findFolderNote(folder: string, notes: Note[]): Note | undefined {
+  const clean = folder.replace(/^\/+|\/+$/g, '')
+  if (!clean) return undefined
+  const name = clean.split('/').pop()!
+  const same = `${clean}/${name}.md`.toLowerCase()
+  const idx = `${clean}/index.md`.toLowerCase()
+  return notes.find((n) => n.path.toLowerCase() === same) ?? notes.find((n) => n.path.toLowerCase() === idx)
+}
+
+/** Obsidian's resolution: full/relative path from the vault root, folder note (`[[Folder]]`), otherwise the note name (case-insensitive). */
 export function resolveLink(target: string, notes: Note[], fromPath?: string): Note | undefined {
   const clean = stripTarget(target)
   if (!clean) return undefined
   const t = clean.replace(/\.md$/i, '').toLowerCase()
   const rel = fromPath && (clean.startsWith('./') || clean.startsWith('../')) ? resolveRelPath(fromPath, clean).replace(/\.md$/i, '').toLowerCase() : null
+  const short = t.split('/').pop()!
   return (
     (rel ? notes.find((n) => n.path.replace(/\.md$/i, '').toLowerCase() === rel) : undefined) ??
     notes.find((n) => n.path.replace(/\.md$/i, '').toLowerCase() === t) ??
-    notes.find((n) => noteName(n.path).toLowerCase() === t.split('/').pop())
+    findFolderNote(rel ?? t, notes) ??
+    notes.find((n) => noteName(n.path).toLowerCase() === short) ??
+    notes.find((n) => {
+      const p = n.path.toLowerCase()
+      return p.endsWith('/index.md') && p.slice(0, -'/index.md'.length).split('/').pop() === short
+    })
   )
 }
 
 export function displayName(path: string) {
   return noteName(path)
+}
+
+/** Display title of a Markdown note according to `mode`: filename, YAML `title`, first `# H1`, or `auto` (`title` → `# H1` → filename). */
+export function noteDisplayTitle(path: string, text: string, mode: 'filename' | 'title' | 'h1' | 'auto' = 'filename', propsTitle?: unknown): string {
+  const fallback = displayName(path)
+  if (mode === 'filename' || !path.toLowerCase().endsWith('.md')) return fallback
+  const yamlTitle = typeof propsTitle === 'string' ? propsTitle.trim() : ''
+  if ((mode === 'title' || mode === 'auto') && yamlTitle) return yamlTitle
+  if (mode === 'h1' || mode === 'auto') {
+    const h1 = headings(text).find((h) => h.level === 1)?.text.trim()
+    if (h1) return h1
+  }
+  return fallback
 }
 
 const WIKILINK_PARTS = /(!?)\[\[([^\]|#^\n]+)([#^][^\]|\n]*)?(\|[^\]\n]*)?\]\]/g
@@ -86,6 +115,172 @@ export function relink(text: string, pointsHere: (target: string) => boolean, ne
         return m
       }
     })
+}
+
+/** Rewrites `file.inFolder("Old")` / `file.inFolder("Old/Sub")` inside `.base` YAML when a folder is renamed or moved. */
+export function relinkBaseFolder(baseYaml: string, fromFolder: string, toFolder: string): string {
+  const from = fromFolder.replace(/^\/+|\/+$/g, '')
+  const to = toFolder.replace(/^\/+|\/+$/g, '')
+  if (!from || !to || from === to) return baseYaml
+  const fromLow = from.toLowerCase()
+  return baseYaml.replace(/(file\.inFolder\(\s*)(["'])([^"']*)\2(\s*\))/g, (m, pre: string, q: string, raw: string, post: string) => {
+    const clean = raw.replace(/^\/+|\/+$/g, '')
+    const cleanLow = clean.toLowerCase()
+    if (cleanLow === fromLow) return `${pre}${q}${to}${q}${post}`
+    if (cleanLow.startsWith(`${fromLow}/`)) return `${pre}${q}${to}${clean.slice(from.length)}${q}${post}`
+    return m
+  })
+}
+
+/** Rewrites `file.hasLink("Old")` and `link("Old")` inside `.base` YAML when a note or attachment is renamed/moved. */
+export function relinkBaseLinks(baseYaml: string, pointsHere: (target: string) => boolean, newWiki: string, newPath: string): string {
+  return baseYaml.replace(/((?:file\.hasLink|\blink)\(\s*)(["'])([^"']+)\2(\s*\))/g, (m, pre: string, q: string, raw: string, post: string) => {
+    const wrapped = raw.startsWith('[[') && raw.endsWith(']]')
+    const inner = (wrapped ? raw.slice(2, -2) : raw).trim()
+    if (!inner) return m
+    const hadMd = /\.md$/i.test(inner)
+    const key = hadMd ? inner.replace(/\.md$/i, '') : inner
+    if (!pointsHere(key)) return m
+    const next = hadMd ? newPath : newWiki
+    return `${pre}${q}${wrapped ? `[[${next}]]` : next}${q}${post}`
+  })
+}
+
+/** Applies a `.base` relink transform only inside fenced ```` ```base ```` / `~~~base` blocks within a Markdown note. */
+export function relinkMarkdownBaseBlocks(text: string, transform: (yaml: string) => string): string {
+  return text.replace(/(^|\n)(`{3,}|~{3,})[ \t]*base[ \t]*\n([\s\S]*?)(\n\2[ \t]*(?=\n|$))/gi, (m, lead: string, fence: string, body: string, close: string) => {
+    const next = transform(body)
+    return next === body ? m : `${lead}${fence}base\n${next}${close}`
+  })
+}
+
+export type RenamedHeading = {
+  text: string
+  oldTitle: string
+  newTitle: string
+  ancestorPath: string[]
+  isFirstMatch: boolean
+}
+
+/** Renames the ATX heading on 0-based `line` (preserving `#` level and trailing `^block-id`), returning metadata for relinking. */
+export function renameHeadingLine(text: string, line: number, nextTitle: string): RenamedHeading | null {
+  const cleanNew = nextTitle.replace(/[\r\n|[\]]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleanNew) return null
+  const all = headings(text)
+  const idx = all.findIndex((h) => h.line === line)
+  if (idx < 0) return null
+  const target = all[idx]
+  if (target.text.trim() === cleanNew) return null
+
+  const stack: Heading[] = []
+  for (let i = 0; i <= idx; i++) {
+    const h = all[i]
+    while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop()
+    stack.push(h)
+  }
+  const oldLow = target.text.trim().toLowerCase()
+  const isFirstMatch = !all.slice(0, idx).some((h) => h.text.trim().toLowerCase() === oldLow)
+
+  const lines = text.split('\n')
+  const rawLine = lines[line] ?? ''
+  const m = /^(\s*#{1,6}\s+)(.+?)(\s+\^[\w-]+)?(\s*#*\s*)$/.exec(rawLine)
+  if (!m) return null
+  lines[line] = `${m[1]}${cleanNew}${m[3] ?? ''}`
+  return {
+    text: lines.join('\n'),
+    oldTitle: target.text.trim(),
+    newTitle: cleanNew,
+    ancestorPath: stack.map((h) => h.text.trim()),
+    isFirstMatch,
+  }
+}
+
+const SAME_NOTE_WIKI_HEADING = /(!?)\[\[#([^\]|\n]+)(\|[^\]\n]*)?\]\]/g
+const SAME_NOTE_MD_HEADING = /(\]\()#([^)\s]+)(\))/g
+
+/**
+ * Updates `[[Note#Old]]`, `[[Note#Parent#Old]]`, `![[Note#Old]]`, same-note `[[#Old]]`, and Markdown `[x](Note.md#Old)` links
+ * after renaming a heading in a note.
+ */
+export function relinkHeading(
+  text: string,
+  opts: {
+    isSameNote: boolean
+    pointsHere: (target: string) => boolean
+    oldTitle: string
+    newTitle: string
+    ancestorPath?: string[]
+    isFirstMatch?: boolean
+  },
+): { text: string; count: number } {
+  const oldLow = opts.oldTitle.trim().toLowerCase()
+  const ancestorsLow = (opts.ancestorPath ?? []).slice(0, -1).map((a) => a.toLowerCase())
+  const allowFlat = opts.isFirstMatch !== false
+  let count = 0
+
+  const rewriteSub = (rawSub: string, encoded: boolean): string | null => {
+    let sub = rawSub
+    if (encoded) {
+      try {
+        sub = decodeURIComponent(rawSub)
+      } catch {
+        return null
+      }
+    }
+    if (!sub || sub.startsWith('^')) return null
+    const parts = sub.split('#')
+    let changed = false
+    const nextParts = parts.map((part, i) => {
+      const trimmed = part.trim()
+      if (!trimmed || trimmed.startsWith('^')) return part
+      if (trimmed.toLowerCase() !== oldLow) return part
+      if (i === 0 && parts.length === 1 && !allowFlat) return part
+      if (i > 0 && ancestorsLow.length) {
+        const prefix = parts.slice(0, i).map((p) => p.trim().toLowerCase())
+        if (prefix.length > ancestorsLow.length) return part
+        const tail = ancestorsLow.slice(ancestorsLow.length - prefix.length)
+        if (prefix.some((p, k) => p !== tail[k])) return part
+      }
+      changed = true
+      count++
+      return opts.newTitle
+    })
+    if (!changed) return null
+    const joined = nextParts.join('#')
+    return encoded ? encodeURI(joined) : joined
+  }
+
+  let out = text
+    .replace(WIKILINK_PARTS, (m, bang: string, target: string, sub = '', alias = '') => {
+      if (!sub.startsWith('#') || !opts.pointsHere(target.trim())) return m
+      const next = rewriteSub(sub.slice(1), false)
+      return next === null ? m : `${bang}[[${target}#${next}${alias}]]`
+    })
+    .replace(MD_LINK_PARTS, (m, open: string, href: string, sub = '', close: string) => {
+      if (!sub.startsWith('#') || isExternalHref(href)) return m
+      try {
+        const decoded = decodeURIComponent(href)
+        const key = /\.md$/i.test(decoded) ? decoded.replace(/\.md$/i, '') : decoded
+        if (!opts.pointsHere(key)) return m
+        const next = rewriteSub(sub.slice(1), true)
+        return next === null ? m : `${open}${href}#${next}${close}`
+      } catch {
+        return m
+      }
+    })
+
+  if (opts.isSameNote) {
+    out = out
+      .replace(SAME_NOTE_WIKI_HEADING, (m, bang: string, sub: string, alias = '') => {
+        const next = rewriteSub(sub, false)
+        return next === null ? m : `${bang}[[#${next}${alias}]]`
+      })
+      .replace(SAME_NOTE_MD_HEADING, (m, open: string, sub: string, close: string) => {
+        const next = rewriteSub(sub, true)
+        return next === null ? m : `${open}#${next}${close}`
+      })
+  }
+  return { text: out, count }
 }
 
 /** Line numbers (0-based) whose links point at `id`. */
@@ -126,7 +321,7 @@ function plain(text: string): string {
 }
 
 /** Finds the heading matching a hierarchical path ("#H1#H2" -> H2 inside H1's section). */
-function findHeading(all: Heading[], lineCount: number, sub: string): { heading: Heading; end: number } | null {
+export function findHeading(all: Heading[], lineCount: number, sub: string): { heading: Heading; end: number } | null {
   const parts = sub.replace(/^#+/, '').split('#').map((s) => s.trim().toLowerCase()).filter(Boolean)
   if (!parts.length) return null
   let from = 0
@@ -198,14 +393,14 @@ export function headings(text: string): Heading[] {
   text.split('\n').forEach((line, i) => {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence
     const m = !fence && /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
-    if (m) out.push({ level: m[1].length, text: plain(m[2]), line: i })
+    if (m) out.push({ level: m[1].length, text: plain(m[2].replace(/\s+\^[\w-]+$/, '').replace(/\s+#+$/, '')).trim(), line: i })
   })
   return out
 }
 
 export type GraphNode = { id: string; name: string; kind: 'note' | 'unresolved' | 'tag'; path?: string; tags?: string[]; degree: number }
 export type GraphLink = { source: string; target: string }
-export type GraphFilter = { search: string; tags: boolean; existingOnly: boolean; orphans: boolean; matchNote?: (note: Note & { text: string; tags: string[] }) => boolean }
+export type GraphFilter = { search: string; tags: boolean; existingOnly: boolean; orphans: boolean; matchNote?: (note: Note & { text: string; tags: string[] }) => boolean; titleOf?: (note: Note & { text: string; tags: string[] }) => string }
 export type LocalGraphOpts = { id: string; depth: number; incoming?: boolean; outgoing?: boolean; neighborLinks?: boolean }
 
 /** Notes and their links, as Obsidian's graph shows them. `local` limits it to `depth` steps around one note. */
@@ -227,7 +422,7 @@ export function buildGraph(
   }
   for (const n of shown) {
     const tags = [...new Set([...n.tags, ...inlineTags(n.text)])]
-    nodes.set(n.id, { id: n.id, name: displayName(n.path), kind: 'note', path: n.path, tags, degree: 0 })
+    nodes.set(n.id, { id: n.id, name: filter.titleOf ? filter.titleOf(n) : displayName(n.path), kind: 'note', path: n.path, tags, degree: 0 })
   }
   for (const n of shown) {
     for (const target of linkTargets(n.text)) {

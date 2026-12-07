@@ -1,7 +1,9 @@
 // Frontmatter (YAML between --- lines at the top of a note) shown and edited as a properties table.
-import { Calendar, CalendarArrowUp, Clock, createElement, ExternalLink, Hash, type IconNode, List, SquareCheck, Tags, Text, X } from 'lucide'
-import { isMap, isScalar, parseDocument, Scalar } from 'yaml'
+import { Braces, Calendar, CalendarArrowUp, Clock, createElement, ExternalLink, Hash, type IconNode, List, SquareCheck, Tags, Text, X } from 'lucide'
+import { isMap, isScalar, parseDocument, Scalar, stringify } from 'yaml'
+import { formatDate } from './bases/expr.ts'
 import { convertValue, kindFor, PROPERTY_KINDS, type PropertyKind, propertyType, setPropertyType } from './propertyTypes.ts'
+import { renderSettings } from './renderSettings.ts'
 import { tx } from './i18n.ts'
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/
@@ -43,6 +45,20 @@ export function setProperty(text: string, key: string, value: unknown): string {
 export function isValidFrontmatter(yaml: string): boolean {
   const doc = parseDocument(yaml)
   return !doc.errors.length && (!doc.contents || isMap(doc.contents))
+}
+
+/** Serializes a plain properties object (e.g. from a `.canvas`) to YAML for `renderProperties`. */
+export function stringifyPropsYaml(props: Record<string, unknown>): string {
+  return Object.keys(props).length ? stringify(props, YAML_STYLE) : ''
+}
+
+/** Parses YAML from `renderProperties` back into a plain properties object. */
+export function parsePropsYaml(yaml: string): Record<string, unknown> {
+  if (!yaml.trim()) return {}
+  const doc = parseDocument(yaml)
+  if (doc.errors.length || !isMap(doc.contents)) return {}
+  const json = doc.toJSON()
+  return json && typeof json === 'object' && !Array.isArray(json) ? (json as Record<string, unknown>) : {}
 }
 
 /** Tags from the frontmatter `tags` property (list or single value), without '#'. */
@@ -115,11 +131,46 @@ export const cssClasses = (text: string): string[] =>
   listProperty(text, 'cssclasses', 'cssclass').flatMap((c) => c.split(/\s+/)).filter((c) => /^[\w-]+$/.test(c))
 
 const ICON: Record<PropertyKind, IconNode> = { tags: Tags, list: List, checkbox: SquareCheck, number: Hash, date: Calendar, datetime: Clock, text: Text }
-const icon = (kind: PropertyKind) => {
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** Formats an ISO property date/datetime using a Moment-style pattern, independent of OS locale. */
+export function formatPropertyDate(raw: string, kind: 'date' | 'datetime', fmt: string): string {
+  const f = fmt.trim()
+  if (!raw || !f) return raw
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(raw.trim())
+  if (!m) return raw
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+  const h = Number(m[4] ?? 0), min = Number(m[5] ?? 0), sec = Number(m[6] ?? 0)
+  const date = new Date(y, mo - 1, d, h, min, sec)
+  if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return raw
+  if (kind === 'datetime' && !/[Hhms]/.test(f.replace(/\[[^\]]*\]/g, ''))) {
+    return `${formatDate(date, f)} ${formatDate(date, 'HH:mm')}`
+  }
+  return formatDate(date, f)
+}
+
+/** Pure immutable edit helpers for nested YAML maps (preserves key order on rename). */
+export function renameNestedKey(obj: Record<string, unknown>, from: string, to: string): Record<string, unknown> | null {
+  const next = to.trim()
+  if (!next || next === from || next in obj) return null
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) out[k === from ? next : k] = v
+  return out
+}
+
+export function deleteNestedKey(obj: Record<string, unknown>, key: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== key) out[k] = v
+  }
+  return out
+}
+
+const icon = (kind: PropertyKind, object = false) => {
   const button = el('button', 'property-icon') as HTMLButtonElement
   button.tabIndex = -1 // Tab goes from field to field
-  button.title = tx('Тип свойства')
-  button.append(createElement(ICON[kind], { width: 15, height: 15, 'stroke-width': 1.75 }))
+  button.title = object ? tx('Вложенная YAML-карта') : tx('Тип свойства')
+  button.append(createElement(object ? Braces : ICON[kind], { width: 15, height: 15, 'stroke-width': 1.75 }))
   return button
 }
 
@@ -182,8 +233,9 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
   for (const pair of map?.items ?? []) {
     const key = String(isScalar(pair.key) ? pair.key.value : pair.key)
     const value = isScalar(pair.value) ? pair.value.value : (pair.value as { toJSON?: () => unknown })?.toJSON?.() ?? null
+    const nested = isPlainObject(value)
     const kind = kindFor(key, value)
-    const row = el('div', 'property')
+    const row = el('div', nested ? 'property is-object' : 'property')
 
     const name = el('input', 'property-key') as HTMLInputElement
     name.value = key
@@ -196,8 +248,8 @@ export function renderProperties(yaml: string, commit: (yaml: string) => void, o
       save()
     }
     name.onkeydown = (e) => e.key === 'Enter' && enter(name)
-    const typeButton = icon(kind)
-    typeButton.onclick = (e) => void pickType(e, key, kind, value)
+    const typeButton = icon(kind, nested)
+    if (!nested) typeButton.onclick = (e) => void pickType(e, key, kind, value)
     const set = (v: unknown) => (doc.set(key, v), save())
     const valListId = kind === 'tags' ? tagsListId : sugg?.values[key]?.length ? makeDatalist(`prop-val-${uid}-${key.replace(/\W/g, '_')}`, sugg.values[key]) : undefined
     row.append(typeButton, name, valueEditor(kind, value, set, enter, opts.openDate, valListId))
@@ -337,23 +389,50 @@ function valueEditor(
     input.value = value == null ? '' : String(value)
     input.onchange = () => set(input.value === '' ? null : Number(input.value))
   } else if (kind === 'date' || kind === 'datetime') {
+    const raw = value == null ? '' : String(value)
+    const fmt = renderSettings().dateFormat.trim()
     input.type = kind === 'date' ? 'date' : 'datetime-local'
-    input.value = value == null ? '' : String(value)
+    input.value = raw
     input.onchange = () => set(input.value || null)
-    if (openDate && value) {
-      const box = el('div', 'property-value property-date')
+    const box = fmt || (openDate && raw) ? el('div', 'property-value property-date') : null
+    if (fmt && box) {
+      const display = el('button', `property-date-display${raw ? '' : ' is-empty'}`, raw ? formatPropertyDate(raw, kind, fmt) : tx('Выбрать дату…')) as HTMLButtonElement
+      display.type = 'button'
+      display.title = raw || fmt
+      input.hidden = true
+      display.onclick = () => {
+        display.hidden = true
+        input.hidden = false
+        input.focus()
+        try {
+          ;(input as HTMLInputElement & { showPicker?: () => void }).showPicker?.()
+        } catch {
+          // browsers without showPicker or blocked gesture: focused input stays editable
+        }
+      }
+      input.onblur = () => {
+        input.hidden = true
+        display.hidden = false
+      }
+      box.append(display, input)
+    } else if (box) {
+      box.append(input)
+    }
+    if (openDate && raw && box) {
       const go = el('button', 'property-date-link') as HTMLButtonElement
+      go.type = 'button'
       go.tabIndex = -1
       go.title = tx('Открыть ежедневную заметку этого дня')
       go.append(createElement(CalendarArrowUp, { width: 14, height: 14, 'stroke-width': 1.75 }))
-      go.onclick = () => openDate(String(value).slice(0, 10))
-      box.append(input, go)
-      return box
+      go.onclick = () => openDate(raw.slice(0, 10))
+      box.append(go)
     }
+    if (box) return box
+  } else if (isPlainObject(value)) {
+    return nestedMapEditor(value, set, enter, 0)
   } else {
-    const str = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    const str = value == null ? '' : String(value)
     input.value = str
-    input.readOnly = typeof value === 'object' && value !== null // nested YAML: edit it in Source mode
     if (listId) input.setAttribute('list', listId)
     input.onchange = () => set(parseValue(input.value))
     const wiki = WIKI_VAL.exec(str.trim())
@@ -369,6 +448,104 @@ function valueEditor(
     }
   }
   return input
+}
+
+/** Basic inline editor for nested YAML maps (`key: { a: 1, b: true }`) up to 3 levels deep. */
+function nestedMapEditor(
+  obj: Record<string, unknown>,
+  set: (v: Record<string, unknown>) => void,
+  enter: (input: HTMLInputElement) => void,
+  depth: number,
+): HTMLElement {
+  const wrap = el('div', 'property-value property-object')
+  for (const [subKey, subVal] of Object.entries(obj)) {
+    const row = el('div', 'property-subrow')
+    const kInput = el('input', 'property-subkey') as HTMLInputElement
+    kInput.value = subKey
+    kInput.title = tx('Ключ')
+    kInput.onchange = () => {
+      const next = renameNestedKey(obj, subKey, kInput.value)
+      if (!next) return void (kInput.value = subKey)
+      set(next)
+    }
+    kInput.onkeydown = (e) => e.key === 'Enter' && enter(kInput)
+
+    let vNode: HTMLElement
+    if (isPlainObject(subVal) && depth < 3) {
+      vNode = nestedMapEditor(subVal, (nested) => set({ ...obj, [subKey]: nested }), enter, depth + 1)
+    } else if (typeof subVal === 'boolean') {
+      const cb = el('input', 'property-subval') as HTMLInputElement
+      cb.type = 'checkbox'
+      cb.checked = subVal
+      cb.onchange = () => set({ ...obj, [subKey]: cb.checked })
+      vNode = cb
+    } else if (typeof subVal === 'number') {
+      const num = el('input', 'property-subval') as HTMLInputElement
+      num.type = 'number'
+      num.value = String(subVal)
+      num.onchange = () => set({ ...obj, [subKey]: num.value === '' ? null : Number(num.value) })
+      num.onkeydown = (e) => e.key === 'Enter' && enter(num)
+      vNode = num
+    } else if (Array.isArray(subVal)) {
+      const arr = el('input', 'property-subval') as HTMLInputElement
+      arr.value = subVal.map(String).join(', ')
+      arr.onchange = () => set({ ...obj, [subKey]: arr.value.trim() ? arr.value.split(',').map((s) => parseValue(s)) : [] })
+      arr.onkeydown = (e) => e.key === 'Enter' && enter(arr)
+      vNode = arr
+    } else if (isPlainObject(subVal)) {
+      const json = el('input', 'property-subval') as HTMLInputElement
+      json.value = JSON.stringify(subVal)
+      json.onchange = () => {
+        try {
+          const parsed = JSON.parse(json.value)
+          if (isPlainObject(parsed)) set({ ...obj, [subKey]: parsed })
+          else json.value = JSON.stringify(subVal)
+        } catch {
+          json.value = JSON.stringify(subVal)
+        }
+      }
+      vNode = json
+    } else {
+      const txt = el('input', 'property-subval') as HTMLInputElement
+      txt.value = subVal == null ? '' : String(subVal)
+      txt.onchange = () => set({ ...obj, [subKey]: parseValue(txt.value) })
+      txt.onkeydown = (e) => e.key === 'Enter' && enter(txt)
+      vNode = txt
+    }
+
+    const del = el('button', 'property-subremove', '×') as HTMLButtonElement
+    del.type = 'button'
+    del.tabIndex = -1
+    del.title = tx('Удалить поле')
+    del.onclick = () => set(deleteNestedKey(obj, subKey))
+    row.append(kInput, vNode, del)
+    wrap.append(row)
+  }
+
+  const add = el('button', 'property-subadd', tx('+ поле')) as HTMLButtonElement
+  add.type = 'button'
+  add.onclick = () => {
+    const row = el('div', 'property-subrow')
+    const k = el('input', 'property-subkey') as HTMLInputElement
+    k.placeholder = tx('ключ')
+    const v = el('input', 'property-subval') as HTMLInputElement
+    v.placeholder = tx('значение')
+    const commit = () => {
+      const key = k.value.trim()
+      if (!key || key in obj) return
+      set({ ...obj, [key]: parseValue(v.value) })
+    }
+    k.onkeydown = v.onkeydown = (e) => {
+      if (e.key === 'Enter') k.value.trim() ? commit() : row.remove()
+      if (e.key === 'Escape') row.remove()
+    }
+    v.onchange = commit
+    row.append(k, v)
+    wrap.insertBefore(row, add)
+    k.focus()
+  }
+  wrap.append(add)
+  return wrap
 }
 
 /** "12" -> 12, "true" -> true, "a, b" stays text. */

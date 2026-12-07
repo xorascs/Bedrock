@@ -113,3 +113,95 @@ test('graph note nodes carry tags for tag:#x colour groups', () => {
   const noNeighbors = buildGraph(trio, { search: '', tags: false, existingOnly: true, orphans: true }, { id: 'center', depth: 1, neighborLinks: false })
   assert.ok(!noNeighbors.links.some((l) => l.source === 'in' && l.target === 'out'))
 })
+
+test('noteDisplayTitle, Folder Notes resolution, and Graph custom titles', async () => {
+  const { findFolderNote, noteDisplayTitle, resolveLink } = await import('../src/renderer/src/links.ts')
+  const body = '---\ntitle: YAML Title\n---\n# Heading One\nBody'
+  assert.equal(noteDisplayTitle('Docs/slug.md', body, 'filename', 'YAML Title'), 'slug')
+  assert.equal(noteDisplayTitle('Docs/slug.md', body, 'title', 'YAML Title'), 'YAML Title')
+  assert.equal(noteDisplayTitle('Docs/slug.md', body, 'h1', 'YAML Title'), 'Heading One')
+  assert.equal(noteDisplayTitle('Docs/slug.md', body, 'auto', 'YAML Title'), 'YAML Title')
+  assert.equal(noteDisplayTitle('Docs/slug.md', '# Only H1\nText', 'auto'), 'Only H1')
+  assert.equal(noteDisplayTitle('Docs/slug.md', 'No heading', 'auto'), 'slug')
+  assert.equal(noteDisplayTitle('Docs/board.canvas', '# Ignored', 'h1'), 'board.canvas')
+
+  const vaultNotes = [
+    { id: 'w', path: 'Work/Notes/Notes.md' },
+    { id: 'p', path: 'Personal/Notes/Notes.md' },
+    { id: 'i', path: 'Projects/index.md' },
+  ]
+  assert.equal(findFolderNote('Work/Notes/', vaultNotes)?.id, 'w')
+  assert.equal(findFolderNote('Projects/', vaultNotes)?.id, 'i')
+  assert.equal(resolveLink('Personal/Notes', vaultNotes)?.id, 'p')
+  assert.equal(resolveLink('Projects', vaultNotes)?.id, 'i')
+
+  const g = buildGraph(
+    [{ id: '1', path: 'a.md', text: '# Custom Node', tags: [] }],
+    { search: '', tags: false, existingOnly: true, orphans: true, titleOf: (n) => noteDisplayTitle(n.path, n.text, 'h1') },
+  )
+  assert.equal(g.nodes[0].name, 'Custom Node')
+})
+
+test('smart relink updates .base file.inFolder/file.hasLink filters and renames headings with links', async () => {
+  const { relinkBaseFolder, relinkBaseLinks, relinkHeading, relinkMarkdownBaseBlocks, renameHeadingLine, resolveLink } = await import(
+    '../src/renderer/src/links.ts'
+  )
+
+  // .base file.inFolder updates exact folder and subfolders, preserving quote style
+  const baseYaml = `filters:\n  and:\n    - file.inFolder("Projects")\n    - file.inFolder('Projects/Alpha/')\n    - file.inFolder("ProjectsOther")\n    - file.hasLink("Spec")\n    - file.hasLink('[[Art/Spec.md]]')\nformulas:\n  ref: link("Spec")\n`
+  const afterFolder = relinkBaseFolder(baseYaml, 'Projects/', 'Archive/Work/')
+  assert.ok(afterFolder.includes('file.inFolder("Archive/Work")'))
+  assert.ok(afterFolder.includes("file.inFolder('Archive/Work/Alpha')"))
+  assert.ok(afterFolder.includes('file.inFolder("ProjectsOther")'), 'Sibling folder with shared prefix must not change')
+
+  const vaultFiles = [{ id: 's', path: 'Art/Spec.md' }, { id: 'o', path: 'Other.md' }]
+  const pointsSpec = (t: string) => resolveLink(t, vaultFiles)?.id === 's'
+  const afterFile = relinkBaseLinks(afterFolder, pointsSpec, 'DesignDoc', 'Art/DesignDoc.md')
+  assert.ok(afterFile.includes('file.hasLink("DesignDoc")'))
+  assert.ok(afterFile.includes("file.hasLink('[[Art/DesignDoc.md]]')"))
+  assert.ok(afterFile.includes('link("DesignDoc")'))
+
+  // Embedded ```base block inside Markdown note updates without touching normal prose
+  const md = 'Prose file.inFolder("Projects")\n```base\nfilters: file.inFolder("Projects")\n```\n'
+  const mdUpdated = relinkMarkdownBaseBlocks(md, (y) => relinkBaseFolder(y, 'Projects/', 'Work/'))
+  assert.ok(mdUpdated.startsWith('Prose file.inFolder("Projects")\n'))
+  assert.ok(mdUpdated.includes('filters: file.inFolder("Work")'))
+
+  // Heading rename preserves block ID and distinguishes duplicate headings by ancestor path
+  const docText = ['# Part 1', '## Details', 'See [[#Part 2#Details]] and [[#Details]]', '# Part 2', '## Details ^h2', 'Body'].join('\n')
+  const r2 = renameHeadingLine(docText, 4, 'Specs')!
+  assert.equal(r2.oldTitle, 'Details')
+  assert.deepEqual(r2.ancestorPath, ['Part 2', 'Details'])
+  assert.equal(r2.isFirstMatch, false)
+  assert.ok(r2.text.includes('## Specs ^h2'), 'Trailing ^h2 block id must stay intact')
+
+  // Same-note relink updates #Part 2#Details but leaves flat #Details (which points to Part 1's Details) alone
+  const sameRes = relinkHeading(r2.text, {
+    isSameNote: true,
+    pointsHere: pointsSpec,
+    oldTitle: r2.oldTitle,
+    newTitle: r2.newTitle,
+    ancestorPath: r2.ancestorPath,
+    isFirstMatch: r2.isFirstMatch,
+  })
+  assert.ok(sameRes.text.includes('[[#Part 2#Specs]]'))
+  assert.ok(sameRes.text.includes('[[#Details]]'))
+
+  // First-match heading rename updates flat, hierarchical, embed, alias, and Markdown links across other notes
+  const r1 = renameHeadingLine(docText, 0, 'Overview')!
+  assert.equal(r1.isFirstMatch, true)
+  const otherNote = 'Links: [[Spec#Part 1]], [[Art/Spec#Part 1|Alias]], ![[Spec#Part 1#Details]], [md](Art/Spec.md#Part%201), [[Other#Part 1]]'
+  const otherRes = relinkHeading(otherNote, {
+    isSameNote: false,
+    pointsHere: pointsSpec,
+    oldTitle: r1.oldTitle,
+    newTitle: r1.newTitle,
+    ancestorPath: r1.ancestorPath,
+    isFirstMatch: r1.isFirstMatch,
+  })
+  assert.equal(otherRes.count, 4)
+  assert.equal(
+    otherRes.text,
+    'Links: [[Spec#Overview]], [[Art/Spec#Overview|Alias]], ![[Spec#Overview#Details]], [md](Art/Spec.md#Overview), [[Other#Part 1]]',
+  )
+})

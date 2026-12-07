@@ -1,13 +1,14 @@
 import * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
-import { applyCanvasJson, canvasNodes, canvasToJson } from '../../../../shared/canvas.ts'
+import { applyCanvasJson, canvasNodes, canvasProperties, canvasText, canvasToJson } from '../../../../shared/canvas.ts'
 import { META } from '../../../../shared/protocol.ts'
 import { SyncClient } from '../../../../shared/sync-client.ts'
 import type { Config } from '../../preload/index.ts'
-import { displayName, extractSection, inlineTags, linkTargets, orphanedAttachments, relink, resolveLink, stripTarget } from './links'
+import { displayName, extractSection, findFolderNote, inlineTags, linkTargets, noteDisplayTitle, orphanedAttachments, relink, relinkBaseFolder, relinkBaseLinks, relinkHeading, relinkMarkdownBaseBlocks, renameHeadingLine, resolveLink, stripTarget } from './links'
 import type { FileInfo } from './bases/expr'
 import type { WidgetSpec } from './markdown'
 import { frontmatterProps, frontmatterTags, readFrontmatter, setProperty } from './properties'
+import { type NoteTitleSource, renderSettings } from './renderSettings'
 import { fillTemplate, formatDate } from './templates'
 import { bookmarkKey, groupMembers, isInGroup, type Bookmark } from './bookmarkModel'
 import { allFolders, attachmentFolderFor, baseName, excludedMatcher, folderPrefix, type LastEdit, linkTargetPath, linkText, newNoteFolder, shouldRecordEdit } from './fileOps'
@@ -23,7 +24,7 @@ export type TrashEntry = FileEntry & { deletedAt: number; by: string }
 const TRASH_DAYS = 30
 export type Media = 'image' | 'audio' | 'video' | 'pdf'
 /** What a ![[link]] shows: a note's text, or an attachment. */
-export type EmbedTarget = { id: string; markdown: string } | { id: string; url: string; media: Media } | { id: string; widget: WidgetSpec }
+export type EmbedTarget = { id: string; markdown: string; sub?: string } | { id: string; url: string; media: Media } | { id: string; widget: WidgetSpec }
 
 /** Shared by the whole team (they live in the vault, not on one computer). */
 export const DEFAULT_SETTINGS = {
@@ -463,7 +464,7 @@ export class Vault {
     if (kind === 'canvas') return { id: hit.id, widget: { kind, path: entry.path } }
     const text = this.text(hit.id)
     const section = extractSection(text.slice(readFrontmatter(text)?.end ?? 0), sub)
-    return section === null ? null : { id: hit.id, markdown: section }
+    return section === null ? null : { id: hit.id, markdown: section, sub }
   }
 
   isBookmarked(b: Bookmark): boolean {
@@ -566,6 +567,35 @@ export class Vault {
     })
   }
 
+  /** Display title for any file id, respecting the user's `noteTitleSource` setting for `.md` notes. */
+  noteTitle(id: string, mode: NoteTitleSource = renderSettings().noteTitleSource): string {
+    const path = this.files.get(id)?.path ?? ''
+    if (!path) return ''
+    if (mode === 'filename' || docKind(path) !== 'note') return displayName(path)
+    const text = this.text(id)
+    const propsTitle = mode === 'title' || mode === 'auto' ? frontmatterProps(text).title : undefined
+    return noteDisplayTitle(path, text, mode, propsTitle)
+  }
+
+  /** Folder note for `folder` (`<folder>/<FolderName>.md` or `<folder>/index.md`), if one exists. */
+  folderNote(folder: string) {
+    return findFolderNote(folder, this.list())
+  }
+
+  /** Every `.canvas` file with its searchable text, properties, and combined card + property tags. */
+  canvasesWithMeta() {
+    return this.allFiles()
+      .filter((f) => docKind(f.path) === 'canvas')
+      .map((f) => {
+        const doc = this.client.docs.get(f.id)
+        const text = doc ? canvasText(doc) : ''
+        const props = doc ? canvasProperties(doc) : {}
+        const rawTags = props.tags
+        const propTags = (Array.isArray(rawTags) ? rawTags : rawTags ? [rawTags] : []).map((t) => String(t).replace(/^#/, '')).filter(Boolean)
+        return { ...f, text, props, tags: [...new Set([...propTags, ...inlineTags(text)])] }
+      })
+  }
+
   /** Sets a note's text with the smallest edit (keeps colleagues' concurrent edits elsewhere in the note). */
   replaceText(id: string, next: string) {
     const ytext = this.client.docs.get(id)?.getText('text')
@@ -661,13 +691,22 @@ export class Vault {
     const moving = this.allFiles().filter((n) => n.path.startsWith(from))
     const problem = moving.map((n) => this.pathError(to + n.path.slice(from.length))).find(Boolean)
     if (problem) return problem
+    const oldName = baseName(from)
+    const newName = baseName(to)
+    const oldFolderNote = oldName !== newName ? moving.find((n) => n.path.toLowerCase() === `${from}${oldName}.md`.toLowerCase()) : undefined
+    const targetFolderNote = `${to}${newName}.md`
+    const keepSameNameNote = oldFolderNote && !moving.some((n) => n.id !== oldFolderNote.id && (to + n.path.slice(from.length)).toLowerCase() === targetFolderNote.toLowerCase())
     this.meta.transact(() => {
-      for (const n of moving) this.rename(n.id, to + n.path.slice(from.length))
+      for (const n of moving) {
+        const nextPath = n === oldFolderNote && keepSameNameNote ? targetFolderNote : to + n.path.slice(from.length)
+        this.rename(n.id, nextPath)
+      }
       for (const f of [...this.folders.keys()]) {
         if (!f.startsWith(from)) continue
         this.folders.delete(f)
         this.folders.set(to + f.slice(from.length), true)
       }
+      this.relinkFolderInBases(from, to)
     })
     return null
   }
@@ -760,18 +799,112 @@ export class Vault {
       const pointsHere = (t: string) => resolveLink(t, files, n.path)?.id === id
       const nextHref = linkTargetPath(path, n.path, nextFiles, linkFormat)
       const nextWiki = isNote ? nextHref.replace(/\.md$/i, '') : nextHref
-      const after = relink(before, pointsHere, nextWiki, nextHref)
+      let after = relink(before, pointsHere, nextWiki, nextHref)
+      after = relinkMarkdownBaseBlocks(after, (yaml) => relinkBaseLinks(yaml, pointsHere, nextWiki, nextHref))
       if (after !== before) applyTextDiff(ytext, after)
     }
     const old = this.files.get(id)!.path
     for (const f of this.allFiles()) {
-      const doc = docKind(f.path) === 'canvas' ? this.client.docs.get(f.id) : undefined
+      const kind = docKind(f.path)
+      if (kind === 'base') {
+        const ytext = this.client.docs.get(f.id)?.getText('text')
+        if (!ytext) continue
+        const before = ytext.toString()
+        const pointsHere = (t: string) => resolveLink(t, files, f.path)?.id === id
+        const nextHref = linkTargetPath(path, f.path, nextFiles, linkFormat)
+        const nextWiki = isNote ? nextHref.replace(/\.md$/i, '') : nextHref
+        const after = relinkBaseLinks(before, pointsHere, nextWiki, nextHref)
+        if (after !== before) applyTextDiff(ytext, after)
+      } else if (kind === 'canvas') {
+        const doc = this.client.docs.get(f.id)
+        if (!doc) continue
+        const nodes = canvasNodes(doc)
+        doc.transact(() => {
+          for (const n of nodes.values()) if (n.file === old) nodes.set(n.id, { ...n, file: path })
+        })
+      }
+    }
+  }
+
+  /** Updates `file.inFolder(...)` filters inside `.base` files and embedded ```` ```base ```` blocks when a folder is renamed/moved. */
+  private relinkFolderInBases(from: string, to: string) {
+    for (const f of this.allFiles()) {
+      const kind = docKind(f.path)
+      if (kind !== 'base' && kind !== 'note') continue
+      const ytext = this.client.docs.get(f.id)?.getText('text')
+      if (!ytext) continue
+      const before = ytext.toString()
+      const after = kind === 'base' ? relinkBaseFolder(before, from, to) : relinkMarkdownBaseBlocks(before, (yaml) => relinkBaseFolder(yaml, from, to))
+      if (after !== before) applyTextDiff(ytext, after)
+    }
+  }
+
+  /**
+   * Renames the heading on 0-based `line` of note `id` and updates all `[[Note#Old]]`, `![[Note#Old]]`, `[[#Old]]`,
+   * and Markdown `#Old` links across the vault via minimal CRDT diffs.
+   */
+  renameHeading(id: string, line: number, nextTitle: string): { updatedFiles: number; updatedLinks: number } | null {
+    const entry = this.files.get(id)
+    if (!entry || docKind(entry.path) !== 'note') return null
+    const targetYtext = this.client.docs.get(id)?.getText('text')
+    if (!targetYtext) return null
+    const renamed = renameHeadingLine(targetYtext.toString(), line, nextTitle)
+    if (!renamed) return null
+
+    const files = this.allFiles()
+    let updatedFiles = 0
+    let updatedLinks = 0
+    for (const n of this.list()) {
+      const ytext = this.client.docs.get(n.id)?.getText('text')
+      if (!ytext) continue
+      const isSameNote = n.id === id
+      const base = isSameNote ? renamed.text : ytext.toString()
+      const pointsHere = (t: string) => resolveLink(t, files, n.path)?.id === id
+      const res = relinkHeading(base, {
+        isSameNote,
+        pointsHere,
+        oldTitle: renamed.oldTitle,
+        newTitle: renamed.newTitle,
+        ancestorPath: renamed.ancestorPath,
+        isFirstMatch: renamed.isFirstMatch,
+      })
+      if (isSameNote || res.text !== base) {
+        applyTextDiff(ytext, res.text)
+        if (res.count > 0) updatedFiles++
+        updatedLinks += res.count
+      }
+    }
+    // Also update `.canvas` file node subpaths (`subpath: "#Old"` / `"#Parent#Old"`) pointing at this note
+    for (const f of files) {
+      if (docKind(f.path) !== 'canvas') continue
+      const doc = this.client.docs.get(f.id)
       if (!doc) continue
       const nodes = canvasNodes(doc)
+      let canvasHits = 0
       doc.transact(() => {
-        for (const n of nodes.values()) if (n.file === old) nodes.set(n.id, { ...n, file: path })
+        for (const n of nodes.values()) {
+          if (n.type !== 'file' || n.file !== entry.path || !n.subpath?.startsWith('#')) continue
+          const probe = `[[${n.subpath}]]`
+          const res = relinkHeading(probe, {
+            isSameNote: true,
+            pointsHere: () => false,
+            oldTitle: renamed.oldTitle,
+            newTitle: renamed.newTitle,
+            ancestorPath: renamed.ancestorPath,
+            isFirstMatch: renamed.isFirstMatch,
+          })
+          if (res.count > 0) {
+            nodes.set(n.id, { ...n, subpath: res.text.slice(2, -2) })
+            canvasHits += res.count
+          }
+        }
       })
+      if (canvasHits > 0) {
+        updatedFiles++
+        updatedLinks += canvasHits
+      }
     }
+    return { updatedFiles, updatedLinks }
   }
 
   private pathError(path: string): string | null {

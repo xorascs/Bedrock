@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { pinchViewport } from '../src/renderer/src/canvasLayout.ts'
 import { buildTree, flattenTree, visibleSlice } from '../src/renderer/src/fileOps.ts'
-import { classifyDrawerSwipe, createBackStack, formatSharedNote, isCommunityPluginSupported, platformInfo, toggleBulletLine, toggleHeadingLine, toggleTaskLine } from '../src/renderer/src/mobile.ts'
+import { classifyDrawerSwipe, createBackStack, formatQuickCaptureEntry, formatSharedNote, isCommunityPluginSupported, platformInfo, sanitizeInboxPath, toggleBulletLine, toggleHeadingLine, toggleTaskLine } from '../src/renderer/src/mobile.ts'
 
 test('back stack dispatches LIFO, falls through on false, and cleans up on unsubscribe', () => {
   const stack = createBackStack()
@@ -137,4 +137,16 @@ test('formatSharedNote builds titles and Markdown bodies for URLs, text, and sha
   const onlyFiles = formatSharedNote({}, ['![[a.png]]', '![[b.png]]'], 'Заметка 2026-12-06')
   assert.equal(onlyFiles.title, 'Заметка 2026-12-06')
   assert.equal(onlyFiles.body, '![[a.png]]\n![[b.png]]')
+})
+
+test('Quick Capture helpers sanitize inbox paths and format timestamped bullet entries', () => {
+  assert.equal(sanitizeInboxPath(''), 'Inbox.md')
+  assert.equal(sanitizeInboxPath('  Notes/Quick  '), 'Notes/Quick.md')
+  assert.equal(sanitizeInboxPath('/Daily/Inbox.md'), 'Daily/Inbox.md')
+  assert.equal(sanitizeInboxPath('../escape.md'), 'Inbox.md')
+
+  const t = new Date(2026, 11, 7, 9, 5).getTime()
+  assert.equal(formatQuickCaptureEntry('Buy coffee', t), '- 09:05 Buy coffee')
+  assert.equal(formatQuickCaptureEntry('Line 1\nLine 2', t), '- 09:05 Line 1\n  Line 2')
+  assert.equal(formatQuickCaptureEntry('   ', t), '')
 })

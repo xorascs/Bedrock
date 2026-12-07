@@ -1,7 +1,7 @@
 // Settings sections shown in the settings dialog (Appearance.tsx): snippets, hotkeys, core plugins, files and browser, updates.
 import { Plus, RotateCcw, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react'
-import type { AccountInfo, AdminUser, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
+import type { AccountInfo, AdminUser, BackgroundSyncStatus, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
 import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
 import { confirmDialog } from './ConfirmDialog'
@@ -276,7 +276,7 @@ export function BrowserSection() {
 export function updateText(s: UpdateStatus): string {
   switch (s.state) {
     case 'off':
-      return tx('Обновления выключены: адрес не задан')
+      return tx('Обновления выключены')
     case 'checking':
       return tx('Проверка…')
     case 'latest':
@@ -307,23 +307,17 @@ export function UpdatesSection() {
     <>
       <label className="setting">
         <span>
-          {tx("Адрес обновлений ")}<Scope />
-          <small className="muted">{tx("https-папка с latest.yml и установщиком")}</small>
+          {tx("Автообновление с GitHub Releases ")}<Scope />
+          <small className="muted">{tx("Обновления загружаются с github.com/xorascs/Bedrock. Ваши серверы, хранилища и ключи доступа не затрагиваются.")}</small>
         </span>
-        <input
-          key={prefs.updateUrl}
-          defaultValue={prefs.updateUrl}
-          placeholder="https://…/bedrock/"
-          onBlur={(e) => e.target.value.trim() !== prefs.updateUrl && setPrefs({ updateUrl: e.target.value })}
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-        />
+        <input type="checkbox" checked={prefs.autoUpdate} onChange={(e) => setPrefs({ autoUpdate: e.target.checked })} />
       </label>
       <div className="setting">
         <span className="muted">{status ? updateText(status) : ''}</span>
         {status?.state === 'ready' ? (
           <button className="btn-primary" onClick={() => void window.bedrock.installUpdate()}>{tx("Перезапустить и обновить")}</button>
         ) : (
-          <button className="secondary" disabled={!prefs.updateUrl || status?.state === 'checking'} onClick={() => void window.bedrock.checkUpdates()}>
+          <button className="secondary" disabled={!prefs.autoUpdate || status?.state === 'checking'} onClick={() => void window.bedrock.checkUpdates()}>
             {tx("Проверить сейчас")}
           </button>
         )}
@@ -352,6 +346,13 @@ export const updateCommands = (): Command[] => [
 // ---------- Server: connection, Google account, idle sign-out ----------
 
 const IDLE_DAYS: [number, string][] = [[1, tx('1 день')], [7, tx('7 дней')], [14, tx('14 дней')], [30, tx('30 дней')], [0, tx('Никогда')]]
+const BG_SYNC_INTERVALS: [number, string][] = [
+  [0, tx('Выключено')],
+  [15, tx('Каждые 15 минут')],
+  [30, tx('Каждые 30 минут')],
+  [60, tx('Каждый час')],
+  [360, tx('Каждые 6 часов')],
+]
 
 /** Where this vault syncs and as whom. Any server running Bedrock's server/ works: the team's or your own. */
 export function ServerSection({ vault }: { vault?: Vault } = {}) {
@@ -363,11 +364,28 @@ export function ServerSection({ vault }: { vault?: Vault } = {}) {
   const [transferBusy, setTransferBusy] = useState<'export' | 'import' | null>(null)
   const [transferMsg, setTransferMsg] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
+  const [bgSync, setBgSync] = useState<BackgroundSyncStatus | null>(null)
+  const [inboxDraft, setInboxDraft] = useState('Inbox.md')
   useEffect(() => {
     void window.bedrock.getAccount().then(setAccount)
     void window.bedrock.getConfig().then((c) => setForm(c && { ...c, accessKey: '' }))
     void window.bedrock.checkServer().then((who) => setIsAdmin(typeof who !== 'string' && !!who.isAdmin))
+    if (window.bedrock.platform === 'android') {
+      void window.bedrock.getBackgroundSyncStatus().then((s) => {
+        setBgSync(s)
+        setInboxDraft(s.inboxPath || 'Inbox.md')
+      }).catch(() => {})
+    }
   }, [])
+  const updateBgSync = async (patch: Partial<Pick<BackgroundSyncStatus, 'intervalMinutes' | 'wifiOnly' | 'inboxPath'>>) => {
+    const s = vault?.settings()
+    const next = await window.bedrock.configureBackgroundSync({
+      ...patch,
+      ...(s ? { dailyFolder: s.dailyFolder, dailyFormat: s.dailyFormat } : {}),
+    })
+    setBgSync(next)
+    setInboxDraft(next.inboxPath)
+  }
   const field = (key: 'serverUrl' | 'vaultId' | 'userName' | 'accessKey') => ({
     value: form?.[key] ?? '',
     onChange: (e: { target: { value: string } }) => form && setForm({ ...form, [key]: e.target.value }),
@@ -494,8 +512,85 @@ export function ServerSection({ vault }: { vault?: Vault } = {}) {
                 </div>
                 {transferMsg && <small className="muted">{transferMsg}</small>}
               </div>
+              {bgSync && (
+                <>
+                  <h3>{tx('Виджет и фоновая синхронизация')}</h3>
+                  <label className="setting">
+                    <span>
+                      {tx('Фоновая синхронизация (WorkManager)')}
+                      <small className="muted">{tx('Отправляет заметки из виджета на сервер и проверяет связь в фоне')}</small>
+                    </span>
+                    <select value={bgSync.intervalMinutes} onChange={(e) => void updateBgSync({ intervalMinutes: Number(e.target.value) })}>
+                      {BG_SYNC_INTERVALS.map(([m, label]) => (
+                        <option key={m} value={m}>{label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="setting">
+                    <span>{tx('Фоновая синхронизация только по Wi-Fi')}</span>
+                    <input type="checkbox" checked={bgSync.wifiOnly} onChange={(e) => void updateBgSync({ wifiOnly: e.target.checked })} />
+                  </label>
+                  <label className="setting">
+                    <span>
+                      {tx('Заметка Inbox для виджета')}
+                      <small className="muted">{tx('Куда сохраняются быстрые заметки, если не выбран «Сегодня»')}</small>
+                    </span>
+                    <input
+                      value={inboxDraft}
+                      placeholder="Inbox.md"
+                      onChange={(e) => setInboxDraft(e.target.value)}
+                      onBlur={() => void updateBgSync({ inboxPath: inboxDraft })}
+                    />
+                  </label>
+                  <div className="setting">
+                    <span className="muted">
+                      {bgSync.pending > 0 ? tx('В очереди виджета: {0}', bgSync.pending) : tx('Очередь виджета пуста')}
+                      {bgSync.lastSyncAt > 0 ? ` · ${new Date(bgSync.lastSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} (${bgSync.lastSyncStatus})` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() =>
+                        void window.bedrock
+                          .triggerBackgroundSync()
+                          .then(() => notify(tx('Фоновая синхронизация запущена'), 'info'))
+                          .then(() => window.bedrock.getBackgroundSyncStatus().then(setBgSync))
+                      }
+                    >
+                      {tx('Синхронизировать сейчас')}
+                    </button>
+                  </div>
+                </>
+              )}
             </>
           )}
+        </>
+      )}
+      {window.bedrock.platform === 'web' && (
+        <>
+          <h3>{tx('Веб-версия и кэш браузера')}</h3>
+          <div className="setting">
+            <span>
+              {tx('Локальный кэш браузера (IndexedDB и Cache API)')}
+              <small className="muted">
+                {tx('Снимки Yjs хранятся локально для быстрой дельта-синхронизации, вложения загружаются по требованию, а WebSocket ставится на паузу через 5 минут в фоне.')}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                void confirmDialog({
+                  title: tx('Очистить данные браузера и выйти?'),
+                  message: tx('Локальный кэш заметок (IndexedDB), кэш вложений (Cache API) и ключи сессии будут полностью удалены с этого устройства. На сервере данные останутся.'),
+                  confirmLabel: tx('Очистить и выйти'),
+                  danger: true,
+                }).then((ok) => ok && void window.bedrock.signOut())
+              }
+            >
+              {tx('Очистить кэш и выйти')}
+            </button>
+          </div>
         </>
       )}
       {form && (

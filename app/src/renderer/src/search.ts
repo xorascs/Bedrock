@@ -8,12 +8,16 @@ export type SearchNote = { id: string; path: string; text: string; tags: string[
 type Test = (note: SearchNote) => boolean
 type Match = (s: string) => boolean
 
+export type ReplacePattern = { re: RegExp; isRegex: boolean }
+
 export type Query = {
   test: Test
   /** Does a line show a hit (for the snippets under each result)? */
   hit: Match
   /** Splits a snippet into plain and matched segments for highlighting. */
   highlight: (s: string) => { text: string; hit: boolean }[]
+  /** Positive text / regex terms outside file:/path:/tag:/-not, used by global Search & Replace. */
+  replacePatterns: ReplacePattern[]
   /** Relevance, higher first: a hit in the file name, then the number of matching lines. */
   score: (note: SearchNote) => number
   /** The query in words, one condition per line, nested conditions indented with two spaces. */
@@ -147,7 +151,8 @@ export function parseQuery(input: string, matchCase = false): Query | null {
   const hits: Match[] = []
   const nameHits: Match[] = []
   const highlighters: RegExp[] = []
-  collectHits(root, true, hits, nameHits, highlighters)
+  const replacePatterns: ReplacePattern[] = []
+  collectHits(root, true, hits, nameHits, highlighters, replacePatterns)
   const hit: Match = (s) => hits.some((h) => h(s))
   const explain: string[] = []
   describe(root, 0, false, explain)
@@ -155,6 +160,7 @@ export function parseQuery(input: string, matchCase = false): Query | null {
     test: (n) => onNote(root, n),
     hit,
     highlight: (s) => highlightLine(s, highlighters),
+    replacePatterns,
     score: (n) => (nameHits.some((h) => h(n.path.split('/').pop()!)) ? 10 : 0) + n.text.split('\n').filter(hit).length,
     explain,
   }
@@ -207,19 +213,19 @@ function onText(node: Node, s: string): boolean {
   }
 }
 
-function termRegex(raw: string, cs: boolean): RegExp | null {
+function termPattern(raw: string, cs: boolean): ReplacePattern | null {
   const re = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(raw)
   if (re) {
     try {
       const f = re[2].replace('g', '') + 'g'
-      return new RegExp(re[1], !cs && !f.includes('i') ? `${f}i` : f)
+      return { re: new RegExp(re[1], !cs && !f.includes('i') ? `${f}i` : f), isRegex: true }
     } catch {
       return null
     }
   }
   const lit = raw.startsWith('"') ? unquote(raw) : raw
   if (!lit) return null
-  return new RegExp(escapeRe(lit), cs ? 'g' : 'gi')
+  return { re: new RegExp(escapeRe(lit), cs ? 'g' : 'gi'), isRegex: false }
 }
 
 function highlightLine(s: string, res: RegExp[]): { text: string; hit: boolean }[] {
@@ -252,21 +258,25 @@ function highlightLine(s: string, res: RegExp[]): { text: string; hit: boolean }
   return out
 }
 
-function collectHits(node: Node, positive: boolean, hits: Match[], nameHits: Match[], highlighters: RegExp[]) {
-  if (node.t === 'and' || node.t === 'or') node.items.forEach((x) => collectHits(x, positive, hits, nameHits, highlighters))
-  else if (node.t === 'not') collectHits(node.item, !positive, hits, nameHits, highlighters)
+function collectHits(node: Node, positive: boolean, hits: Match[], nameHits: Match[], highlighters: RegExp[], replacePatterns: ReplacePattern[]) {
+  if (node.t === 'and' || node.t === 'or') node.items.forEach((x) => collectHits(x, positive, hits, nameHits, highlighters, replacePatterns))
+  else if (node.t === 'not') collectHits(node.item, !positive, hits, nameHits, highlighters, replacePatterns)
   else if (!positive) return
   else if (node.t === 'text') {
     hits.push(node.match)
     nameHits.push(node.match)
-    const re = termRegex(node.raw, node.cs)
-    if (re) highlighters.push(re)
+    const pat = termPattern(node.raw, node.cs)
+    if (pat) {
+      highlighters.push(pat.re)
+      replacePatterns.push(pat)
+    }
   } else if (node.t === 'tag') {
     hits.push((s) => node.re.test(s))
     highlighters.push(new RegExp(node.tagRe ? `#(?:${node.tagRe.source})` : `#${escapeRe(node.tag)}`, 'gi'))
   } else if (node.t === 'op') {
     const inName = node.op === 'file' || node.op === 'match-case' || node.op === 'ignore-case'
-    collectHits(node.item, true, node.op === 'file' || node.op === 'path' ? [] : hits, inName ? nameHits : [], node.op === 'file' || node.op === 'path' ? [] : highlighters)
+    const noContent = node.op === 'file' || node.op === 'path'
+    collectHits(node.item, true, noContent ? [] : hits, inName ? nameHits : [], noContent ? [] : highlighters, noContent ? [] : replacePatterns)
   }
 }
 

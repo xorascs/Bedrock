@@ -7,6 +7,7 @@ import type * as Y from 'yjs'
 import type { AppCtx, Command } from './appContext'
 import { iconByName } from './lucideIcons'
 import { hasCodeBlock, registerCodeBlock } from './markdown'
+import { isWeb } from './mobile'
 import { notify } from './notice'
 import { codeHash, type EnabledMap, type PluginManifest, pluginState, setEnabled } from './pluginModel'
 import { docKind, type FileEntry, type Vault } from './vault'
@@ -357,6 +358,12 @@ function emit(event: VaultEvent, info: VaultEventInfo) {
 export function startPlugins(vault: Vault, vaultId: string, ctx: () => AppCtx): () => void {
   const map = pluginMap(vault)
   const sync = () => {
+    if (isWeb()) {
+      // Arbitrary JS team plugins stay disabled in the browser to protect in-memory auth tokens and IndexedDB.
+      for (const rec of [...loaded.values()]) if (!rec.external) dispose(rec)
+      bump()
+      return
+    }
     const enabled = enabledPlugins()
     for (const rec of [...loaded.values()]) {
       if (rec.external) continue // Obsidian community plugins come and go through communityPlugins.ts

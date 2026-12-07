@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Pin, Plus, X } from 'lucide'
 import { Icon } from './Icon'
-import { displayName, linkTargets, resolveLink } from './links'
+import { displayName, linkTargets, noteDisplayTitle, resolveLink } from './links'
 import { useBackHandler } from './mobile'
+import { renderSettings } from './renderSettings'
 import { fuzzyScore } from './search'
 import { docKind, type Vault } from './vault'
 import './views.css'
@@ -63,6 +64,7 @@ export function switcherItems(vault: Vault, opts: SwitcherOpts = getSwitcherOpts
   const noteMap = new Map(notes.map((n) => [n.id, n]))
   const all = vault.allFiles()
   const items: PaletteItem[] = []
+  const titleMode = renderSettings().noteTitleSource
   for (const f of all) {
     if (!vault.isShown(f.path)) continue
     const kind = docKind(f.path)
@@ -70,10 +72,13 @@ export function switcherItems(vault: Vault, opts: SwitcherOpts = getSwitcherOpts
     const n = noteMap.get(f.id)
     const a = n?.props.aliases
     const ext = f.path.includes('.') ? f.path.slice(f.path.lastIndexOf('.') + 1) : ''
+    const fileLabel = kind === 'note' ? displayName(f.path) : f.path.split('/').pop()!
+    const label = kind === 'note' && n ? noteDisplayTitle(f.path, n.text, titleMode, n.props.title) : fileLabel
+    const baseDetail = kind === 'note' ? (f.path.includes('/') || label !== fileLabel ? f.path.replace(/\.md$/, '') : undefined) : f.path.includes('/') ? f.path : ext.toUpperCase()
     items.push({
       id: f.id,
-      label: kind === 'note' ? displayName(f.path) : f.path.split('/').pop()!,
-      detail: kind === 'note' ? (f.path.includes('/') ? f.path.replace(/\.md$/, '') : undefined) : f.path.includes('/') ? f.path : ext.toUpperCase(),
+      label,
+      detail: baseDetail,
       aliases: a ? (Array.isArray(a) ? a : [a]).map(String) : undefined,
       demoted: vault.isExcluded(f.path),
     })

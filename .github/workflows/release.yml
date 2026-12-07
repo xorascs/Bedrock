@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify tag matches app/package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $pkg = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $pkg) {
+            Write-Error "Tag v$tag does not match app/package.json version $pkg (electron-updater requires matching versions)."
+            exit 1
+          }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and test
+        run: |
+          npm run typecheck
+          npm test -w shared
+          npm test -w app
+          npm test -w mobile
+          npm test -w web
+
+      # Neutral public build (BEDROCK_PUBLIC=1): NO personal server URL and NO server keys baked in.
+      # Each user keeps their own serverUrl, vaultId and accessKey in local config.json across updates.
+      - name: Build neutral Windows installer and latest.yml
+        env:
+          BEDROCK_PUBLIC: '1'
+        run: |
+          npm run build -w app
+          npx --workspace app electron-builder --win nsis --config electron-builder.config.cjs --publish never
+
+      - name: Build neutral Web App bundle
+        env:
+          BEDROCK_PUBLIC: '1'
+        shell: pwsh
+        run: |
+          npm run build -w web
+          Compress-Archive -Path web/dist/* -DestinationPath bedrock-web-dist.zip -Force
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            app/dist/Bedrock-Setup-*.exe
+            app/dist/Bedrock-Setup-*.exe.blockmap
+            app/dist/latest.yml
+            bedrock-web-dist.zip

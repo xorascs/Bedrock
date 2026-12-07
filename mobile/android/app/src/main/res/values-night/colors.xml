@@ -7,4 +7,10 @@
     <color name="bedrock_bg_side">#18242a</color>
     <color name="bedrock_accent">#4cc2cd</color>
     <color name="bedrock_splash_bg">#131d22</color>
+    <color name="bedrock_surface">#1b2930</color>
+    <color name="bedrock_text">#edf3f5</color>
+    <color name="bedrock_muted">#93a8b3</color>
+    <color name="bedrock_border">#2a3c45</color>
+    <color name="bedrock_accent_soft">#1c3840</color>
+    <color name="bedrock_on_accent">#0c171b</color>
 </resources>

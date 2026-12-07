@@ -4,9 +4,11 @@ import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
 import { getEditorSettings } from './editorSettings'
 import { type EmbedSource, enhance, renderMarkdown } from './markdown'
+import { handleCleanCopy } from './paste'
 import { cssClasses, readFrontmatter, renderProperties, withFrontmatter } from './properties'
 import { onRenderChange, renderSettings } from './renderSettings'
 import { isLongPressSuppressed } from './mobile'
+import { findTableTaskOffset } from './tables'
 import { tx } from './i18n.ts'
 
 const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)\]/
@@ -18,13 +20,17 @@ type Props = {
   refreshKey: number
   /** A date property's link: open that day's daily note ("YYYY-MM-DD"). */
   openDate?: (date: string) => void
+  /** Switches from Reading view to Editing mode when `doubleTapToEdit` is enabled. */
+  onEdit?: () => void
 }
 
 /** Reading view: the note rendered; properties and checkboxes stay editable. */
-export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
+export function Reader({ doc, open, embed, refreshKey, openDate, onEdit }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const embedRef = useRef(embed)
   embedRef.current = embed
+  const onEditRef = useRef(onEdit)
+  onEditRef.current = onEdit
 
   useEffect(() => {
     const ytext = doc.getText('text')
@@ -78,7 +84,19 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
         else open(decodeURIComponent(href).replace(/\.md(?=#|$)/i, ''))
         return
       }
-      if (target.matches('input.task-checkbox') && !target.closest('.embed')) toggleTask(ytext, Number(target.closest<HTMLElement>('li[data-line]')?.dataset.line))
+      if (target.matches('input.task-checkbox') && !target.closest('.embed')) {
+        const cell = target.closest<HTMLTableCellElement>('td[data-line][data-col], th[data-line][data-col]')
+        if (cell) toggleTableTask(ytext, Number(cell.dataset.line), Number(cell.dataset.col), Number(target.dataset.taskIndex ?? 0))
+        else toggleTask(ytext, Number(target.closest<HTMLElement>('li[data-line]')?.dataset.line))
+      }
+    }
+
+    el.oncopy = (e) => handleCleanCopy(e, el)
+    el.ondblclick = (e) => {
+      if (!onEditRef.current || !getEditorSettings().doubleTapToEdit) return
+      const target = e.target as HTMLElement | null
+      if (!target || target.closest('a, button, input, textarea, select, label, .properties, .embed, .reader-fold, pre, code')) return
+      onEditRef.current()
     }
 
     render()
@@ -88,6 +106,8 @@ export function Reader({ doc, open, embed, refreshKey, openDate }: Props) {
     ytext.observe(onChange)
     const offSettings = onRenderChange(onChange)
     return () => {
+      el.oncopy = null
+      el.ondblclick = null
       ytext.unobserve(onChange)
       offSettings()
       clearTimeout(timer)
@@ -112,6 +132,18 @@ function toggleTask(ytext: Y.Text, line: number) {
   ytext.doc!.transact(() => {
     ytext.delete(at, 1)
     ytext.insert(at, m[2] === ' ' ? 'x' : ' ')
+  })
+}
+
+function toggleTableTask(ytext: Y.Text, line: number, col: number, taskIndex: number) {
+  if (!Number.isInteger(line) || !Number.isInteger(col)) return
+  const lines = ytext.toString().split('\n')
+  const found = findTableTaskOffset(lines[line] ?? '', col, taskIndex)
+  if (!found) return
+  const at = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0) + found.offset
+  ytext.doc!.transact(() => {
+    ytext.delete(at, 1)
+    ytext.insert(at, found.status === ' ' ? 'x' : ' ')
   })
 }
 

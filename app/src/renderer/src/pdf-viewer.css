@@ -65,10 +65,15 @@
 }
 .pdf-text-layer span::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 .pdf-text-layer span.pdf-sel-hit { background: color-mix(in srgb, var(--highlight) 80%, transparent); border-radius: 2px; }
+.pdf-text-layer span.pdf-ann-hit { border-radius: 2px; cursor: pointer; }
+.pdf-text-layer span.pdf-ann-yellow { background: rgba(250, 204, 21, 0.38); }
+.pdf-text-layer span.pdf-ann-green { background: rgba(52, 211, 153, 0.34); }
+.pdf-text-layer span.pdf-ann-blue { background: rgba(56, 189, 248, 0.34); }
+.pdf-text-layer span.pdf-ann-pink { background: rgba(244, 114, 182, 0.34); }
 .pdf-text-layer span.pdf-search-hit { background: color-mix(in srgb, var(--accent) 36%, var(--highlight)); border-radius: 2px; }
 .pdf-quote-bar {
   position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 5;
-  display: flex; gap: 6px; padding: 5px 10px; border-radius: 999px;
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
   background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(12px);
   border: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
 }
@@ -77,3 +82,51 @@
   color: var(--accent-text); padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
 }
 .pdf-quote-bar button:hover { background: color-mix(in srgb, var(--accent) 22%, var(--accent-soft)); border-color: color-mix(in srgb, var(--accent) 35%, transparent); transform: none; }
+.pdf-color-picks { display: inline-flex; align-items: center; gap: 5px; padding-right: 6px; border-right: 1px solid var(--border); }
+.pdf-quote-bar button.pdf-color-dot,
+.pdf-ann-dots button.pdf-color-dot {
+  width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1.5px solid rgba(0, 0, 0, 0.18);
+  display: inline-block; flex-shrink: 0; cursor: pointer; background: transparent;
+}
+.pdf-ann-dots button.pdf-color-dot.sm { width: 11px; height: 11px; }
+.pdf-ann-dots button.pdf-color-dot.is-on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+.pdf-quote-bar button.pdf-dot-yellow, .pdf-ann-dots button.pdf-dot-yellow { background: #facc15; }
+.pdf-quote-bar button.pdf-dot-green, .pdf-ann-dots button.pdf-dot-green { background: #34d399; }
+.pdf-quote-bar button.pdf-dot-blue, .pdf-ann-dots button.pdf-dot-blue { background: #38bdf8; }
+.pdf-quote-bar button.pdf-dot-pink, .pdf-ann-dots button.pdf-dot-pink { background: #f472b6; }
+.pdf-ann-list { display: flex; flex-direction: column; gap: 8px; }
+.pdf-ann-open-note {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 5px 8px; border-radius: var(--r-sm); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 11.5px; cursor: pointer;
+}
+.pdf-ann-open-note:hover { border-color: var(--accent); color: var(--accent-text); }
+.pdf-ann-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 7px 8px;
+  background: var(--surface); border: 1px solid var(--border); border-left-width: 3px;
+  border-radius: var(--r-sm); font-size: 12px;
+}
+.pdf-ann-card.is-active { border-color: var(--accent); }
+.pdf-ann-card.pdf-ann-yellow { border-left-color: #eab308; }
+.pdf-ann-card.pdf-ann-green { border-left-color: #10b981; }
+.pdf-ann-card.pdf-ann-blue { border-left-color: #0ea5e9; }
+.pdf-ann-card.pdf-ann-pink { border-left-color: #ec4899; }
+.pdf-ann-head { display: flex; align-items: center; gap: 6px; }
+.pdf-ann-page {
+  border: none; background: var(--bg-soft); color: var(--muted); font-size: 11px;
+  padding: 1px 6px; border-radius: var(--r-sm); cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.pdf-ann-page:hover { color: var(--accent-text); background: var(--accent-soft); }
+.pdf-ann-dots { display: inline-flex; align-items: center; gap: 4px; }
+.pdf-ann-del { border: none; background: none; color: var(--muted); padding: 2px; border-radius: var(--r-sm); cursor: pointer; display: inline-flex; }
+.pdf-ann-del:hover { color: var(--danger); background: var(--danger-soft); }
+.pdf-ann-quote {
+  color: var(--text); line-height: 1.4; cursor: pointer;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.pdf-ann-note {
+  width: 100%; resize: vertical; min-height: 44px; padding: 5px 6px; font-size: 11.5px;
+  border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-soft); color: var(--text);
+}
+.pdf-ann-note:focus { outline: none; border-color: var(--accent); background: var(--surface); }
+.pdf-ann-note-ro { font-size: 11.5px; color: var(--muted); white-space: pre-wrap; }

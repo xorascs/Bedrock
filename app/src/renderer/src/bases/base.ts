@@ -1,10 +1,10 @@
 // A .base file (YAML): filters, formulas, property names, summaries and views, evaluated over the vault's files.
 import { parse as parseYaml } from 'yaml'
-import { compare, display, type Env, evaluate, type FileInfo, isEmpty, toNumber, truthy } from './expr.ts'
+import { compare, DateValue, display, type Env, evaluate, type FileInfo, isEmpty, toNumber, truthy } from './expr.ts'
 import { tx } from '../i18n.ts'
 
 export type Filter = string | { and?: Filter[]; or?: Filter[]; not?: Filter[] }
-export type ViewType = 'table' | 'cards' | 'list' | 'kanban' | 'map'
+export type ViewType = 'table' | 'cards' | 'list' | 'kanban' | 'calendar' | 'map'
 export type BaseView = {
   type: ViewType
   name: string
@@ -14,6 +14,12 @@ export type BaseView = {
   order?: string[]
   sort?: { property: string; direction?: 'ASC' | 'DESC' }[]
   groupBy?: { property: string; direction?: 'ASC' | 'DESC' }
+  /** Kanban: secondary horizontal grouping property (swimlanes). */
+  swimlaneBy?: string
+  /** Calendar: date/datetime property (or file.ctime / file.mtime) placing notes on days. */
+  dateProperty?: string
+  /** Optional vault template path applied when creating a new note from this view. */
+  template?: string
   /** column -> summary name (Average, Sum…) or a custom one from the base's `summaries`. */
   summaries?: Record<string, string>
   /** Cards: property holding the cover image. */
@@ -52,7 +58,7 @@ export function parseBase(text: string): { config: BaseConfig; error?: string } 
     return { config: { views: [{ type: 'table', name: tx('Таблица') }] }, error: tx("Ошибка в YAML: {0}", (e as Error).message) }
   }
 }
-const VIEW_TYPES: ViewType[] = ['table', 'cards', 'list', 'kanban', 'map']
+const VIEW_TYPES: ViewType[] = ['table', 'cards', 'list', 'kanban', 'calendar', 'map']
 
 /** A group's key as stored in groupOrder / hiddenGroups / cardOrder. */
 export const groupId = (key: unknown) => display(key)
@@ -187,7 +193,7 @@ export function runView(config: BaseConfig, view: BaseView, ctx: Ctx): Result {
   const limited = view.limit && view.limit > 0 ? rows.slice(0, view.limit) : rows
 
   const columns = (view.order?.length ? view.order : ['file.name']).map(normalize)
-  const extra = [view.image, view.coordinates, view.markerIcon, view.markerColor].filter((x): x is string => !!x).map(normalize)
+  const extra = [view.image, view.coordinates, view.markerIcon, view.markerColor, view.dateProperty, view.swimlaneBy].filter((x): x is string => !!x).map(normalize)
   const evalCols = [...new Set([...columns, ...extra])]
   const toRow = ({ file, env }: (typeof rows)[number]): Row => ({ file, values: Object.fromEntries(evalCols.map((c) => [c, valueOf(c, env)])) })
 
@@ -292,6 +298,72 @@ export function newNoteDefaults(config: BaseConfig, view: BaseView): { folder: s
     else if (eq && !['file', 'formula', 'this'].includes(eq[1])) props[eq[1]] = eq[4] === undefined ? (eq[2] ?? eq[3]) : eq[4] === 'true' ? true : eq[4] === 'false' ? false : Number(eq[4])
   }
   return { folder, props }
+}
+
+/** Converts a DateValue, Date, ISO date string, or ms timestamp into local `YYYY-MM-DD`; null if not a valid date. */
+export function toCalendarDay(v: unknown): string | null {
+  if (v == null || v === '') return null
+  if (Array.isArray(v)) return toCalendarDay(v[0])
+  if (v instanceof DateValue) {
+    const d = v.d
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  if (v instanceof Date && !Number.isNaN(v.getTime())) {
+    return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`
+  }
+  if (typeof v === 'number' && Number.isFinite(v) && v > 1e10) {
+    const d = new Date(v)
+    return Number.isNaN(d.getTime()) ? null : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  if (typeof v === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v.trim())
+    if (m) {
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+      const dt = new Date(y, mo - 1, d)
+      if (dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d) return `${m[1]}-${m[2]}-${m[3]}`
+    }
+  }
+  return null
+}
+
+/** Month grid (35 or 42 cells starting Monday) for Calendar View (`month` is 0-based). */
+export function monthGrid(year: number, month: number): { date: string; day: number; inMonth: boolean }[] {
+  const first = new Date(year, month, 1)
+  const offset = (first.getDay() + 6) % 7 // Monday = 0
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const total = Math.ceil((offset + daysInMonth) / 7) * 7
+  const cells: { date: string; day: number; inMonth: boolean }[] = []
+  for (let i = 0; i < total; i++) {
+    const d = new Date(year, month, 1 - offset + i)
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    cells.push({ date, day: d.getDate(), inMonth: d.getMonth() === month })
+  }
+  return cells
+}
+
+export type Swimlane = { key: unknown; id: string; columns: { key: unknown; rows: Row[] }[]; count: number }
+
+/** Partitions kanban columns horizontally by evaluated `swimlaneCol` (empty lane sorted last). */
+export function splitSwimlanes(columns: { key: unknown; rows: Row[] }[], swimlaneCol: string): Swimlane[] {
+  const colKey = normalize(swimlaneCol)
+  const keys = new Map<string, unknown>()
+  for (const c of columns) {
+    for (const r of c.rows) {
+      const v = r.values[colKey]
+      const id = groupId(v)
+      if (!keys.has(id)) keys.set(id, v)
+    }
+  }
+  const ordered = [...keys.entries()].sort(([idA, a], [idB, b]) => {
+    if (!idA && idB) return 1
+    if (idA && !idB) return -1
+    return compare(a, b)
+  })
+  if (!ordered.length) ordered.push(['', null])
+  return ordered.map(([id, key]) => {
+    const laneCols = columns.map((c) => ({ key: c.key, rows: c.rows.filter((r) => groupId(r.values[colKey]) === id) }))
+    return { key, id, columns: laneCols, count: laneCols.reduce((n, c) => n + c.rows.length, 0) }
+  })
 }
 
 /** `text` with the first ```lang block whose body is `body` given `next` as its body; null if there is no such block. */

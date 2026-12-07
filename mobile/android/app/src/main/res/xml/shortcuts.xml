@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutId="quick_capture_inbox"
+        android:shortcutShortLabel="@string/qc_title">
+        <intent
+            android:action="app.bedrock.ACTION_QUICK_CAPTURE"
+            android:targetClass="app.bedrock.QuickCaptureActivity"
+            android:targetPackage="app.bedrock">
+            <extra android:name="target" android:value="inbox" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutId="quick_capture_daily"
+        android:shortcutShortLabel="@string/qc_daily">
+        <intent
+            android:action="app.bedrock.ACTION_QUICK_CAPTURE"
+            android:targetClass="app.bedrock.QuickCaptureActivity"
+            android:targetPackage="app.bedrock">
+            <extra android:name="target" android:value="daily" />
+        </intent>
+    </shortcut>
+</shortcuts>

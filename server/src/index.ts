@@ -16,8 +16,8 @@ import {
 import { handleApi, handleMcp, type Store } from './api.ts'
 import { type AdminUser, authenticate, type DynamicUser, staticGoogleUsers, validateAdminUser } from './auth.ts'
 import { deadBlobHashes } from './blobs.ts'
-import { preflight, withCors } from './cors.ts'
-import { stableJson } from './notes.ts'
+import { isAllowedSocketOrigin, preflight, withCors } from './cors.ts'
+import { pathError, stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
 import { makeTicket, readTicket } from './tickets.ts'
 
@@ -64,7 +64,7 @@ const BLOB_GC_MS = 60 * 60_000 // throttle GC during active editing (always runs
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
-    return preflight(req) ?? withCors(req, await route(req, env, ctx))
+    return preflight(req, env) ?? withCors(req, await route(req, env, ctx), env)
   },
 } satisfies ExportedHandler<Env>
 
@@ -129,20 +129,26 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     return toVault(api[1] ?? api[2])
   }
 
-  const route = pathname.match(/^\/v\/([\w-]{1,64})(?:\/blob\/([0-9a-f]{64})|\/history\/([\w:-]{1,64})|\/(create)|\/(whoami)|\/(ticket))?$/)
+  const route = pathname.match(/^\/v\/([\w-]{1,64})(?:\/blob\/([0-9a-f]{64})|\/history\/([\w:-]{1,64})|\/(create)|\/(whoami)|\/(ticket)|\/(append))?$/)
   const vault = route?.[1]
   if (!vault) return new Response('Not found', { status: 404 })
+  const isWsUpgrade = req.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+  // CSWSH guard: reject browser WebSocket upgrades from untrusted origins before waking the Durable Object
+  if (isWsUpgrade && !isAllowedSocketOrigin(req, env)) {
+    return new Response('Forbidden origin', { status: 403 })
+  }
   // A WebSocket from a browser / Android WebView can't carry "Authorization": its ?ticket= is checked by the vault object
-  const ticketSocket = req.headers.get('Upgrade') === 'websocket' && !req.headers.get('Authorization') && new URL(req.url).searchParams.has('ticket')
-  if (!route[2] && !route[3] && !route[4] && !route[6] && ticketSocket) return toVault(vault)
+  const rawTicket = new URL(req.url).searchParams.get('ticket') ?? ''
+  const ticketSocket = isWsUpgrade && !req.headers.get('Authorization') && /^[\w-]{10,512}\.[\w-]{20,128}$/.test(rawTicket)
+  if (!route[2] && !route[3] && !route[4] && !route[6] && !route[7] && ticketSocket) return toVault(vault)
   // The app checks a sign-in here without waking the vault object.
   if (route[5]) {
     const who = await authenticate(req, env, 'USER_', vault, lookupUser)
     return who ? Response.json(who) : Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
   if (route[3] && req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
-  if ((route[4] || route[6]) && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
-  if (!route[2] && !route[3] && !route[4] && !route[6] && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 })
+  if ((route[4] || route[6] || route[7]) && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
+  if (!route[2] && !route[3] && !route[4] && !route[6] && !route[7] && !isWsUpgrade) return new Response('Expected WebSocket', { status: 426 })
   const who = await authenticate(req, env, 'USER_', vault, lookupUser)
   if (!who) return new Response('Unauthorized', { status: 401 })
   headers.set('X-User', who.name)
@@ -204,11 +210,14 @@ export class Vault extends DurableObject<Env> {
     const historyOf = path.match(/\/history\/([\w:-]{1,64})$/)?.[1]
     if (historyOf) return Response.json(this.history(historyOf))
     if (path.endsWith('/create')) return ro ? refuse() : this.createOnce(req)
+    if (path.endsWith('/append')) return ro ? refuse() : this.appendNote(req)
     const vault = path.match(/^\/v\/([\w-]{1,64})/)?.[1] ?? ''
     let user = req.headers.get('X-User')
     if (path.endsWith('/ticket')) {
       if (user === null) return new Response('Unauthorized', { status: 401 })
-      return Response.json(await makeTicket(await this.secret('ticketSecret'), { vault, user, ro }), { headers: { 'Cache-Control': 'no-store' } })
+      return Response.json(await makeTicket(await this.secret('ticketSecret'), { vault, user, ro }), {
+        headers: { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+      })
     }
     let readOnly = ro
     if (user === null) {
@@ -328,12 +337,16 @@ export class Vault extends DurableObject<Env> {
         .map((r) => [r.doc, r.t]),
     )
     const notes: SiteInput['notes'] = []
+    const bases: NonNullable<SiteInput['bases']> = []
+    const canvases: NonNullable<SiteInput['canvases']> = []
     const attachments = new Map<string, string>()
     for (const [id, f] of meta.getMap<FileEntry>('files')) {
       if (f.hash) attachments.set(f.path, f.hash)
       else if (f.path.toLowerCase().endsWith('.md')) notes.push({ path: f.path, text: this.textOf(id), updated: updated.get(id) })
+      else if (f.path.toLowerCase().endsWith('.base')) bases.push({ path: f.path, text: this.textOf(id), updated: updated.get(id) })
+      else if (f.path.toLowerCase().endsWith('.canvas')) canvases.push({ path: f.path, text: this.textOf(id), updated: updated.get(id) })
     }
-    this.siteCache = new Site({ base: `/site/${vault}`, settings, notes, attachments })
+    this.siteCache = new Site({ base: `/site/${vault}`, settings, notes, bases, canvases, attachments })
     return this.siteCache
   }
 
@@ -523,6 +536,20 @@ export class Vault extends DurableObject<Env> {
     for (const [existing, f] of files) if (f?.path === path) return Response.json({ id: existing, created: false })
     meta.transact(() => files.set(id, { path }), 'server')
     return Response.json({ id, created: true })
+  }
+
+  /**
+   * POST /v/<vault>/append {path, text}: appends a Markdown note snippet (used by Android Quick Capture / WorkManager)
+   * using the same CRDT diff path as the REST API so connected clients see it live.
+   */
+  private async appendNote(req: Request): Promise<Response> {
+    const body = (await req.json().catch(() => null)) as { path?: unknown; text?: unknown } | null
+    const path = typeof body?.path === 'string' ? body.path.trim() : ''
+    const text = typeof body?.text === 'string' ? body.text : ''
+    if (!path || !path.toLowerCase().endsWith('.md') || pathError(path) || !text.trim() || text.length > 200_000) {
+      return new Response('Bad request', { status: 400 })
+    }
+    return Response.json(this.store(req).write(path, text, true))
   }
 
   /** The file's last changes, newest first (the one in progress included). */

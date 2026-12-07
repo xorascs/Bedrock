@@ -9,7 +9,7 @@ import { FilesSettingsSection } from './FilesSettings'
 import { BrowserSection, CorePluginsSection, HotkeysSettings, Scope, ServerSection, SnippetsSection, SpellcheckSection, UpdatesSection } from './Settings'
 import { formatDate } from './templates'
 import { THEMES, themeCss, themePreview, titleBarColours } from './theme'
-import { isAndroid, useBackHandler } from './mobile'
+import { isAndroid, isNonDesktop, useBackHandler } from './mobile'
 import type { Vault, VaultSettings } from './vault'
 import { type Lang, LANG, setLanguage, tx } from './i18n.ts'
 
@@ -164,7 +164,7 @@ function AppearanceSection() {
         <span>{tx("Ограничить ширину строки ")}<Scope /></span>
         <input type="checkbox" checked={s.readableWidth} onChange={(e) => update({ readableWidth: e.target.checked })} />
       </label>
-      {!isAndroid() && (
+      {!isNonDesktop() && (
         <p className="muted modal-note">{tx("Масштаб интерфейса: Ctrl+колесо мыши, Ctrl+= / Ctrl+− / Ctrl+0 (личная).")}</p>
       )}
       <datalist id="fonts">{FONTS.map((f) => <option key={f} value={f} />)}</datalist>
@@ -200,13 +200,14 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
   }, [search, section])
 
   const android = isAndroid()
+  const nonDesktop = isNonDesktop()
   const sections: [Section, string][] = [
     ['appearance', tx('Внешний вид и редактор')],
     ['server', tx('Сервер')],
     ...(vault ? ([['snippets', tx('CSS-сниппеты')]] as [Section, string][]) : []),
     ...(commands && !android ? ([['hotkeys', tx('Горячие клавиши')]] as [Section, string][]) : []),
     ...(vault ? ([['plugins', tx('Модули')], ['community', tx('Плагины')], ['obsidian', 'Obsidian']] as [Section, string][]) : []),
-    ...(!android ? ([['browser', tx('Браузер')], ['updates', tx('Обновления')]] as [Section, string][]) : []),
+    ...(!nonDesktop ? ([['browser', tx('Браузер')], ['updates', tx('Обновления')]] as [Section, string][]) : []),
   ]
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -231,7 +232,7 @@ export function Appearance({ onClose, vault, commands, initial }: { onClose: () 
             <>
               <AppearanceSection />
               <EditorSettingsSection />
-              {!android && (
+              {!nonDesktop && (
                 <>
                   <h3>{tx("Орфография")}</h3>
                   <SpellcheckSection />

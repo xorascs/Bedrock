@@ -1,24 +1,31 @@
-// Built-in PDF.js viewer: thumbnails, outline (TOC), zoom, 1/2-page view, search, dark-theme adaptation,
+// Built-in PDF.js viewer: thumbnails, outline (TOC), annotations sidecar, zoom, 1/2-page view, search, dark-theme adaptation,
 // #page=N&selection=a,b,c,d deep-linking, "Copy as quote" and "Copy link to selection".
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, ChevronLeft, ChevronRight, Columns2, Link2, Moon, PanelLeft, Quote, Search, ZoomIn, ZoomOut } from 'lucide'
+import { BookOpen, ChevronLeft, ChevronRight, Columns2, FileText, Highlighter, Link2, Moon, PanelLeft, Quote, Search, Trash2, ZoomIn, ZoomOut } from 'lucide'
 import * as pdfjs from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Icon } from './Icon'
 import { notify } from './notice'
+import { deletePdfAnnotation, parsePdfAnnotations, PDF_HIGHLIGHT_COLORS, pdfSidecarPath, upsertPdfAnnotation, type PdfAnnotation, type PdfHighlightColor } from './pdfAnnotations'
 import { formatPdfLink, formatPdfQuote, parsePdfHash, type PdfSelection } from './pdfHash'
-import { fileUrl } from './vault'
+import { fileUrl, type Vault } from './vault'
 import { tx } from './i18n.ts'
 import './pdf-viewer.css'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 const ADAPT_KEY = 'bedrock.pdf.adaptTheme'
+const COLOR_LABELS: Record<PdfHighlightColor, string> = {
+  yellow: tx('Жёлтый'),
+  green: tx('Зелёный'),
+  blue: tx('Синий'),
+  pink: tx('Розовый'),
+}
 
 type OutlineEntry = { title: string; page: number; depth: number }
 type SelectedQuote = { page: number; text: string; selection?: PdfSelection }
 
-export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string; embedded?: boolean }) {
+export function PdfViewer({ path, sub, embedded, vault, onOpenNote }: { path: string; sub?: string; embedded?: boolean; vault?: Vault; onOpenNote?: (id: string) => void }) {
   const hash = useMemo(() => parsePdfHash(sub), [sub])
   const [doc, setDoc] = useState<pdfjs.PDFDocumentProxy | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -27,14 +34,76 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
   const [twoUp, setTwoUp] = useState(false)
   const [adaptTheme, setAdaptTheme] = useState(() => localStorage.getItem(ADAPT_KEY) !== '0')
   const [sideOpen, setSideOpen] = useState(false)
-  const [sideTab, setSideTab] = useState<'thumbs' | 'toc'>('thumbs')
+  const [sideTab, setSideTab] = useState<'thumbs' | 'toc' | 'notes'>('thumbs')
   const [outline, setOutline] = useState<OutlineEntry[]>([])
   const [query, setQuery] = useState('')
   const [searchHits, setSearchHits] = useState<number[]>([])
   const [hitIdx, setHitIdx] = useState(0)
   const [quote, setQuote] = useState<SelectedQuote | null>(null)
+  const [activeAnnId, setActiveAnnId] = useState<string | null>(null)
+  const [annTick, setAnnTick] = useState(0)
   const pagesRef = useRef<HTMLDivElement>(null)
   const url = fileUrl(path) // changes once a phone has downloaded the file
+  const sidecarPath = useMemo(() => pdfSidecarPath(path), [path])
+
+  useEffect(() => {
+    if (!vault) return
+    const unsub = vault.subscribe(() => setAnnTick((t) => t + 1))
+    return () => {
+      unsub()
+    }
+  }, [vault])
+
+  const sidecarId = vault?.idByPath(sidecarPath)
+  const sidecarText = sidecarId && vault ? vault.text(sidecarId) : ''
+  const annotations = useMemo(() => parsePdfAnnotations(sidecarText), [sidecarText, annTick]) // eslint-disable-line react-hooks/exhaustive-deps
+  const canAnnotate = !!vault && !vault.client.readOnly
+
+  const saveAnnotation = (ann: PdfAnnotation) => {
+    if (!vault) return
+    if (vault.client.readOnly) return void notify(tx('Хранилище открыто только для чтения'))
+    const existingId = vault.idByPath(sidecarPath)
+    const cur = existingId ? vault.text(existingId) : ''
+    const next = upsertPdfAnnotation(cur, path, ann)
+    if (existingId) {
+      vault.replaceText(existingId, next)
+    } else {
+      const res = vault.createAt(sidecarPath, next)
+      if ('error' in res) return void notify(res.error)
+    }
+    setAnnTick((t) => t + 1)
+  }
+
+  const removeAnnotation = (id: string) => {
+    if (!vault || vault.client.readOnly) return
+    const existingId = vault.idByPath(sidecarPath)
+    if (!existingId) return
+    vault.replaceText(existingId, deletePdfAnnotation(vault.text(existingId), id))
+    if (activeAnnId === id) setActiveAnnId(null)
+    setAnnTick((t) => t + 1)
+  }
+
+  const addHighlight = (color: PdfHighlightColor) => {
+    if (!quote || !canAnnotate) return
+    const ann: PdfAnnotation = {
+      id: crypto.randomUUID().slice(0, 8),
+      page: quote.page,
+      color,
+      selection: quote.selection,
+      quote: quote.text,
+      note: '',
+      createdAt: Date.now(),
+    }
+    saveAnnotation(ann)
+    window.getSelection()?.removeAllRanges()
+    setQuote(null)
+    setActiveAnnId(ann.id)
+    if (!embedded) {
+      setSideOpen(true)
+      setSideTab('notes')
+    }
+    notify(tx('Аннотация сохранена'), 'info')
+  }
 
   useEffect(() => {
     let alive = true
@@ -189,6 +258,23 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
         <button title={tx('Копировать ссылку на страницу')} onClick={copyPageLink}>
           <Icon icon={Link2} size={14} />
         </button>
+        {!embedded && vault && (
+          <button
+            className={sideOpen && sideTab === 'notes' ? 'is-on' : ''}
+            title={tx('Аннотации PDF')}
+            aria-label={tx('Аннотации PDF')}
+            onClick={() => {
+              if (sideOpen && sideTab === 'notes') setSideOpen(false)
+              else {
+                setSideOpen(true)
+                setSideTab('notes')
+              }
+            }}
+          >
+            <Icon icon={Highlighter} size={14} />
+            {annotations.length > 0 && <span className="pdf-meta">{annotations.length}</span>}
+          </button>
+        )}
         {!embedded && (
           <>
             <Icon icon={Search} size={13} />
@@ -216,17 +302,52 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
             <div className="pdf-side-tabs">
               <button className={sideTab === 'thumbs' ? 'is-on' : ''} onClick={() => setSideTab('thumbs')}>{tx('Страницы')}</button>
               <button className={sideTab === 'toc' ? 'is-on' : ''} onClick={() => setSideTab('toc')}>{tx('Оглавление')}</button>
+              {vault && (
+                <button className={sideTab === 'notes' ? 'is-on' : ''} onClick={() => setSideTab('notes')}>
+                  {tx('Аннотации')}{annotations.length ? ` (${annotations.length})` : ''}
+                </button>
+              )}
             </div>
             <div className="pdf-side-list">
-              {sideTab === 'thumbs'
-                ? pageNumbers.map((n) => <PdfThumbnail key={n} doc={doc} pageNum={n} active={n === page} onClick={() => jumpToPage(n)} />)
-                : outline.length
-                  ? outline.map((o, i) => (
-                      <button key={i} className="pdf-toc-item" style={{ paddingLeft: 6 + o.depth * 12 }} onClick={() => jumpToPage(o.page)}>
-                        {o.title}
-                      </button>
+              {sideTab === 'thumbs' ? (
+                pageNumbers.map((n) => <PdfThumbnail key={n} doc={doc} pageNum={n} active={n === page} onClick={() => jumpToPage(n)} />)
+              ) : sideTab === 'toc' ? (
+                outline.length ? (
+                  outline.map((o, i) => (
+                    <button key={i} className="pdf-toc-item" style={{ paddingLeft: 6 + o.depth * 12 }} onClick={() => jumpToPage(o.page)}>
+                      {o.title}
+                    </button>
+                  ))
+                ) : (
+                  <div className="muted pdf-empty">{tx('Нет оглавления')}</div>
+                )
+              ) : (
+                <div className="pdf-ann-list">
+                  {sidecarId && onOpenNote && (
+                    <button className="pdf-ann-open-note" onClick={() => onOpenNote(sidecarId)}>
+                      <Icon icon={FileText} size={13} /> {tx('Открыть заметку аннотаций')}
+                    </button>
+                  )}
+                  {annotations.length === 0 ? (
+                    <div className="muted pdf-empty">{tx('Выделите текст в PDF, чтобы сохранить цветной хайлайт или заметку')}</div>
+                  ) : (
+                    annotations.map((ann) => (
+                      <PdfAnnotationCard
+                        key={ann.id}
+                        ann={ann}
+                        active={activeAnnId === ann.id}
+                        readOnly={!canAnnotate}
+                        onJump={() => {
+                          setActiveAnnId(ann.id)
+                          jumpToPage(ann.page)
+                        }}
+                        onChange={(patch) => saveAnnotation({ ...ann, ...patch })}
+                        onDelete={() => removeAnnotation(ann.id)}
+                      />
                     ))
-                  : <div className="muted pdf-empty">{tx('Нет оглавления')}</div>}
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -242,6 +363,14 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
                 pageNum={n}
                 scale={scale}
                 highlightSelection={hash.page === n ? hash.selection : undefined}
+                annotations={annotations.filter((a) => a.page === n)}
+                onSelectAnnotation={(id) => {
+                  setActiveAnnId(id)
+                  if (!embedded) {
+                    setSideOpen(true)
+                    setSideTab('notes')
+                  }
+                }}
                 searchQuery={query.trim().toLowerCase()}
                 onVisible={() => setPage(n)}
               />
@@ -250,6 +379,20 @@ export function PdfViewer({ path, sub, embedded }: { path: string; sub?: string;
 
         {quote && (
           <div className="pdf-quote-bar">
+            {canAnnotate && (
+              <div className="pdf-color-picks" role="group" aria-label={tx('Выделить цветом')}>
+                {PDF_HIGHLIGHT_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`pdf-color-dot pdf-dot-${c}`}
+                    title={tx('Выделить ({0})', COLOR_LABELS[c])}
+                    aria-label={tx('Выделить ({0})', COLOR_LABELS[c])}
+                    onClick={() => addHighlight(c)}
+                  />
+                ))}
+              </div>
+            )}
             <button
               onClick={() => {
                 void navigator.clipboard.writeText(formatPdfQuote(path, quote.page, quote.text, quote.selection))
@@ -282,6 +425,8 @@ function PdfPageCanvas({
   pageNum,
   scale,
   highlightSelection,
+  annotations,
+  onSelectAnnotation,
   searchQuery,
   onVisible,
 }: {
@@ -289,6 +434,8 @@ function PdfPageCanvas({
   pageNum: number
   scale: number
   highlightSelection?: PdfSelection
+  annotations: PdfAnnotation[]
+  onSelectAnnotation: (id: string) => void
   searchQuery: string
   onVisible: () => void
 }) {
@@ -352,6 +499,12 @@ function PdfPageCanvas({
         if (highlightSelection && idx >= highlightSelection[0] && idx <= highlightSelection[2]) {
           span.classList.add('pdf-sel-hit')
         }
+        const hitAnn = annotations.find((a) => a.selection && idx >= a.selection[0] && idx <= a.selection[2])
+        if (hitAnn) {
+          span.classList.add('pdf-ann-hit', `pdf-ann-${hitAnn.color}`)
+          span.dataset.annId = hitAnn.id
+          if (hitAnn.note) span.title = hitAnn.note
+        }
         if (searchQuery && item.str.toLowerCase().includes(searchQuery)) {
           span.classList.add('pdf-search-hit')
         }
@@ -362,12 +515,88 @@ function PdfPageCanvas({
       cancelled = true
       task?.cancel()
     }
-  }, [doc, pageNum, scale, rendered, highlightSelection, searchQuery])
+  }, [doc, pageNum, scale, rendered, highlightSelection, annotations, searchQuery])
 
   return (
     <div className="pdf-page-wrap" ref={wrapRef} data-pdf-page={pageNum} style={{ minWidth: 300 * scale, minHeight: 400 * scale }}>
       <canvas ref={canvasRef} />
-      <div className="pdf-text-layer" ref={textRef} />
+      <div
+        className="pdf-text-layer"
+        ref={textRef}
+        onClick={(e) => {
+          if (window.getSelection()?.toString()) return
+          const id = (e.target as HTMLElement).closest<HTMLElement>('[data-ann-id]')?.dataset.annId
+          if (id) onSelectAnnotation(id)
+        }}
+      />
+    </div>
+  )
+}
+
+function PdfAnnotationCard({
+  ann,
+  active,
+  readOnly,
+  onJump,
+  onChange,
+  onDelete,
+}: {
+  ann: PdfAnnotation
+  active: boolean
+  readOnly: boolean
+  onJump: () => void
+  onChange: (patch: Partial<PdfAnnotation>) => void
+  onDelete: () => void
+}) {
+  const [draft, setDraft] = useState(ann.note)
+  useEffect(() => setDraft(ann.note), [ann.note])
+  const commit = () => {
+    if (draft.trim() !== ann.note.trim()) onChange({ note: draft })
+  }
+  return (
+    <div className={`pdf-ann-card pdf-ann-${ann.color}${active ? ' is-active' : ''}`}>
+      <div className="pdf-ann-head">
+        <button type="button" className="pdf-ann-page" onClick={onJump}>{tx('стр. {0}', ann.page)}</button>
+        <span className="spacer" />
+        {!readOnly && (
+          <>
+            <span className="pdf-ann-dots">
+              {PDF_HIGHLIGHT_COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`pdf-color-dot sm pdf-dot-${c}${ann.color === c ? ' is-on' : ''}`}
+                  title={COLOR_LABELS[c]}
+                  aria-label={COLOR_LABELS[c]}
+                  onClick={() => onChange({ color: c })}
+                />
+              ))}
+            </span>
+            <button type="button" className="pdf-ann-del" title={tx('Удалить аннотацию')} aria-label={tx('Удалить аннотацию')} onClick={onDelete}>
+              <Icon icon={Trash2} size={12} />
+            </button>
+          </>
+        )}
+      </div>
+      {ann.quote && <div className="pdf-ann-quote" onClick={onJump}>{ann.quote}</div>}
+      {!readOnly ? (
+        <textarea
+          className="pdf-ann-note"
+          rows={2}
+          placeholder={tx('Добавить заметку…')}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault()
+              commit()
+            }
+          }}
+        />
+      ) : ann.note ? (
+        <div className="pdf-ann-note-ro">{ann.note}</div>
+      ) : null}
     </div>
   )
 }

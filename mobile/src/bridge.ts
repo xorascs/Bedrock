@@ -5,7 +5,7 @@ import { Browser } from '@capacitor/browser'
 import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { cleanPrefs, newVaultId, type StoredVault } from '../../app/src/main/config.ts'
-import type { Api, Config, SharedContent, VaultExportResult, VaultImportResult, VaultInfo } from '../../app/src/preload/index.ts'
+import type { Api, BackgroundSyncStatus, Config, QuickCaptureItem, SharedContent, VaultExportResult, VaultImportResult, VaultInfo } from '../../app/src/preload/index.ts'
 import { deleteVault, obsidianFiles, openVault, setAllTypes, vaultFiles, vaultState } from './files'
 import * as net from './net'
 import { activeVault, loadStored, readKey, saveStored, stored, writeKey } from './store'
@@ -27,6 +27,23 @@ const VaultTransfer = registerPlugin<{
   exportVault(opts: { vaultId: string }): Promise<VaultExportResult>
   importVault(opts: { vaultId: string; allFileTypes: boolean }): Promise<VaultImportResult>
 }>('VaultTransfer')
+
+const QuickCapture = registerPlugin<{
+  takePending(): Promise<{ items: QuickCaptureItem[] }>
+  configureSync(opts: {
+    localVaultId?: string
+    serverUrl?: string
+    vaultId?: string
+    userName?: string
+    inboxPath?: string
+    dailyFolder?: string
+    dailyFormat?: string
+    intervalMinutes?: number
+    wifiOnly?: boolean
+  }): Promise<BackgroundSyncStatus>
+  getSyncStatus(): Promise<BackgroundSyncStatus>
+  syncNow(): Promise<void>
+}>('QuickCapture')
 
 /** Subscribes to an app event (pause, resume, appUrlOpen); returns the unsubscribe function. */
 function listen(event: 'pause' | 'resume', callback: () => void): () => undefined {
@@ -228,6 +245,23 @@ export async function createBridge(): Promise<Api> {
       if (!v) return { cancelled: true, imported: 0, obsidian: 0, skipped: 0 }
       return VaultTransfer.importVault({ vaultId: v.id, allFileTypes })
     },
+    takeQuickCaptures: async () => {
+      try {
+        const res = await QuickCapture.takePending()
+        return Array.isArray(res?.items) ? res.items : []
+      } catch {
+        return []
+      }
+    },
+    configureBackgroundSync: async (cfg) => {
+      const v = activeVault()
+      return QuickCapture.configureSync({
+        ...(v ? { localVaultId: v.id, serverUrl: v.serverUrl, vaultId: v.vaultId, userName: v.userName } : {}),
+        ...cfg,
+      })
+    },
+    getBackgroundSyncStatus: async () => QuickCapture.getSyncStatus(),
+    triggerBackgroundSync: async () => void (await QuickCapture.syncNow().catch(() => {})),
 
     reload: async () => location.reload(),
     getPrefs: async () => ({ ...stored.prefs, languages: [] }),

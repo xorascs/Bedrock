@@ -121,3 +121,124 @@ test('the published site uses Frost and slate tokens, styled login, and webm pla
   assert.match(loginHtml, /class="login-shell"/)
   assert.match(loginHtml, /\.login button\{/)
 })
+
+test('the site renders read-only .base and .canvas (standalone and embedded) without leaking unpublished notes, and sends strict CSP', async () => {
+  const baseYaml = `publish: true
+filters:
+  and:
+    - file.inFolder("Pub")
+views:
+  - type: table
+    name: All
+    order: [file.name, status, due]
+  - type: kanban
+    name: Board
+    groupBy: { property: status }
+    swimlaneBy: team
+  - type: calendar
+    name: Cal
+    dateProperty: due
+`
+  const canvasJson = JSON.stringify({
+    properties: { publish: true },
+    nodes: [
+      { id: 'g1', type: 'group', x: 0, y: 0, width: 600, height: 300, label: 'Architecture' },
+      { id: 'n1', type: 'text', x: 20, y: 40, width: 200, height: 100, text: '**Frontend** card' },
+      { id: 'n2', type: 'file', x: 300, y: 40, width: 220, height: 140, file: 'Pub/TaskA.md' },
+      { id: 'n3', type: 'file', x: 300, y: 200, width: 220, height: 80, file: 'Private.md' },
+      { id: 'n4', type: 'file', x: 20, y: 180, width: 140, height: 100, file: 'diagram.png' },
+    ],
+    edges: [{ id: 'e1', fromNode: 'n1', toNode: 'n2', fromSide: 'right', toSide: 'left', label: 'syncs' }],
+  })
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['Pub'], lang: 'ru' },
+    attachments: new Map([['diagram.png', 'c'.repeat(64)]]),
+    notes: [
+      { path: 'Pub/TaskA.md', text: '---\nstatus: Done\nteam: Core\ndue: 2026-12-07\n---\nPublic task body\n\n![[Tasks.base#All]]\n\n![[Arch.canvas]]\n\n```base\nviews:\n  - type: list\n    name: Inline\n```\n' },
+      { path: 'Private.md', text: '---\nstatus: Done\nteam: Core\ndue: 2026-12-07\n---\nTOP SECRET BODY' },
+    ],
+    bases: [{ path: 'Tasks.base', text: baseYaml }],
+    canvases: [{ path: 'Arch.canvas', text: canvasJson }],
+  })
+
+  // Standalone .base page: table, kanban swimlanes, calendar, and ZERO leak of Private.md
+  const baseHtml = site.page('Tasks.base')!
+  assert.match(baseHtml, /class="site-base"/)
+  assert.match(baseHtml, /data-sb-tab="0"/)
+  assert.match(baseHtml, /data-sb-tab="1"/)
+  assert.match(baseHtml, /data-sb-tab="2"/)
+  assert.match(baseHtml, /sb-lanes/)
+  assert.match(baseHtml, /sb-cal-grid/)
+  assert.match(baseHtml, /href="\/site\/v\/Pub\/TaskA"/)
+  assert.doesNotMatch(baseHtml, /Private|TOP SECRET/)
+
+  // Standalone .canvas page: group, markdown text, published file node, image attachment, edge label, and ZERO leak of Private.md body
+  const canvasHtml = site.page('Arch.canvas')!
+  assert.match(canvasHtml, /class="site-canvas"/)
+  assert.match(canvasHtml, /Architecture/)
+  assert.match(canvasHtml, /<strong>Frontend<\/strong> card/)
+  assert.match(canvasHtml, /Public task body/)
+  assert.match(canvasHtml, /<img src="\/site\/v\/file\/c{64}"/)
+  assert.match(canvasHtml, /syncs/)
+  assert.doesNotMatch(canvasHtml, /TOP SECRET/)
+
+  // Embedded .base, .canvas, and ```base inside published note
+  const noteHtml = site.page('Pub/TaskA')!
+  assert.match(noteHtml, /class="site-base"/)
+  assert.match(noteHtml, /class="site-canvas"/)
+  assert.match(noteHtml, /class="sb-list"/)
+
+  // Security headers on /site/* HTML responses
+  const res = await serveSite(new Request('https://x/site/v/Tasks.base'), '/Tasks.base', site, () => null, async () => 'secret')
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer')
+  assert.match(res.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/)
+
+  // Privacy: searchJson and rss must never leak raw .canvas JSON, unpublished filenames, or raw .base YAML
+  const searchOut = site.searchJson()
+  assert.doesNotMatch(searchOut, /Private\.md|TOP SECRET|file\.inFolder/)
+  assert.match(searchOut, /Frontend card/)
+  const rssOut = site.rss('https://x')
+  assert.doesNotMatch(rssOut, /Private\.md|TOP SECRET|file\.inFolder/)
+})
+
+test('site .base/.canvas hardening: no CSS url injection, publish:false blocks embeds, eager custom cover image registration', () => {
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['Pub'], lang: 'en' },
+    attachments: new Map([['custom-thumb.png', 'd'.repeat(64)]]),
+    notes: [
+      {
+        path: 'Pub/Card.md',
+        text: "---\nphoto: '[[custom-thumb.png]]'\n---\n![[Hidden.base]]\n![[Hidden.canvas]]\n![[Gallery.base]]",
+      },
+      {
+        path: 'Pub/EvilUrl.md',
+        text: "---\nphoto: \"https://example.com/a.png');background:url(evil)\"\n---\nBody",
+      },
+    ],
+    bases: [
+      { path: 'Pub/Gallery.base', text: 'views:\n  - type: cards\n    name: Cards\n    image: photo\n' },
+      { path: 'Pub/Hidden.base', text: 'publish: false\nviews:\n  - type: list\n    name: SecretBase\n' },
+    ],
+    canvases: [
+      {
+        path: 'Pub/Hidden.canvas',
+        text: JSON.stringify({ properties: { publish: false }, nodes: [{ id: '1', type: 'text', x: 0, y: 0, width: 100, height: 100, text: 'HIDDEN CANVAS' }], edges: [] }),
+      },
+    ],
+  })
+
+  // Custom .base image property is registered eagerly before any page() call (cold DO wake safe)
+  assert.equal(site.files.has('d'.repeat(64)), true)
+  // publish: false blocks both standalone routes AND inline ![[...]] embeds
+  assert.equal(site.page('Pub/Hidden.base'), null)
+  assert.equal(site.page('Pub/Hidden.canvas'), null)
+  const cardPage = site.page('Pub/Card')!
+  assert.doesNotMatch(cardPage, /HIDDEN CANVAS|SecretBase/)
+  // Card covers render as <img> instead of inline CSS url(...) — no CSS injection
+  const galleryHtml = site.page('Pub/Gallery.base')!
+  assert.doesNotMatch(galleryHtml, /background-image:url/)
+  assert.match(galleryHtml, /<div class="sb-card-cover"><img src="\/site\/v\/file\/d{64}"/)
+})

@@ -5,8 +5,8 @@ export type StoredVault = { id: string; label: string; vaultPath: string; server
 
 /** Personal settings kept by the main process (it needs them before any window exists). */
 export type Prefs = {
-  /** Folder on a web server with latest.yml and the installer; '' = updates off. */
-  updateUrl: string
+  /** Check GitHub Releases (github.com/xorascs/Bedrock) for app updates. */
+  autoUpdate: boolean
   spellcheck: string[]
   /** Links to web pages open in the built-in browser instead of the system one. */
   linksInViewer: boolean
@@ -19,12 +19,25 @@ export type Prefs = {
   attachments?: 'all' | 'wifi' | 'demand'
 }
 
+export type UpdateFeed = { provider: 'github'; owner: string; repo: string }
+
+export const DEFAULT_UPDATE_REPO = { owner: 'xorascs', repo: 'Bedrock' } as const
+
+/** Resolves the fixed GitHub Releases electron-updater feed; null when auto-updates are disabled. */
+export function resolveUpdateFeed(
+  prefs: Pick<Prefs, 'autoUpdate'>,
+  repo: { owner: string; repo: string } = DEFAULT_UPDATE_REPO,
+): UpdateFeed | null {
+  if (!prefs.autoUpdate) return null
+  return { provider: 'github', owner: repo.owner, repo: repo.repo }
+}
+
 /** The Google session of this computer. `refresh` is sealed like access keys; `lastActive`: ms, for idle sign-out. */
 export type Account = { email: string; name: string; refresh: string; lastActive: number }
 
 export type Stored = { vaults: StoredVault[]; active: string | null; prefs: Prefs; account: Account | null }
 
-export const DEFAULT_PREFS: Prefs = { updateUrl: '', spellcheck: ['ru', 'en-US'], linksInViewer: false, zoom: 0, lang: 'ru', idleDays: 14 }
+export const DEFAULT_PREFS: Prefs = { autoUpdate: true, spellcheck: ['ru', 'en-US'], linksInViewer: false, zoom: 0, lang: 'ru', idleDays: 14 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
@@ -65,11 +78,7 @@ export function migrate(raw: unknown): Stored {
 export function cleanPrefs(patch: unknown, current: Prefs, languages: string[] | null = null): Prefs {
   const p = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {}
   const next = { ...current }
-  if (typeof p.updateUrl === 'string') {
-    const url = p.updateUrl.trim()
-    if (url === '') next.updateUrl = ''
-    else if (url.length <= 500 && /^https:\/\/[^\s]+$/.test(url)) next.updateUrl = url.endsWith('/') ? url : `${url}/`
-  }
+  if (typeof p.autoUpdate === 'boolean') next.autoUpdate = p.autoUpdate
   if (Array.isArray(p.spellcheck)) {
     next.spellcheck = [...new Set(p.spellcheck.filter((l): l is string => typeof l === 'string' && /^[\w-]{2,12}$/.test(l) && (!languages || languages.includes(l))))].slice(0, 5)
   }

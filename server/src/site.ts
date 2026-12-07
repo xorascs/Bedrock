@@ -4,7 +4,8 @@ import type { StateCore, StateInline, Token } from 'markdown-it'
 import footnote from 'markdown-it-footnote'
 import { checkSitePassword } from '../../shared/sitePassword.ts'
 import { sameText } from './auth.ts'
-import { linkResolver, markdownLinks, outgoing, parseWikiLink, splitFrontmatter, type WikiLink } from './notes.ts'
+import { linkResolver, markdownLinks, noteTags, outgoing, parseWikiLink, splitFrontmatter, type WikiLink } from './notes.ts'
+import { canvasPlainSummary, parseBaseImageProps, parseBasePublishFlag, parseCanvasJson, renderSiteBase, renderSiteCanvas, type SitePageRow } from './siteViews.ts'
 
 export type SiteSettings = {
   enabled?: boolean
@@ -30,10 +31,23 @@ export type SiteInput = {
   base: string // "/site/<vault>"
   settings: SiteSettings
   notes: { path: string; text: string; updated?: number }[]
+  bases?: { path: string; text: string; updated?: number }[]
+  canvases?: { path: string; text: string; updated?: number }[]
   attachments: Map<string, string> // path -> sha256
 }
 
-type Page = { path: string; slug: string; url: string; title: string; props: Record<string, unknown>; body: string; updated?: number }
+type Page = {
+  kind: 'note' | 'base' | 'canvas'
+  path: string
+  slug: string
+  url: string
+  title: string
+  props: Record<string, unknown>
+  tags: string[]
+  outLinks: string[]
+  body: string
+  updated?: number
+}
 type Env = { page: Page; depth: number; headings: { level: number; text: string; id: string }[]; ids: Set<string> }
 
 const folderOf = (f: string) => {
@@ -55,7 +69,7 @@ export const slug = (s: string) =>
     .toLowerCase()
     .replace(/\s+/g, '-')
     .replace(/[^\p{L}\p{N}_-]/gu, '')
-const titleOf = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
+const titleOf = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.(md|base|canvas)$/i, '')
 const pathUrl = (base: string, s: string) => `${base}/${s.split('/').map(encodeURIComponent).join('/')}`
 const ext = (path: string) => path.slice(path.lastIndexOf('.') + 1).toLowerCase()
 const IMAGE = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp']
@@ -114,6 +128,8 @@ export class Site {
   private backlinks = new Map<string, Page[]>()
   private links = new Map<string, Page[]>() // published pages a page links to
   private attachments: Map<string, string>
+  private allBases = new Map<string, string>()
+  private allCanvases = new Map<string, string>()
   private resolve: (target: string) => string | undefined
   private md: InstanceType<typeof MarkdownIt>
   private rendered = new Map<string, string>()
@@ -124,7 +140,16 @@ export class Site {
     this.base = input.base
     this.attachments = input.attachments
     this.css = input.attachments.get('publish.css')
-    this.resolve = linkResolver([...input.notes.map((n) => n.path), ...input.attachments.keys()])
+    const baseList = input.bases ?? []
+    const canvasList = input.canvases ?? []
+    for (const b of baseList) if (parseBasePublishFlag(b.text) !== false) this.allBases.set(b.path, b.text)
+    for (const c of canvasList) if (parseCanvasJson(c.text).properties.publish !== false) this.allCanvases.set(c.path, c.text)
+    this.resolve = linkResolver([
+      ...input.notes.map((n) => n.path),
+      ...baseList.map((b) => b.path),
+      ...canvasList.map((c) => c.path),
+      ...input.attachments.keys(),
+    ])
     const texts = new Map<string, string>()
     for (const n of input.notes) {
       const { props, body } = splitFrontmatter(n.text)
@@ -132,14 +157,67 @@ export class Site {
       const permalink = typeof props.permalink === 'string' ? props.permalink.replace(/^\/+|\/+$/g, '') : ''
       const s = permalink || n.path.replace(/\.md$/i, '')
       if (this.pages.has(s)) continue
-      const page: Page = { path: n.path, slug: s, url: pathUrl(this.base, s), title: titleOf(n.path), props, body: body.replace(/%%[\s\S]*?%%/g, ''), updated: n.updated }
+      const page: Page = {
+        kind: 'note',
+        path: n.path,
+        slug: s,
+        url: pathUrl(this.base, s),
+        title: titleOf(n.path),
+        props,
+        tags: noteTags(n.text),
+        outLinks: [],
+        body: body.replace(/%%[\s\S]*?%%/g, ''),
+        updated: n.updated,
+      }
       this.pages.set(s, page)
       this.byPath.set(n.path, page)
       texts.set(n.path, n.text)
     }
+    for (const b of baseList) {
+      const pub = parseBasePublishFlag(b.text)
+      if (!isPublished(b.path, pub !== undefined ? { publish: pub } : {}, this.settings)) continue
+      if (this.pages.has(b.path)) continue
+      const page: Page = {
+        kind: 'base',
+        path: b.path,
+        slug: b.path,
+        url: pathUrl(this.base, b.path),
+        title: titleOf(b.path),
+        props: {},
+        tags: [],
+        outLinks: [],
+        body: b.text,
+        updated: b.updated,
+      }
+      this.pages.set(b.path, page)
+      this.byPath.set(b.path, page)
+      this.registerBaseAttachments(b.text)
+    }
+    for (const c of canvasList) {
+      const parsed = parseCanvasJson(c.text)
+      if (!isPublished(c.path, parsed.properties, this.settings)) continue
+      if (this.pages.has(c.path)) continue
+      const page: Page = {
+        kind: 'canvas',
+        path: c.path,
+        slug: c.path,
+        url: pathUrl(this.base, c.path),
+        title: titleOf(c.path),
+        props: parsed.properties,
+        tags: [],
+        outLinks: [],
+        body: c.text,
+        updated: c.updated,
+      }
+      this.pages.set(c.path, page)
+      this.byPath.set(c.path, page)
+      this.registerCanvasAttachments(c.text)
+    }
     for (const page of this.byPath.values()) {
+      if (page.kind !== 'note') continue
       const text = texts.get(page.path)!
       for (const target of outgoing(text, this.resolve)) {
+        page.outLinks.push(target)
         const to = this.byPath.get(target)
         if (to && to !== page) {
           this.backlinks.set(target, [...(this.backlinks.get(target) ?? []), page])
@@ -147,12 +225,93 @@ export class Site {
         }
         const hash = this.attachments.get(target)
         if (hash) this.files.set(hash, target)
+        const embeddedCanvas = this.allCanvases.get(target)
+        if (embeddedCanvas) this.registerCanvasAttachments(embeddedCanvas)
+        const embeddedBase = this.allBases.get(target)
+        if (embeddedBase) this.registerBaseAttachments(embeddedBase)
       }
       const image = this.imageOf(page)
       if (image) this.files.set(image.hash, image.path)
     }
     this.md = this.markdown()
     this.nav = this.navTree()
+  }
+
+  private registerBaseAttachments(yamlText: string) {
+    const imgProps = parseBaseImageProps(yamlText)
+    if (!imgProps.length) return
+    for (const page of this.byPath.values()) {
+      if (page.kind !== 'note') continue
+      for (const rawKey of imgProps) {
+        const key = rawKey.replace(/^note\./, '')
+        const v = page.props[key]
+        const s = Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : ''
+        if (!s || /^https?:/i.test(s.trim())) continue
+        const p = this.resolve(s.trim().replace(/^!?\[\[|\]\]$/g, '').split('|')[0])
+        const hash = p && this.attachments.get(p)
+        if (p && hash && IMAGE.includes(ext(p))) this.files.set(hash, p)
+      }
+    }
+  }
+
+  private pageSummary(page: Page): string {
+    if (page.kind === 'note') return plain(page.body)
+    if (page.kind === 'canvas') return plain(canvasPlainSummary(page.body))
+    return ''
+  }
+
+  private registerCanvasAttachments(jsonText: string) {
+    const { nodes } = parseCanvasJson(jsonText)
+    for (const n of nodes) {
+      if (n.type === 'file' && n.file) {
+        const p = this.resolve(n.file)
+        const hash = p && this.attachments.get(p)
+        if (p && hash) this.files.set(hash, p)
+      }
+    }
+  }
+
+  private resolvePublishedImage(target: string): string | null {
+    const p = this.resolve(target)
+    const hash = p && this.attachments.get(p)
+    if (!p || !hash || !IMAGE.includes(ext(p))) return null
+    this.files.set(hash, p)
+    return this.fileUrl(hash)
+  }
+
+  private renderBaseHtml(yamlText: string, fixedView?: string): string {
+    const rows: SitePageRow[] = []
+    for (const p of this.byPath.values()) {
+      if (p.kind !== 'note') continue
+      rows.push({ path: p.path, url: p.url, title: p.title, props: p.props, tags: p.tags, links: p.outLinks, updated: p.updated })
+    }
+    return renderSiteBase(yamlText, {
+      rows,
+      resolvePage: (t) => {
+        const path = this.resolve(t)
+        const p = path ? this.byPath.get(path) : undefined
+        return p && p.kind === 'note' ? { path: p.path, url: p.url, title: p.title, props: p.props, tags: p.tags, links: p.outLinks, updated: p.updated } : undefined
+      },
+      resolveImage: (t) => this.resolvePublishedImage(t),
+      lang: this.settings.lang === 'en' ? 'en' : 'ru',
+      fixedView,
+      esc,
+    })
+  }
+
+  private renderCanvasHtml(jsonText: string, page?: Page): string {
+    return renderSiteCanvas(jsonText, {
+      resolvePage: (t) => {
+        const path = this.resolve(t)
+        const p = path ? this.byPath.get(path) : undefined
+        return p && p.kind === 'note' ? { url: p.url, title: p.title, body: p.body } : undefined
+      },
+      resolveImage: (t) => this.resolvePublishedImage(t),
+      renderMarkdown: (src) => this.md.render(src, { page: page ?? [...this.pages.values()][0], depth: 2, headings: [], ids: new Set() } satisfies Env),
+      sectionOf: section,
+      lang: this.settings.lang === 'en' ? 'en' : 'ru',
+      esc,
+    })
   }
 
   get count() {
@@ -185,9 +344,14 @@ export class Site {
       return true
     })
     md.renderer.rules.math = (tokens, i) => (tokens[i].markup === '$$' ? `<span class="math math-display">${esc(tokens[i].content)}</span>` : `<span class="math">${esc(tokens[i].content)}</span>`)
-    // ```mermaid: drawn by the page's script; other code keeps its language class for highlighting
+    // ```mermaid: drawn by the page's script; ```base: read-only server-rendered Base over published pages
     const fence = md.renderer.rules.fence!
-    md.renderer.rules.fence = (tokens, i, o, e, self) => (tokens[i].info.trim() === 'mermaid' ? `<pre class="mermaid">${esc(tokens[i].content)}</pre>` : fence(tokens, i, o, e, self))
+    md.renderer.rules.fence = (tokens, i, o, e, self) => {
+      const lang = tokens[i].info.trim().toLowerCase()
+      if (lang === 'mermaid') return `<pre class="mermaid">${esc(tokens[i].content)}</pre>`
+      if (lang === 'base') return this.renderBaseHtml(tokens[i].content)
+      return fence(tokens, i, o, e, self)
+    }
     // Task lists: "- [ ] a", "- [x] b" (any status character) as checkboxes
     md.core.ruler.after('inline', 'tasks', (state: StateCore) => {
       const t = state.tokens
@@ -305,6 +469,20 @@ export class Site {
       if (MIME[kind]?.startsWith('video/')) return `<video controls playsinline preload="metadata" src="${url}" data-title="${esc(titleOf(path))}"${kind === 'webm' ? ' data-webm="1"' : ''}></video>`
       return `<a href="${url}">${esc(titleOf(path))}</a>`
     }
+    if (path && l.embed && this.allBases.has(path)) {
+      if (env.depth >= 2) {
+        const bp = this.byPath.get(path)
+        return bp ? `<a class="internal" href="${bp.url}">${esc(name)}</a>` : esc(name)
+      }
+      return this.renderBaseHtml(this.allBases.get(path)!, l.sub || undefined)
+    }
+    if (path && l.embed && this.allCanvases.has(path)) {
+      if (env.depth >= 2) {
+        const cp = this.byPath.get(path)
+        return cp ? `<a class="internal" href="${cp.url}">${esc(name)}</a>` : esc(name)
+      }
+      return this.renderCanvasHtml(this.allCanvases.get(path)!, env.page)
+    }
     const page = path ? this.byPath.get(path) : undefined
     if (!page) return l.embed ? '' : esc(name) // unpublished: its name only
     if (!l.embed) return `<a class="internal" href="${page.url}${l.sub ? `#${esc(slug(l.sub))}` : ''}">${esc(name)}</a>`
@@ -337,7 +515,12 @@ export class Site {
     const page = this.pages.get(s)
     if (!page) return null
     const env: Env = { page, depth: 0, headings: [], ids: new Set() }
-    const html = this.md.render(page.body, env)
+    const html =
+      page.kind === 'base'
+        ? this.renderBaseHtml(page.body)
+        : page.kind === 'canvas'
+          ? this.renderCanvasHtml(page.body, page)
+          : this.md.render(page.body, env)
     const outline = env.headings
       .filter((h) => h.level <= 3)
       .map((h) => `<a href="#${esc(h.id)}" style="padding-left:${(h.level - 1) * 12}px">${esc(h.text)}</a>`)
@@ -350,7 +533,7 @@ export class Site {
     const out = this.shell({
       title: page.title,
       url: page.url,
-      description: typeof page.props.description === 'string' ? page.props.description : plain(page.body).slice(0, 160),
+      description: typeof page.props.description === 'string' ? page.props.description : this.pageSummary(page).slice(0, 160),
       image: this.ogImage(page),
       // the note's own "# Title" already is the page title: not twice
       main: `<article${classes.length ? ` class="${classes.join(' ')}"` : ''}>${env.headings[0]?.level === 1 && env.headings[0].text.trim() === page.title ? '' : `<h1 class="page-title">${esc(page.title)}</h1>`}${html}</article>${
@@ -411,7 +594,7 @@ export class Site {
 
   /** Titles, addresses and text of every page, for the search box. */
   searchJson(): string {
-    return JSON.stringify([...this.pages.values()].map((p) => ({ t: p.title, u: p.url, x: plain(p.body).slice(0, 5000) })))
+    return JSON.stringify([...this.pages.values()].map((p) => ({ t: p.title, u: p.url, x: this.pageSummary(p).slice(0, 5000) })))
   }
 
   sitemap(origin: string): string {
@@ -424,7 +607,7 @@ export class Site {
       .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))
       .slice(0, 50)
       .map((p) => {
-        const description = typeof p.props.description === 'string' ? p.props.description : plain(p.body).slice(0, 300)
+        const description = typeof p.props.description === 'string' ? p.props.description : this.pageSummary(p).slice(0, 300)
         const date = p.updated ? `<pubDate>${new Date(p.updated).toUTCString()}</pubDate>` : ''
         return `<item><title>${esc(p.title)}</title><link>${esc(origin + p.url)}</link><guid>${esc(origin + p.url)}</guid>${date}<description>${esc(description)}</description></item>`
       })
@@ -483,7 +666,9 @@ el.addEventListener('play',()=>{pBtn.innerHTML=PAUSE});el.addEventListener('paus
 });
 const cache={};let pop;
 document.addEventListener('mouseover',async e=>{const a=e.target.closest&&e.target.closest('main a.internal, aside a.internal');if(!a)return;const u=a.href.split('#')[0];if(u===location.href.split('#')[0])return;cache[u]??=fetch(u).then(x=>x.text()).then(t=>new DOMParser().parseFromString(t,'text/html').querySelector('article')?.innerHTML||'');const html=await cache[u];if(!html||!a.matches(':hover'))return;pop?.remove();pop=document.createElement('div');pop.className='preview';pop.innerHTML=html;const b=a.getBoundingClientRect();pop.style.left=Math.max(8,Math.min(b.left,innerWidth-460))+'px';pop.style.top=(b.bottom+6+scrollY)+'px';document.body.append(pop)});
-document.addEventListener('mouseout',e=>{if(pop&&!e.relatedTarget?.closest?.('.preview'))pop.remove()});`
+document.addEventListener('mouseout',e=>{if(pop&&!e.relatedTarget?.closest?.('.preview'))pop.remove()});
+document.querySelectorAll('.site-base').forEach(box=>{box.querySelectorAll('[data-sb-tab]').forEach(btn=>{btn.onclick=()=>{const k=btn.dataset.sbTab;box.querySelectorAll('[data-sb-tab]').forEach(x=>x.classList.toggle('is-on',x.dataset.sbTab===k));box.querySelectorAll('[data-sb-panel]').forEach(p=>{p.hidden=p.dataset.sbPanel!==k})}})});
+document.querySelectorAll('.site-canvas').forEach(box=>{const vp=box.querySelector('.sc-viewport'),st=box.querySelector('.sc-stage');if(!vp||!st)return;const bw=+box.dataset.w||600,bh=+box.dataset.h||400;let s=1,x=0,y=0;const apply=()=>{st.style.transform='translate('+x+'px,'+y+'px) scale('+s+')'};const fit=()=>{const r=vp.getBoundingClientRect();s=Math.min(1,Math.max(0.2,Math.min((r.width-16)/bw,(r.height-16)/bh)));x=Math.max(8,(r.width-bw*s)/2);y=Math.max(8,(r.height-bh*s)/2);apply()};fit();box.querySelectorAll('[data-sc]').forEach(btn=>{btn.onclick=()=>{const a=btn.dataset.sc;if(a==='fit')return fit();s=Math.min(2.5,Math.max(0.2,s*(a==='in'?1.2:1/1.2)));apply()}});let drag=null;vp.onpointerdown=e=>{if(e.target.closest('a,button'))return;drag={x:e.clientX-x,y:e.clientY-y};vp.setPointerCapture(e.pointerId)};vp.onpointermove=e=>{if(!drag)return;x=e.clientX-drag.x;y=e.clientY-drag.y;apply()};vp.onpointerup=()=>{drag=null}});`
 // pinned to the versions the app renders with
 const KATEX = '0.19.1'
 const MERMAID = '12.4.1'
@@ -547,6 +732,21 @@ li.task[data-task='>'] input[type=checkbox]{background:var(--accent-soft);border
 .login-error{margin:0;padding:8px 11px;border-radius:var(--r-sm);background:var(--danger-soft);color:var(--danger-text);font-size:13.5px}
 .login input{padding:9px 12px;font:14px var(--font);border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg);color:var(--fg)}.login input:focus{outline:none;border-color:var(--accent)}
 .login button{padding:10px 16px;font:500 14px var(--font);border:1px solid var(--accent);border-radius:var(--r-sm);background:var(--accent);color:var(--accent-ink);cursor:pointer;transition:background-color .14s var(--ease)}.login button:hover{background:color-mix(in srgb,var(--accent) 86%,var(--fg));border-color:transparent}
+.site-base{margin:16px 0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
+.sb-tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--border);background:var(--bg-side);flex-wrap:wrap}
+.sb-tab{padding:5px 11px;font:500 13px var(--font);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;color:var(--muted);cursor:pointer}.sb-tab:hover{background:var(--bg-soft);color:var(--fg)}.sb-tab.is-on{background:var(--surface);border-color:var(--border);color:var(--accent-text)}
+.sb-panel{padding:12px}.sb-table-wrap{overflow-x:auto}.sb-table{width:100%;margin:0}.sb-group-row td{background:var(--bg-side);font-weight:600;font-size:13px}.sb-group{margin:12px 0 8px;font-size:14px}.sb-count{color:var(--faint);font-weight:400;font-size:12px}.sb-chip{display:inline-block;padding:1px 7px;border-radius:999px;background:var(--bg-soft);font-size:12px;color:var(--fg)}.sb-empty{padding:16px;margin:0;color:var(--muted);font-size:14px}
+.sb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.sb-card{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg);overflow:hidden}.sb-card-cover{height:110px;margin:-10px -12px 4px;background:var(--bg-soft);border-bottom:1px solid var(--border);overflow:hidden}.sb-card-cover img{width:100%;height:100%;object-fit:cover;display:block;border-radius:0}.sb-card-title{font-weight:600;font-size:14px}.sb-card-prop{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}.sb-card-prop>span:first-child{color:var(--muted)}
+.sb-list{margin:4px 0;padding-left:20px}.sb-list li{margin:4px 0}.sb-list-meta{margin-left:8px;font-size:12.5px;color:var(--muted)}
+.sb-kanban{display:flex;gap:10px;overflow-x:auto;align-items:flex-start}.sb-col{flex:0 0 220px;display:flex;flex-direction:column;gap:8px;padding:8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg-side)}.sb-col-head{font-weight:600;font-size:13px}.sb-lanes{display:flex;flex-direction:column;gap:12px}.sb-lane-head{font-size:13px;font-weight:600;color:var(--muted);margin-bottom:6px}
+.sb-cal-title{font-weight:600;margin-bottom:8px}.sb-cal-wdays,.sb-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.sb-cal-wdays div{text-align:center;font-size:11px;font-weight:600;color:var(--faint)}.sb-cal-cell{min-height:68px;padding:5px;border:1px solid var(--border);border-radius:6px;background:var(--bg);display:flex;flex-direction:column;gap:3px}.sb-cal-cell.is-out{opacity:.5;background:var(--bg-side)}.sb-cal-day{font-size:11.5px;font-weight:600;color:var(--muted)}.sb-cal-ev{font-size:11.5px;padding:2px 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-canvas{position:relative;margin:16px 0;border:1px solid var(--border);border-radius:var(--r-md);background:radial-gradient(circle,var(--border) 1px,transparent 1px) 0 0/20px 20px var(--bg-side);overflow:hidden}
+.sc-toolbar{position:absolute;top:10px;right:10px;z-index:5;display:flex;gap:4px}.sc-btn{padding:4px 9px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);color:var(--fg);font:500 12.5px var(--font);cursor:pointer}.sc-btn:hover{background:var(--bg-soft)}
+.sc-viewport{position:relative;width:100%;height:520px;overflow:hidden;cursor:grab;touch-action:none}.sc-viewport:active{cursor:grabbing}
+.sc-stage{position:relative;transform-origin:0 0}.sc-edges{position:absolute;inset:0;pointer-events:none;overflow:visible}.sc-edge-label{fill:var(--fg);font:12px var(--font);paint-order:stroke;stroke:var(--bg-side);stroke-width:4px}
+.sc-node{position:absolute;border:1.5px solid var(--sc-c,var(--border-strong));border-radius:var(--r-sm);background:var(--surface);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 2px 8px rgb(0 0 0/.06)}.sc-node.has-color{background:color-mix(in srgb,var(--sc-c) 10%,var(--surface))}
+.sc-group{background:color-mix(in srgb,var(--sc-c,var(--accent)) 7%,transparent);border-style:dashed;box-shadow:none}.sc-group-label{padding:6px 10px;font-size:13px;font-weight:600;color:var(--sc-c,var(--muted))}
+.sc-file-head{padding:6px 10px;border-bottom:1px solid var(--border);background:var(--bg-side);font-size:13px;font-weight:600}.sc-muted{color:var(--muted)}.sc-body{padding:10px 12px;font-size:13.5px;overflow:auto;flex:1}.sc-body>:first-child{margin-top:0}.sc-body>:last-child{margin-bottom:0}.sc-media{width:100%;height:100%;display:flex;align-items:center;justify-content:center}.sc-media img{max-width:100%;max-height:100%;object-fit:contain;border-radius:0}.sc-empty{padding:24px;color:var(--muted)}
 @media (max-width:1000px){.layout{grid-template-columns:minmax(0,1fr);gap:20px;padding:20px 16px}nav,aside{position:static;max-height:none}aside{display:none}#q{width:160px}}`
 
 // --- HTTP: the routes under /site/<vault>/ ---
@@ -591,9 +791,19 @@ export async function serveSite(req: Request, rest: string, site: Site | null, b
   if (!site) return new Response('Not found', { status: 404 })
   const url = new URL(req.url)
   const s = site.settings
-  const headers: Record<string, string> = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': s.password ? 'private, no-store' : 'public, max-age=60' }
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': s.password ? 'private, no-store' : 'public, max-age=60',
+  }
+  const siteCsp =
+    "default-src 'self'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; img-src 'self' data: https:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
   if (s.noindex) headers['X-Robots-Tag'] = 'noindex, nofollow'
-  const send = (body: BodyInit, type: string, status = 200) => new Response(body, { status, headers: { ...headers, 'Content-Type': type } })
+  const send = (body: BodyInit, type: string, status = 200) => {
+    const h: Record<string, string> = { ...headers, 'Content-Type': type }
+    if (type.startsWith('text/html') && !h['Content-Security-Policy']) h['Content-Security-Policy'] = siteCsp
+    return new Response(body, { status, headers: h })
+  }
 
   if (rest === '') return Response.redirect(`${url.origin}${site.base}/`, 301)
   if (rest === '/robots.txt') return send(`User-agent: *\n${s.noindex ? `Disallow: ${site.base}/` : `Allow: /\nSitemap: ${url.origin}${site.base}/sitemap.xml`}\n`, 'text/plain; charset=utf-8')

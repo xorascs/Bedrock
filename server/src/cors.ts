@@ -1,16 +1,57 @@
-// CORS for the Android app: its pages are served from https://localhost (Capacitor's WebView), so the sync API
-// (/v/…, /admin/…) must answer that origin. Requests still need "Authorization": CORS only lets the page read the
-// answer, and no cookies are allowed, so other local pages gain nothing without the person's token. Pure (tested).
+// CORS and WebSocket Origin checks for Android (Capacitor WebView) and the Browser Web App.
+// Requests still need "Authorization": CORS only lets allowed app origins read the answer, and no cookies are
+// shared cross-origin. Checking Origin on WebSocket upgrades also blocks Cross-Site WebSocket Hijacking (CSWSH). Pure (tested).
 
-/** Origins of the app's own WebView pages: Capacitor on Android (https by default, http with androidScheme 'http'). */
+/** Built-in Capacitor WebView origins on Android (https by default, http with androidScheme 'http'). */
 export const APP_ORIGINS = new Set(['https://localhost', 'http://localhost'])
 
 const PATHS = /^\/(v|admin)\//
+const LOCAL_DEV_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i
 
-/** The answer to a preflight (OPTIONS) from the app, or null when the request is not one. */
-export function preflight(req: Request): Response | null {
+export type CorsEnv = { WEB_APP_ORIGIN?: string; DEV?: string }
+
+/** Extra web-app origins configured via `WEB_APP_ORIGIN` (comma-separated, normalized to scheme+host+port). */
+export function configuredWebOrigins(env?: CorsEnv): Set<string> {
+  const out = new Set<string>()
+  const raw = env?.WEB_APP_ORIGIN ?? ''
+  for (const part of raw.split(',')) {
+    const s = part.trim()
+    if (!s) continue
+    try {
+      const u = new URL(s)
+      if (u.protocol === 'https:' || u.protocol === 'http:') out.add(u.origin)
+    } catch {}
+  }
+  return out
+}
+
+/** True when `origin` belongs to Android WebView, an explicitly configured web app origin, or localhost during `DEV=1`. */
+export function isAllowedOrigin(origin: string | null, env?: CorsEnv): boolean {
+  if (!origin) return false
+  if (APP_ORIGINS.has(origin)) return true
+  if (configuredWebOrigins(env).has(origin)) return true
+  if (env?.DEV && LOCAL_DEV_ORIGIN.test(origin)) return true
+  return false
+}
+
+/**
+ * CSWSH guard for `Upgrade: websocket`: browsers always send `Origin`, whereas Electron/Node clients omit it.
+ * When `Origin` is present, it must match an allowed app origin (or same origin as the Worker URL).
+ */
+export function isAllowedSocketOrigin(req: Request, env?: CorsEnv): boolean {
   const origin = req.headers.get('Origin')
-  if (req.method !== 'OPTIONS' || !origin || !APP_ORIGINS.has(origin) || !PATHS.test(new URL(req.url).pathname)) return null
+  if (!origin) return true
+  if (isAllowedOrigin(origin, env)) return true
+  try {
+    if (origin === new URL(req.url).origin) return true
+  } catch {}
+  return false
+}
+
+/** The answer to a preflight (OPTIONS) from an allowed app origin, or null when the request is not one. */
+export function preflight(req: Request, env?: CorsEnv): Response | null {
+  const origin = req.headers.get('Origin')
+  if (req.method !== 'OPTIONS' || !origin || !isAllowedOrigin(origin, env) || !PATHS.test(new URL(req.url).pathname)) return null
   return new Response(null, {
     status: 204,
     headers: {
@@ -18,17 +59,19 @@ export function preflight(req: Request): Response | null {
       'Access-Control-Allow-Methods': 'GET, HEAD, PUT, POST, DELETE',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       'Access-Control-Max-Age': '86400',
+      'Referrer-Policy': 'no-referrer',
       Vary: 'Origin',
     },
   })
 }
 
-/** `res` readable by the app's page when the request came from it (WebSocket upgrades pass through untouched). */
-export function withCors(req: Request, res: Response): Response {
+/** `res` readable by an allowed app origin (WebSocket upgrades pass through untouched). */
+export function withCors(req: Request, res: Response, env?: CorsEnv): Response {
   const origin = req.headers.get('Origin')
-  if (!origin || !APP_ORIGINS.has(origin) || !PATHS.test(new URL(req.url).pathname) || res.status === 101 || res.webSocket) return res
+  if (!origin || !isAllowedOrigin(origin, env) || !PATHS.test(new URL(req.url).pathname) || res.status === 101 || res.webSocket) return res
   const out = new Response(res.body, res) // a fetched response's headers are immutable
   out.headers.set('Access-Control-Allow-Origin', origin)
+  out.headers.set('Referrer-Policy', 'no-referrer')
   out.headers.append('Vary', 'Origin')
   return out
 }

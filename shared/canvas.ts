@@ -36,8 +36,30 @@ export type CanvasEdge = {
 
 export const canvasNodes = (doc: Y.Doc) => doc.getMap<CanvasNode>('nodes')
 export const canvasEdges = (doc: Y.Doc) => doc.getMap<CanvasEdge>('edges')
+/** Shared top-level properties of a canvas (synced via Yjs and persisted in `.canvas` JSON when non-empty). */
+export const canvasProps = (doc: Y.Doc) => doc.getMap<unknown>('properties')
 /** Shared text of one text card (deterministic top-level Y.Text so concurrent edits on the same card merge cleanly). */
 export const cardText = (doc: Y.Doc, id: string) => doc.getText(`card:${id}`)
+
+/** Plain JS copy of a canvas's properties. */
+export function canvasProperties(doc: Y.Doc): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of canvasProps(doc).entries()) out[k] = v
+  return out
+}
+
+/** Updates a canvas's properties in one minimal Yjs transaction. */
+export function setCanvasProperties(doc: Y.Doc, next: Record<string, unknown>) {
+  const map = canvasProps(doc)
+  doc.transact(() => {
+    for (const k of [...map.keys()]) {
+      if (!(k in next)) map.delete(k)
+    }
+    for (const [k, v] of Object.entries(next)) {
+      if (JSON.stringify(map.get(k)) !== JSON.stringify(v)) map.set(k, v)
+    }
+  })
+}
 
 /** Current text of a text card, falling back to legacy inline `node.text` on older Yjs docs. */
 export function nodeText(doc: Y.Doc, node: CanvasNode): string {
@@ -79,12 +101,14 @@ export function canvasToJson(doc: Y.Doc): string {
       return node.type === 'text' ? { ...rest, text: nodeText(doc, node) } : rest
     })
   const edges = [...canvasEdges(doc).values()].sort((a, b) => a.id.localeCompare(b.id))
-  return JSON.stringify({ nodes, edges }, null, '\t')
+  const properties = canvasProperties(doc)
+  const payload = Object.keys(properties).length ? { nodes, edges, properties } : { nodes, edges }
+  return JSON.stringify(payload, null, '\t')
 }
 
 /** Applies a .canvas file's content (from disk or a template) with the smallest set of changes. Invalid JSON is ignored. */
 export function applyCanvasJson(doc: Y.Doc, json: string): boolean {
-  let data: { nodes?: unknown; edges?: unknown }
+  let data: { nodes?: unknown; edges?: unknown; properties?: unknown }
   try {
     data = json.trim() ? JSON.parse(json) : {}
   } catch {
@@ -92,6 +116,10 @@ export function applyCanvasJson(doc: Y.Doc, json: string): boolean {
   }
   const nodes = Array.isArray(data.nodes) ? (data.nodes as CanvasNode[]).filter(validNode) : []
   const edges = Array.isArray(data.edges) ? (data.edges as CanvasEdge[]).filter(validEdge) : []
+  const nextProps =
+    data.properties && typeof data.properties === 'object' && !Array.isArray(data.properties)
+      ? (data.properties as Record<string, unknown>)
+      : {}
   doc.transact(() => {
     const map = canvasNodes(doc)
     const keep = new Set(nodes.map((n) => n.id))
@@ -112,6 +140,11 @@ export function applyCanvasJson(doc: Y.Doc, json: string): boolean {
     })
     syncMap(map, stripped)
     syncMap(canvasEdges(doc), edges)
+    const pmap = canvasProps(doc)
+    for (const k of [...pmap.keys()]) if (!(k in nextProps)) pmap.delete(k)
+    for (const [k, v] of Object.entries(nextProps)) {
+      if (JSON.stringify(pmap.get(k)) !== JSON.stringify(v)) pmap.set(k, v)
+    }
   })
   return true
 }

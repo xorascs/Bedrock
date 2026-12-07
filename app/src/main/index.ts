@@ -6,7 +6,7 @@ import { access, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Config, PdfRequest, UpdateStatus, VaultInfo } from '../preload/index.ts'
-import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, type Stored, type StoredVault } from './config.ts'
+import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, resolveUpdateFeed, type Stored, type StoredVault } from './config.ts'
 import * as google from './google.ts'
 import { OBSIDIAN_LISTS, type ObsidianAccess, obsidianAllowed } from './obsidianPaths.ts'
 import { accepted as acceptedName, EXECUTABLE, hidden, vaultPathOk } from './vaultPaths.ts'
@@ -652,12 +652,12 @@ ipcMain.handle('prefs:set', async (_e, patch) => {
   const before = stored.prefs
   stored.prefs = cleanPrefs(patch, before, languages())
   applySpellcheck()
-  if (stored.prefs.updateUrl !== before.updateUrl) void checkUpdates()
+  if (stored.prefs.autoUpdate !== before.autoUpdate) void checkUpdates()
   await saveStored()
   return { ...stored.prefs, languages: languages() }
 })
 
-// ---------- auto-update (electron-updater, "generic" provider: a folder with latest.yml and the installer) ----------
+// ---------- auto-update (electron-updater: fixed GitHub Releases feed xorascs/Bedrock) ----------
 
 let updateStatus: UpdateStatus = { state: 'off' }
 function setUpdate(status: UpdateStatus) {
@@ -666,7 +666,8 @@ function setUpdate(status: UpdateStatus) {
 }
 let updaterReady = false
 async function checkUpdates(): Promise<UpdateStatus> {
-  if (!stored.prefs.updateUrl) {
+  const feed = resolveUpdateFeed(stored.prefs)
+  if (!feed) {
     setUpdate({ state: 'off' })
     return updateStatus
   }
@@ -683,7 +684,7 @@ async function checkUpdates(): Promise<UpdateStatus> {
     autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', version: info.version }))
     autoUpdater.on('error', (e) => setUpdate({ state: 'error', message: e.message }))
   }
-  autoUpdater.setFeedURL({ provider: 'generic', url: stored.prefs.updateUrl })
+  autoUpdater.setFeedURL(feed)
   setUpdate({ state: 'checking' })
   try {
     await autoUpdater.checkForUpdates()
@@ -734,6 +735,7 @@ ipcMain.handle('pdf:export', async (e, req: PdfRequest) => {
       landscape: o.landscape === true,
       scale,
       printBackground: true,
+      generateDocumentOutline: true,
       margins: { top: margin, bottom: margin, left: margin, right: margin },
     })
     await writeFile(filePath, data)
@@ -1084,7 +1086,7 @@ else {
     if (!startFile || process.argv.some((a) => a.startsWith('bedrock:'))) createWindow()
     handleArgs(process.argv)
     for (const run of early) run()
-    if (stored.prefs.updateUrl) setTimeout(() => void checkUpdates(), 5000)
+    if (app.isPackaged && resolveUpdateFeed(stored.prefs)) setTimeout(() => void checkUpdates(), 5000)
   })
 }
 

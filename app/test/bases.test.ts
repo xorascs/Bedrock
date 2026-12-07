@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { newNoteDefaults, orderGroups, orderRows, parseBase, parseCoords, placeCard, replaceCodeBlock, runView } from '../src/renderer/src/bases/base.ts'
+import { monthGrid, newNoteDefaults, orderGroups, orderRows, parseBase, parseCoords, placeCard, replaceCodeBlock, runView, splitSwimlanes, toCalendarDay } from '../src/renderer/src/bases/base.ts'
 import { appendTo, buildCond, fromTree, moveWithin, parseCond, removeAt, toTree, updateAt } from '../src/renderer/src/bases/filters.ts'
 import { display, Duration, evaluate, formatDate, Rich, type Env, type FileInfo } from '../src/renderer/src/bases/expr.ts'
 
@@ -215,4 +215,41 @@ views:
   const note = 'Intro\n\n```base\nviews: []\n```\n\nEnd'
   assert.equal(replaceCodeBlock(note, 'base', 'views: []\n', 'filters: x\nviews: []\n'), 'Intro\n\n```base\nfilters: x\nviews: []\n```\n\nEnd')
   assert.equal(replaceCodeBlock(note, 'base', 'other', 'x'), null)
+})
+
+test('bases upgrades: calendar view, swimlanes, and view template config', () => {
+  const { config } = parseBase(`
+views:
+  - type: calendar
+    name: Schedule
+    dateProperty: finished
+    template: Templates/Book.md
+  - type: kanban
+    name: Board
+    groupBy: { property: status }
+    swimlaneBy: author
+`)
+  assert.equal(config.views[0].type, 'calendar')
+  assert.equal(config.views[0].dateProperty, 'finished')
+  assert.equal(config.views[0].template, 'Templates/Book.md')
+
+  const calRes = runView(config, config.views[0], { files, resolve: () => null })
+  const duneRow = calRes.groups[0].rows.find((r) => r.file.path === 'Books/Dune.md')!
+  assert.equal(toCalendarDay(duneRow.values['note.finished']), '2025-03-01')
+  assert.equal(toCalendarDay('2025-02-30'), null)
+  assert.equal(toCalendarDay(new Date(2025, 2, 15).getTime()), '2025-03-15')
+
+  const grid = monthGrid(2025, 2) // March 2025 starts Saturday -> 6 cells before + 31 days -> 42 cells (6 weeks)
+  assert.equal(grid.length, 42)
+  assert.equal(grid[0].date, '2025-02-24')
+  assert.equal(grid[5].date, '2025-03-01')
+  assert.equal(grid[5].inMonth, true)
+
+  const kbRes = runView(config, config.views[1], { files: files.slice(0, 3), resolve: () => null })
+  const lanes = splitSwimlanes(kbRes.groups, 'author')
+  assert.equal(lanes.length, 2)
+  assert.equal(lanes[0].id, 'Frank Herbert')
+  assert.equal(lanes[0].count, 1)
+  assert.equal(lanes[1].id, '')
+  assert.equal(lanes[1].count, 2)
 })

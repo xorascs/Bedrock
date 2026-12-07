@@ -6,6 +6,7 @@
 .explorer-bar .icon-btn { padding: 4px; flex: none; }
 .explorer-empty { padding: 6px 10px; font-size: 12.5px; }
 .tree-row.selected { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; }
+.tree-row.folder.has-folder-note > .name { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 3px; }
 .tree-row .file-icon { display: flex; color: var(--faint); }
 
 .bookmarks .explorer-bar { padding: 0 0 4px; }

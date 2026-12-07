@@ -333,3 +333,44 @@ test('onResume firing while onClosing saveAll is in flight does not leave SyncCl
     vault.client.resume = origResume
   }
 })
+
+test('Vault smart relink: renameFolder/rename update .base filters, folder note, and renameHeading updates Markdown + .canvas subpaths', async () => {
+  const { canvasNodes } = await import('../../shared/canvas.ts')
+  // Create folder note Projects/Projects.md, Projects/Spec.md, Projects/Board.base, Ref.md, and Map.canvas
+  const folderNoteRes = vault.createAt('Projects/Projects.md', '# Projects\n')
+  const specRes = vault.createAt('Projects/Spec.md', '# Overview\nJump [[#Overview]]\n')
+  const baseRes = vault.createAt(
+    'Projects/Board.base',
+    'filters:\n  and:\n    - file.inFolder("Projects")\n    - file.hasLink("Spec")\nviews:\n  - type: table\n    name: Main\n',
+  )
+  const refRes = vault.createAt('Ref.md', 'See [[Spec#Overview]] and ![[Spec#Overview]]\n```base\nfilters: file.inFolder("Projects")\n```\n')
+  const canvasRes = vault.createAt(
+    'Map.canvas',
+    JSON.stringify({
+      nodes: [{ id: 'n1', type: 'file', x: 0, y: 0, width: 200, height: 100, file: 'Projects/Spec.md', subpath: '#Overview' }],
+      edges: [],
+    }),
+  )
+  assert.ok('id' in folderNoteRes && 'id' in specRes && 'id' in baseRes && 'id' in refRes && 'id' in canvasRes)
+
+  // 1. renameFolder renames folder note (Projects/Projects.md -> Work/Work.md), updates .base, ```base```, and .canvas node.file
+  assert.equal(vault.renameFolder('Projects/', 'Work/'), null)
+  assert.equal(vault.entry(folderNoteRes.id)?.path, 'Work/Work.md')
+  assert.ok(vault.text(baseRes.id).includes('file.inFolder("Work")'))
+  assert.ok(vault.text(refRes.id).includes('filters: file.inFolder("Work")'))
+  assert.equal(canvasNodes(vault.doc(canvasRes.id)!).get('n1')?.file, 'Work/Spec.md')
+
+  // 2. rename note updates .base file.hasLink, Markdown links, and .canvas node.file
+  assert.equal(vault.rename(specRes.id, 'Work/Design.md'), null)
+  assert.ok(vault.text(baseRes.id).includes('file.hasLink("Design")'))
+  assert.equal(canvasNodes(vault.doc(canvasRes.id)!).get('n1')?.file, 'Work/Design.md')
+
+  // 3. renameHeading updates heading, same-note link, cross-note links, and .canvas file node subpath
+  const res = vault.renameHeading(specRes.id, 0, 'Summary')
+  assert.ok(res && res.updatedLinks >= 4)
+  assert.ok(vault.text(specRes.id).includes('# Summary'))
+  assert.ok(vault.text(specRes.id).includes('[[#Summary]]'))
+  assert.ok(vault.text(refRes.id).includes('[[Design#Summary]]'))
+  assert.ok(vault.text(refRes.id).includes('![[Design#Summary]]'))
+  assert.equal(canvasNodes(vault.doc(canvasRes.id)!).get('n1')?.subpath, '#Summary')
+})

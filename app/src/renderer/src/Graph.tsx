@@ -1,8 +1,10 @@
 import ForceGraph from 'force-graph'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { showContextMenu } from './ContextMenu'
 import { buildGraph, type GraphFilter, type GraphLink, type GraphNode, linkTargets, resolveLink } from './links'
+import { type NoteTitleSource, onRenderChange, renderSettings } from './renderSettings'
 import { parseQuery, type SearchNote } from './search'
-import { ChevronRight, Pause, Play, RotateCcw, Settings2, X } from 'lucide'
+import { ChevronRight, Pause, Pin, PinOff, Play, RotateCcw, Settings2, X } from 'lucide'
 import { Icon } from './Icon'
 import { MOBILE_MAX_WIDTH } from './mobile'
 import type { Vault } from './vault'
@@ -24,19 +26,37 @@ type Settings = GraphFilter & {
   incoming: boolean
   outgoing: boolean
   neighborLinks: boolean
+  pinOnDrag: boolean
 }
 
 export const GRAPH_DEFAULTS: Settings = {
   search: '', tags: false, existingOnly: false, orphans: true, groups: [],
   arrows: false, textFade: 1, nodeSize: 1, linkWidth: 1,
   center: 0.5, repel: 10, linkForce: 1, linkDistance: 250, depth: 1, attachments: false,
-  incoming: true, outgoing: true, neighborLinks: true,
+  incoming: true, outgoing: true, neighborLinks: true, pinOnDrag: true,
 }
 const DEFAULTS = GRAPH_DEFAULTS
 const GROUP_COLORS = ['#d1495b', '#e07b2c', '#c9a227', '#3d8f5a', '#0d7480', '#1f6fb2', '#5b6b8c', '#c2557f']
 
-type Node = GraphNode & { x?: number; y?: number; vx?: number; vy?: number; attachment?: boolean }
+type Node = GraphNode & { x?: number; y?: number; vx?: number; vy?: number; fx?: number; fy?: number; attachment?: boolean }
 type Lapse = { order: string[]; shown: number; playing: boolean }
+export type GraphPins = Record<string, { x: number; y: number }>
+
+function loadPins(key: string): GraphPins {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, unknown>
+    const out: GraphPins = {}
+    for (const [id, v] of Object.entries(raw)) {
+      const p = v as { x?: unknown; y?: unknown }
+      if (p && typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)) {
+        out[id] = { x: p.x, y: p.y }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
 
 function load(key: string): Settings {
   try {
@@ -49,7 +69,18 @@ function load(key: string): Settings {
 /** Obsidian-style graph of notes and links. With `localId`, only the neighbourhood of that note. */
 export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; localId?: string; onOpen: (node: GraphNode) => void; compact?: boolean }) {
   const storageKey = localId ? 'bedrock.graph.local' : 'bedrock.graph'
+  const pinsKey = `bedrock.graph.pins.${localId ?? 'global'}`
   const [settings, setSettings] = useState(() => load(storageKey))
+  const [pins, setPins] = useState<GraphPins>(() => loadPins(pinsKey))
+  const pinsRef = useRef(pins)
+  pinsRef.current = pins
+  useEffect(() => {
+    const loaded = loadPins(pinsKey)
+    pinsRef.current = loaded
+    setPins(loaded)
+  }, [pinsKey])
+  const [titleMode, setTitleMode] = useState<NoteTitleSource>(() => renderSettings().noteTitleSource)
+  useEffect(() => onRenderChange(() => setTitleMode(renderSettings().noteTitleSource)), [])
   const [panelOpen, setPanelOpen] = useState(() => !compact && (typeof window === 'undefined' || window.innerWidth > MOBILE_MAX_WIDTH))
   const host = useRef<HTMLDivElement>(null)
   const graph = useRef<ForceGraph<Node, GraphLink>>(null)
@@ -83,13 +114,17 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
     const parsedSearch = parseQuery(settings.search)
     const graphData = buildGraph(
       notes,
-      { ...settings, matchNote: parsedSearch ? (n) => parsedSearch.test(live.current.noteById.get(n.id) ?? { ...n, props: {} }) : undefined },
+      {
+        ...settings,
+        matchNote: parsedSearch ? (n) => parsedSearch.test(live.current.noteById.get(n.id) ?? { ...n, props: {} }) : undefined,
+        titleOf: (n) => vault.noteTitle(n.id, titleMode),
+      },
       localId ? { id: localId, depth: settings.depth, incoming: settings.incoming, outgoing: settings.outgoing, neighborLinks: settings.neighborLinks } : undefined,
     )
     return settings.attachments
       ? withAttachments(graphData, notes, vault.allFiles().filter((f) => f.hash && !vault.isExcluded(f.path)), settings, !!localId)
       : graphData
-  }, [notes, settings.search, settings.tags, settings.existingOnly, settings.orphans, settings.depth, settings.attachments, settings.incoming, settings.outgoing, settings.neighborLinks, localId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [notes, titleMode, settings.search, settings.tags, settings.existingOnly, settings.orphans, settings.depth, settings.attachments, settings.incoming, settings.outgoing, settings.neighborLinks, localId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const data = useMemo(() => (lapse ? lapseFrame(full, new Set(lapse.order.slice(0, lapse.shown))) : full), [full, lapse])
 
@@ -116,6 +151,55 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
   useEffect(() => {
     localStorage.setItem(storageKey, JSON.stringify(settings))
   }, [storageKey, settings])
+
+  const commitPins = (next: GraphPins) => {
+    pinsRef.current = next
+    setPins(next)
+    if (Object.keys(next).length) localStorage.setItem(pinsKey, JSON.stringify(next))
+    else localStorage.removeItem(pinsKey)
+  }
+
+  const pinNode = (node: Node) => {
+    if (typeof node.x !== 'number' || typeof node.y !== 'number') return
+    node.fx = node.x
+    node.fy = node.y
+    commitPins({ ...pinsRef.current, [node.id]: { x: Math.round(node.x * 10) / 10, y: Math.round(node.y * 10) / 10 } })
+  }
+
+  const unpinNode = (node: Node) => {
+    node.fx = undefined
+    node.fy = undefined
+    const next = { ...pinsRef.current }
+    delete next[node.id]
+    commitPins(next)
+    graph.current?.d3ReheatSimulation()
+  }
+
+  const saveAllPositions = () => {
+    const g = graph.current
+    if (!g) return
+    const next: GraphPins = { ...pinsRef.current }
+    for (const node of g.graphData().nodes) {
+      if (typeof node.x === 'number' && typeof node.y === 'number') {
+        node.fx = node.x
+        node.fy = node.y
+        next[node.id] = { x: Math.round(node.x * 10) / 10, y: Math.round(node.y * 10) / 10 }
+      }
+    }
+    commitPins(next)
+  }
+
+  const clearPins = () => {
+    const g = graph.current
+    if (g) {
+      for (const node of g.graphData().nodes) {
+        node.fx = undefined
+        node.fy = undefined
+      }
+      g.d3ReheatSimulation()
+    }
+    commitPins({})
+  }
 
   // Create the canvas once.
   useEffect(() => {
@@ -150,6 +234,12 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
           ctx.strokeStyle = peer
           ctx.lineWidth = 2 / scale
           ctx.stroke()
+        } else if (node.fx !== undefined && node.fy !== undefined) {
+          ctx.beginPath()
+          ctx.arc(node.x!, node.y!, r + 1.8 / scale, 0, 2 * Math.PI)
+          ctx.strokeStyle = color('--accent')
+          ctx.lineWidth = 1.2 / scale
+          ctx.stroke()
         }
         if (scale >= s.textFade || node === hover || live.current.neighbours.has(node.id)) {
           ctx.font = `${12 / scale}px ${css.getPropertyValue('--font-interface')}`
@@ -173,6 +263,18 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
         el.style.cursor = node ? 'pointer' : ''
       })
       .onNodeClick((node) => onOpenRef.current(node))
+      .onNodeDragEnd((node) => {
+        if (live.current.settings.pinOnDrag) pinNode(node)
+      })
+      .onNodeRightClick((node, e) => {
+        const pinned = node.id in pinsRef.current
+        showContextMenu(e, [
+          pinned
+            ? { label: tx('Открепить узел'), icon: PinOff, run: () => unpinNode(node) }
+            : { label: tx('Закрепить узел здесь'), icon: Pin, run: () => pinNode(node) },
+          { label: tx('Открыть'), run: () => onOpenRef.current(node) },
+        ])
+      })
       .cooldownTicks(200)
     graph.current = g
 
@@ -196,7 +298,12 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
     const g = graph.current
     if (!g) return
     const old = new Map(g.graphData().nodes.map((n) => [n.id, n]))
-    const nodes = data.nodes.map((n) => ({ ...old.get(n.id), ...n }))
+    const saved = pinsRef.current
+    const nodes = data.nodes.map((n) => {
+      const p = saved[n.id]
+      const prev = old.get(n.id)
+      return p ? { ...prev, ...n, x: p.x, y: p.y, fx: p.x, fy: p.y } : { ...prev, ...n }
+    })
     g.graphData({ nodes, links: data.links.map((l) => ({ ...l })) })
   }, [data])
 
@@ -253,6 +360,15 @@ export function Graph({ vault, localId, onOpen, compact }: { vault: Vault; local
             <Slider label={tx("Порог исчезновения текста")} value={settings.textFade} min={0.2} max={4} step={0.1} set={(textFade) => set({ textFade })} />
             <Slider label={tx("Размер узлов")} value={settings.nodeSize} min={0.3} max={3} step={0.1} set={(nodeSize) => set({ nodeSize })} />
             <Slider label={tx("Толщина связей")} value={settings.linkWidth} min={0.2} max={4} step={0.1} set={(linkWidth) => set({ linkWidth })} />
+            <Toggle label={tx("Закреплять узлы при перетаскивании")} value={settings.pinOnDrag} set={(pinOnDrag) => set({ pinOnDrag })} />
+            <button onClick={saveAllPositions}>
+              <Icon icon={Pin} size={14} /> {tx("Сохранить раскладку")}
+            </button>
+            {Object.keys(pins).length > 0 && (
+              <button onClick={clearPins}>
+                <Icon icon={PinOff} size={14} /> {tx("Сбросить позиции ({0})", Object.keys(pins).length)}
+              </button>
+            )}
             <button onClick={() => void toggleLapse()}>
               <Icon icon={lapse?.playing ? Pause : Play} size={14} /> {lapse ? (lapse.playing ? tx('Пауза') : tx('Продолжить')) : tx('Анимация по времени создания')}
             </button>

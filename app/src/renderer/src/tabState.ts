@@ -15,17 +15,63 @@ export const newKey = () => crypto.randomUUID()
 export const emptyTab = (): Tab => ({ key: newKey(), history: [null], index: 0 })
 const same = (a: View | null, b: View | null) => JSON.stringify(a) === JSON.stringify(b)
 
+/** Matches two views pointing at the same target (note id ignoring PDF #sub, graph, local graph id, or web url). */
+export function sameTarget(a: View | null, b: View | null): boolean {
+  if (!a || !b || a.kind !== b.kind) return false
+  if (a.kind === 'graph') return true
+  if (a.kind === 'web' && b.kind === 'web') return a.url === b.url
+  if ((a.kind === 'note' && b.kind === 'note') || (a.kind === 'local' && b.kind === 'local')) return a.id === b.id
+  return false
+}
+
+/** Finds an already open tab showing `target`, checking `preferredPane` (or active pane) first, then other split panes. */
+export function findExistingTab(s: State, target: View, preferredPane?: string): { pane: string; index: number } | null {
+  const first = preferredPane && s.panes[preferredPane] ? preferredPane : s.active
+  const order = [first, ...leaves(s.layout).filter((id) => id !== first)]
+  for (const pane of order) {
+    const p = s.panes[pane]
+    if (!p) continue
+    const idx = p.tabs.findIndex((t) => sameTarget(t.history[t.index] ?? null, target))
+    if (idx >= 0) return { pane, index: idx }
+  }
+  return null
+}
+
 /** Shows `next` in the active tab, or in a new tab (asked for, or because the active tab is pinned). */
-export function navigateIn(p: PaneTabs, next: View | null, inNewTab: boolean): PaneTabs {
+export function navigateIn(p: PaneTabs, next: View | null, inNewTab: boolean, reuseEmpty = false): PaneTabs {
   const { tabs, active } = p
   const t = tabs[active]
-  if (t && same(t.history[t.index], next)) return p
-  if (inNewTab || !t || (t.pinned && next !== null)) {
+  if (!inNewTab && t && same(t.history[t.index], next)) return p
+  const openFresh = inNewTab && !(reuseEmpty && next !== null && t && !t.pinned && t.history[t.index] === null)
+  if (openFresh || !t || (t.pinned && next !== null)) {
     const at = tabs.length ? active + 1 : 0
     return { ...p, tabs: [...tabs.slice(0, at), { key: newKey(), history: [next], index: 0 }, ...tabs.slice(at)], active: at }
   }
   const history = [...t.history.slice(0, t.index + 1), next].slice(-MAX_HISTORY)
   return { ...p, tabs: tabs.map((x, i) => (i === active ? { ...x, history, index: history.length - 1 } : x)) }
+}
+
+export type NavigateOpts = { inNewTab?: boolean; pane?: string; reuseExisting?: boolean; reuseEmpty?: boolean }
+
+/** Navigates across panes: with `reuseExisting` (IDE mode), activates an existing tab showing `next` instead of duplicating it. */
+export function navigateState(s: State, next: View | null, opts: NavigateOpts = {}): State {
+  const pane = opts.pane && s.panes[opts.pane] ? opts.pane : s.active
+  if (next && opts.reuseExisting) {
+    const hit = findExistingTab(s, next, pane)
+    if (hit) {
+      const p = s.panes[hit.pane]
+      const tab = p.tabs[hit.index]
+      const cur = tab.history[tab.index]
+      const needsSub = next.kind === 'note' && next.sub !== undefined && (!cur || cur.kind !== 'note' || cur.sub !== next.sub)
+      const nextTabs = needsSub
+        ? p.tabs.map((x, i) => (i === hit.index ? { ...x, history: x.history.map((h, j) => (j === x.index ? next : h)) } : x))
+        : p.tabs
+      return { ...s, active: hit.pane, panes: { ...s.panes, [hit.pane]: { ...p, tabs: nextTabs, active: hit.index } } }
+    }
+  }
+  const p = s.panes[pane]
+  if (!p) return s
+  return { ...s, active: pane, panes: { ...s.panes, [pane]: navigateIn(p, next, !!opts.inNewTab, !!opts.reuseEmpty) } }
 }
 
 /** Removes tab `i` of `pane` (pinned tabs stay unless `force`); the pane closes with its last tab when other panes remain. */

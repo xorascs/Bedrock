@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deleteProperty, nestTag, renameProperty, renameTag, sortTagTree, tagTree, vaultProperties } from '../src/renderer/src/vaultRefactor.ts'
+import { addTag, bulkSetProperty, deleteProperty, deleteTag, nestTag, parseWranglerValue, renameProperty, renameTag, replacePropertyValue, sortTagTree, tagTree, vaultProperties } from '../src/renderer/src/vaultRefactor.ts'
+import { deleteNestedKey, formatPropertyDate, renameNestedKey } from '../src/renderer/src/properties.ts'
 import { moveSection } from '../src/renderer/src/outline.ts'
 import { countCharacters, countWords } from '../src/renderer/src/wordCount.ts'
 import { extractReplacement, fillComposerTemplate, mergeInto } from '../src/renderer/src/composerLogic.ts'
@@ -73,4 +74,45 @@ test('note composer', () => {
   assert.equal(mergeInto(target, source, 'prepend', '', vars), `${merged}Source\n\nTarget\n`)
   assert.equal(mergeInto('', 'Only', 'append', '', vars), 'Only\n')
   assert.equal(extractReplacement('embed', 'N'), '![[N]]')
+})
+
+test('bulk wrangler: addTag, deleteTag, bulkSetProperty, replacePropertyValue', () => {
+  // deleteTag removes inline, nested and frontmatter tags without touching code or prefix-similar tags
+  const src = '---\ntags: [Work, work/meetings, home]\ntitle: x\n---\n#work hello #work/sub #workshop\n`#work` #work #work\n```\n#work\n```'
+  assert.equal(
+    deleteTag(src, 'work'),
+    '---\ntags: [home]\ntitle: x\n---\nhello #workshop\n`#work`\n```\n#work\n```',
+  )
+  assert.equal(deleteTag('---\ntags: [only]\n---\nBody', 'only'), 'Body')
+
+  // addTag creates frontmatter when missing, appends without duplicates (case-insensitive)
+  assert.equal(addTag('Plain body', '#Project/v1'), '---\ntags:\n  - Project/v1\n---\nPlain body')
+  assert.equal(addTag('---\ntags: [work]\n---\nBody', 'WORK'), '---\ntags: [work]\n---\nBody')
+  assert.equal(addTag('---\ntags: [work]\n---\nBody', 'urgent'), '---\ntags: [work, urgent]\n---\nBody')
+
+  // bulkSetProperty: overwrite vs missing mode
+  assert.equal(bulkSetProperty('---\nstatus: draft\n---\nBody', 'status', 'done', 'missing'), '---\nstatus: draft\n---\nBody')
+  assert.equal(bulkSetProperty('---\nstatus: draft\n---\nBody', 'status', 'done', 'overwrite'), '---\nstatus: done\n---\nBody')
+  assert.equal(bulkSetProperty('Body', 'priority', parseWranglerValue('2'), 'missing'), '---\npriority: 2\n---\nBody')
+
+  // replacePropertyValue: scalar and list values (with deduplication & removal)
+  assert.equal(replacePropertyValue('---\nstatus: draft\n---\nBody', 'status', 'draft', 'done'), '---\nstatus: done\n---\nBody')
+  assert.equal(replacePropertyValue('---\nstatus: draft\n---\nBody', 'status', 'other', 'done'), '---\nstatus: draft\n---\nBody')
+  assert.equal(replacePropertyValue('---\nstatus: draft\n---\nBody', 'status', 'draft', null), 'Body')
+  assert.equal(replacePropertyValue('---\nlabels: [a, b]\n---\nBody', 'labels', 'a', 'b'), '---\nlabels: [b]\n---\nBody')
+  assert.equal(replacePropertyValue('---\nlabels: [a, b]\n---\nBody', 'labels', 'a', null), '---\nlabels: [b]\n---\nBody')
+})
+
+test('custom property date format and nested YAML map helpers', () => {
+  assert.equal(formatPropertyDate('2026-12-07', 'date', 'DD.MM.YYYY'), '07.12.2026')
+  assert.equal(formatPropertyDate('2026-12-07', 'date', 'YYYY/MM/DD'), '2026/12/07')
+  assert.equal(formatPropertyDate('2026-12-07T09:30', 'datetime', 'DD.MM.YYYY'), '07.12.2026 09:30')
+  assert.equal(formatPropertyDate('2026-12-07T09:30', 'datetime', 'YYYY-MM-DD HH:mm'), '2026-12-07 09:30')
+  assert.equal(formatPropertyDate('not-a-date', 'date', 'DD.MM.YYYY'), 'not-a-date')
+
+  const orig = { name: 'Alice', role: 'Editor', active: true }
+  assert.deepEqual(Object.keys(renameNestedKey(orig, 'name', 'fullName')!), ['fullName', 'role', 'active'])
+  assert.equal(renameNestedKey(orig, 'name', 'role'), null) // duplicate refused
+  assert.equal(renameNestedKey(orig, 'name', '  '), null) // empty refused
+  assert.deepEqual(deleteNestedKey(orig, 'role'), { name: 'Alice', active: true })
 })

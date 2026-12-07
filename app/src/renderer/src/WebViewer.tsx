@@ -5,7 +5,7 @@ import TurndownService from 'turndown'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { Icon } from './Icon'
 import { renderMarkdown } from './markdown'
-import { isAndroid } from './mobile'
+import { isNonDesktop } from './mobile'
 import './settings.css'
 import { tx } from './i18n.ts'
 
@@ -145,7 +145,7 @@ function MobileWebViewer({ url, onSave, onTitle, onBookmark }: { url: string; on
 
 /** `onSave(title, markdown)` creates the note in the vault (the app decides the folder and opens it). */
 export function WebViewer(props: { url: string; onSave: (title: string, markdown: string) => void; onTitle?: () => void; onBookmark?: (url: string, title: string) => void }) {
-  if (isAndroid()) return <MobileWebViewer {...props} />
+  if (isNonDesktop()) return <MobileWebViewer {...props} />
   return <DesktopWebViewer {...props} />
 }
 
