@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite --port 5173",
     "build": "vite build",
+    "deploy": "vite build && wrangler deploy",
     "preview": "vite preview --port 4173",
     "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit"

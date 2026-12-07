@@ -2,6 +2,13 @@
 // Requests still need "Authorization": CORS only lets allowed app origins read the answer, and no cookies are
 // shared cross-origin. Checking Origin on WebSocket upgrades also blocks Cross-Site WebSocket Hijacking (CSWSH). Pure (tested).
 
+declare global {
+  interface Env {
+    /** A secret (`wrangler secret put WEB_APP_ORIGIN`), so `wrangler types` doesn't list it and deploys don't overwrite it. */
+    WEB_APP_ORIGIN?: string
+  }
+}
+
 /** Built-in Capacitor WebView origins on Android (https by default, http with androidScheme 'http'). */
 export const APP_ORIGINS = new Set(['https://localhost', 'http://localhost'])
 
