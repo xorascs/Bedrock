@@ -11,8 +11,8 @@ export interface Store {
   timezone: string
   files(): FileRow[]
   text(id: string): string
-  blob(hash: string): Uint8Array | null
-  blobSizes(): Map<string, number>
+  blob(hash: string): Promise<ReadableStream | Uint8Array | null> | ReadableStream | Uint8Array | null
+  blobSizes(): Promise<Map<string, number>> | Map<string, number>
   settings(): Record<string, unknown>
   /** Every note's path and text; the vault object keeps it until something changes. */
   notes(): { path: string; text: string }[]
@@ -48,8 +48,8 @@ const writable = (store: Store) => {
 }
 const notes = (store: Store) => store.notes()
 
-export function listFiles(store: Store, folder = '') {
-  const sizes = store.blobSizes()
+export async function listFiles(store: Store, folder = '') {
+  const sizes = await store.blobSizes()
   const prefix = folder.replace(/^\/+|\/+$/g, '')
   return store
     .files()
@@ -128,13 +128,13 @@ export async function handleApi(req: Request, endpoint: string, store: Store): P
   try {
     switch (route) {
       case 'GET files':
-        return json(listFiles(store, url.searchParams.get('folder') ?? ''))
+        return json(await listFiles(store, url.searchParams.get('folder') ?? ''))
       case 'GET file': {
         const f = mustFind(store, path)
         if (!f.hash) return new Response(store.text(f.id), { headers: { 'Content-Type': kindOf(path) === 'canvas' ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8' } })
-        const bytes = store.blob(f.hash)
+        const bytes = await store.blob(f.hash)
         if (!bytes) throw new ApiError(404, 'Вложение ещё не загружено на сервер')
-        return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': 'application/octet-stream' } })
+        return new Response(bytes as BodyInit, { headers: { 'Content-Type': 'application/octet-stream' } })
       }
       case 'PUT file':
       case 'POST append':
@@ -174,7 +174,7 @@ const TOOLS = [
   { name: 'delete_file', description: 'Удалить файл в общую корзину (его можно восстановить в приложении).', inputSchema: { type: 'object', properties: { path: str('Путь файла') }, required: ['path'] } },
 ]
 
-function callTool(store: Store, name: string, a: Record<string, unknown>): string {
+async function callTool(store: Store, name: string, a: Record<string, unknown>): Promise<string> {
   const s = (key: string) => {
     if (typeof a[key] !== 'string') throw new ApiError(400, `Нужен параметр ${key}`)
     return a[key] as string
@@ -182,7 +182,7 @@ function callTool(store: Store, name: string, a: Record<string, unknown>): strin
   const out = (v: unknown) => JSON.stringify(v, null, 2)
   switch (name) {
     case 'list_files':
-      return out(listFiles(store, typeof a.folder === 'string' ? a.folder : ''))
+      return out(await listFiles(store, typeof a.folder === 'string' ? a.folder : ''))
     case 'read_file':
       return readText(store, s('path'))
     case 'write_file':
@@ -225,7 +225,7 @@ export async function handleMcp(req: Request, store: Store): Promise<Response> {
       return reply({ tools: TOOLS })
     case 'tools/call':
       try {
-        const text = callTool(store, String(p.name), (p.arguments ?? {}) as Record<string, unknown>)
+        const text = await callTool(store, String(p.name), (p.arguments ?? {}) as Record<string, unknown>)
         return reply({ content: [{ type: 'text', text }] })
       } catch (e) {
         if (!(e instanceof ApiError)) throw e

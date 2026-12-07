@@ -15,7 +15,7 @@ import {
 } from '../../shared/protocol.ts'
 import { handleApi, handleMcp, type Store } from './api.ts'
 import { type AdminUser, authenticate, type DynamicUser, staticGoogleUsers, validateAdminUser } from './auth.ts'
-import { deadBlobHashes } from './blobs.ts'
+import { blobHashFromKey, blobKey, deadBlobHashes, historyKey, mergeHistory, type HistoryEntry } from './blobs.ts'
 import { isAllowedSocketOrigin, preflight, withCors } from './cors.ts'
 import { pathError, stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
@@ -43,24 +43,85 @@ function mapJson(doc: Y.Doc, name: string): Record<string, unknown> {
 }
 
 // Version history: per file, the last few "changes". A change is one person's edits in a row: it ends when
-// someone else edits the file or after a pause. Stored as the text before and after, so clients show a diff.
-const HISTORY_KEEP = 5
+// someone else edits the file or after a pause. Stored in R2 as JSON (with legacy SQLite fallback).
+const HISTORY_KEEP = 20
 const CHANGE_GAP_MS = 2 * 60_000
-const HISTORY_WRITE_MS = 60_000 // the open change is saved at most this often (Free plan row writes)
-const HISTORY_MAX_CHARS = 700_000 // before + after must fit one SQLite row (2 MB)
+const HISTORY_WRITE_MS = 60_000 // the open change is saved at most this often
+const HISTORY_MAX_CHARS = 5_000_000
 type Change = { seq: number; author: string; started: number; ended: number; before: string; written: number }
 
 /** A document as its file reads: a note's text, or a canvas as Obsidian's JSON. */
 const contentOf = (doc: Y.Doc) => (doc.share.has('nodes') || doc.share.has('edges') ? canvasToJson(doc) : doc.getText('text').toString())
 
-// Attachments (images, PDF, audio, video) are stored by the SHA-256 of their bytes, in 1 MB rows (SQLite rows max out at 2 MB).
-// shortcut: kept in the vault object's SQLite because R2 is not enabled on the account; move to R2 if the vault outgrows
-// the Free plan's Durable Object storage.
+// Attachments (images, PDF, audio, video) are stored in Cloudflare R2 by their SHA-256 (`<vault>/blobs/<sha256>`),
+// with lazy fallback + migration from legacy DO SQLite `blob_chunks`.
 const MAX_BLOB = 50 * 1024 * 1024
 const CHUNK = 1024 * 1024
 const HASH = /^[0-9a-f]{64}$/
 const BLOB_GRACE_MS = 60 * 60_000 // never prune a freshly uploaded blob while its meta entry may still be in flight
 const BLOB_GC_MS = 60 * 60_000 // throttle GC during active editing (always runs when the last client disconnects)
+const BLOB_CACHE_CONTROL = 'private, max-age=31536000, immutable'
+
+/** Handles GET / HEAD / PUT /v/<vault>/blob/<sha256> directly against R2 without waking the Durable Object. Returns null on R2 miss so legacy SQLite fallback can run. */
+async function handleR2Blob(req: Request, r2: R2Bucket, vault: string, hash: string, readOnly: boolean): Promise<Response | null> {
+  if (!HASH.test(hash)) return new Response('Bad hash', { status: 400 })
+  const key = blobKey(vault, hash)
+  if (req.method === 'HEAD') {
+    const obj = await r2.head(key)
+    if (!obj) return null
+    return new Response(null, { status: 200, headers: { 'Content-Length': String(obj.size), 'Cache-Control': BLOB_CACHE_CONTROL } })
+  }
+  if (req.method === 'GET') {
+    const obj = await r2.get(key)
+    if (!obj) return null
+    return new Response(obj.body, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(obj.size), 'Cache-Control': BLOB_CACHE_CONTROL } })
+  }
+  if (req.method === 'PUT') {
+    if (readOnly) {
+      await req.arrayBuffer().catch(() => null)
+      return new Response('Read-only', { status: 403 })
+    }
+    const existing = await r2.head(key)
+    const now = Date.now()
+    if (existing) {
+      const created = Number(existing.customMetadata?.created) || existing.uploaded.getTime()
+      if (now - created <= BLOB_GRACE_MS / 2) {
+        await req.arrayBuffer().catch(() => null) // drain before answering so the connection stays healthy
+        return new Response(null, { status: 200 })
+      }
+    }
+    const rawLen = req.headers.get('Content-Length')
+    const meta = { sha256: hash, httpMetadata: { contentType: 'application/octet-stream' }, customMetadata: { created: String(now) } }
+    if (rawLen !== null) {
+      const len = Number(rawLen)
+      if (!Number.isInteger(len) || len <= 0 || len > MAX_BLOB) {
+        await req.arrayBuffer().catch(() => null)
+        return new Response(len > MAX_BLOB ? 'Too large' : 'Bad size', { status: 413 })
+      }
+      if (req.body) {
+        const fixed = new FixedLengthStream(len)
+        const pump = req.body.pipeTo(fixed.writable).catch(() => {})
+        try {
+          await r2.put(key, fixed.readable, meta)
+        } catch {
+          await pump
+          return new Response('Bad hash', { status: 400 })
+        }
+        await pump
+        return new Response(null, { status: existing ? 200 : 201 })
+      }
+    }
+    const bytes = new Uint8Array(await req.arrayBuffer())
+    if (!bytes.length || bytes.length > MAX_BLOB) return new Response('Bad size', { status: 413 })
+    try {
+      await r2.put(key, bytes, meta)
+    } catch {
+      return new Response('Bad hash', { status: 400 })
+    }
+    return new Response(null, { status: existing ? 200 : 201 })
+  }
+  return new Response('Method not allowed', { status: 405 })
+}
 
 export default {
   async fetch(req, env, ctx): Promise<Response> {
@@ -73,7 +134,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const headers = new Headers(req.headers)
   headers.delete('X-User') // the object trusts these: only set here, after authentication
   headers.delete('X-Role')
-  const toVault = (vault: string) => env.VAULT.get(env.VAULT.idFromName(vault)).fetch(new Request(req, { headers }))
+  headers.delete('X-Vault')
+  const toVault = (vault: string) => {
+    const h = new Headers(headers)
+    h.set('X-Vault', vault)
+    return env.VAULT.get(env.VAULT.idFromName(vault)).fetch(new Request(req, { headers: h }))
+  }
   const adminStub = () => env.VAULT.get(env.VAULT.idFromName(':admin')) // ':' cannot match [\w-] vault routes
   const lookupUser = async (email: string): Promise<DynamicUser | null> => {
     const res = await adminStub().fetch(`https://admin/_admin/lookup?email=${encodeURIComponent(email)}`)
@@ -151,6 +217,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (!route[2] && !route[3] && !route[4] && !route[6] && !route[7] && !isWsUpgrade) return new Response('Expected WebSocket', { status: 426 })
   const who = await authenticate(req, env, 'USER_', vault, lookupUser)
   if (!who) return new Response('Unauthorized', { status: 401 })
+  // Direct R2 blob path: serves/uploads attachments without waking the Durable Object (falls through to DO only on R2 miss for legacy SQLite migration).
+  if (route[2] && env.R2) {
+    const r2Res = await handleR2Blob(req, env.R2, vault, route[2], who.readOnly)
+    if (r2Res) return r2Res
+  }
   headers.set('X-User', who.name)
   if (who.readOnly) headers.set('X-Role', 'ro')
   return toVault(vault)
@@ -178,6 +249,10 @@ export class Vault extends DurableObject<Env> {
   private usedTickets = new Map<string, number>()
   /** Notes' paths and texts for the REST API / MCP (search, tags, backlinks); dropped on any change, like the site. */
   private notesCache: { path: string; text: string }[] | null = null
+  /** Vault route name used as R2 key prefix (`<vault>/blobs/...`, `<vault>/history/...`), persisted in DO storage. */
+  private vaultName: string | null = null
+  /** Serialises concurrent R2 history writes per document so rapid saves never clobber each other. */
+  private historyWrites = new Map<string, Promise<void>>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -189,15 +264,27 @@ export class Vault extends DurableObject<Env> {
     ctx.storage.sql.exec(
       'CREATE TABLE IF NOT EXISTS history (doc TEXT NOT NULL, seq INTEGER NOT NULL, author TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, PRIMARY KEY (doc, seq))',
     )
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS history_meta (doc TEXT PRIMARY KEY, seq INTEGER NOT NULL, updated INTEGER NOT NULL)')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blob_chunks (hash TEXT NOT NULL, i INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (hash, i))')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS allowed_users (email TEXT PRIMARY KEY, name TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 0, vaults TEXT NOT NULL DEFAULT \'\', added_at INTEGER NOT NULL DEFAULT 0)')
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // keepalive without waking up
+  }
+
+  private async getVaultName(): Promise<string | null> {
+    if (this.vaultName) return this.vaultName
+    this.vaultName = (await this.ctx.storage.get<string>('vaultName')) ?? null
+    return this.vaultName
   }
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
     if (path === '/_admin/lookup' || path === '/_admin/users') return this.adminRoute(req, url)
+    const xVault = req.headers.get('X-Vault')
+    if (xVault && this.vaultName !== xVault) {
+      this.vaultName = xVault
+      this.ctx.waitUntil(this.ctx.storage.put('vaultName', xVault))
+    }
     const site = path.match(/^\/site\/([\w-]{1,64})(\/.*)?$/)
     if (site) return serveSite(req, site[2] ?? '', this.site(site[1]), (h) => this.readBlob(h), () => this.secret('siteSecret'))
     const api = path.match(/^\/(api|mcp)\/[\w-]{1,64}(?:\/(.+))?$/)
@@ -208,7 +295,7 @@ export class Vault extends DurableObject<Env> {
     const hash = path.match(/\/blob\/([0-9a-f]{64})$/)?.[1]
     if (hash) return ro && req.method === 'PUT' ? refuse() : this.blob(req, hash)
     const historyOf = path.match(/\/history\/([\w:-]{1,64})$/)?.[1]
-    if (historyOf) return Response.json(this.history(historyOf))
+    if (historyOf) return Response.json(await this.history(historyOf))
     if (path.endsWith('/create')) return ro ? refuse() : this.createOnce(req)
     if (path.endsWith('/append')) return ro ? refuse() : this.appendNote(req)
     const vault = path.match(/^\/v\/([\w-]{1,64})/)?.[1] ?? ''
@@ -280,16 +367,20 @@ export class Vault extends DurableObject<Env> {
     return new Response('Method not allowed', { status: 405 })
   }
 
-  /** GET / HEAD / PUT /v/<vault>/blob/<sha256>. Clients check the hash of what they download. */
+  /** Fallback blob handler: migrates legacy DO SQLite blobs to R2 on demand (or handles blobs when R2 is unbound). */
   private async blob(req: Request, hash: string): Promise<Response> {
     if (!HASH.test(hash)) return new Response('Bad hash', { status: 400 })
     const sql = this.ctx.storage.sql
-    const meta = sql.exec<{ size: number; chunks: number }>('SELECT size, chunks FROM blobs WHERE hash = ?', hash).toArray()[0]
-    if (req.method === 'HEAD') return new Response(null, { status: meta ? 200 : 404 })
+    const meta = sql.exec<{ size: number; chunks: number; created: number }>('SELECT size, chunks, created FROM blobs WHERE hash = ?', hash).toArray()[0]
+    if (req.method === 'HEAD') {
+      if (!meta) return new Response(null, { status: 404 })
+      if (this.env.R2) await this.migrateLegacyBlob(hash, meta.created)
+      return new Response(null, { status: 200, headers: { 'Content-Length': String(meta.size), 'Cache-Control': BLOB_CACHE_CONTROL } })
+    }
     if (req.method === 'GET') {
-      const out = meta && this.readBlob(hash)
+      const out = await this.readBlob(hash)
       if (!out) return new Response('Not found', { status: 404 })
-      return new Response(out as Uint8Array<ArrayBuffer>, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=31536000, immutable' } })
+      return new Response(out as BodyInit, { headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': BLOB_CACHE_CONTROL } })
     }
     if (req.method === 'PUT') {
       if (meta) {
@@ -311,9 +402,9 @@ export class Vault extends DurableObject<Env> {
     return new Response('Method not allowed', { status: 405 })
   }
 
-  private readBlob(hash: string): Uint8Array | null {
+  private readLegacyBlob(hash: string): { bytes: Uint8Array; created: number } | null {
     const sql = this.ctx.storage.sql
-    const meta = sql.exec<{ size: number }>('SELECT size FROM blobs WHERE hash = ?', hash).toArray()[0]
+    const meta = sql.exec<{ size: number; created: number }>('SELECT size, created FROM blobs WHERE hash = ?', hash).toArray()[0]
     if (!meta) return null
     const out = new Uint8Array(meta.size)
     let at = 0
@@ -321,7 +412,67 @@ export class Vault extends DurableObject<Env> {
       out.set(new Uint8Array(row.data), at)
       at += row.data.byteLength
     }
+    return { bytes: out, created: meta.created }
+  }
+
+  private async migrateLegacyBlob(hash: string, fallbackCreated?: number): Promise<Uint8Array | null> {
+    const legacy = this.readLegacyBlob(hash)
+    if (!legacy) return null
+    const vault = await this.getVaultName()
+    if (this.env.R2 && vault) {
+      try {
+        await this.env.R2.put(blobKey(vault, hash), legacy.bytes, {
+          sha256: hash,
+          httpMetadata: { contentType: 'application/octet-stream' },
+          customMetadata: { created: String(legacy.created || fallbackCreated || Date.now()) },
+        })
+        this.ctx.storage.transactionSync(() => {
+          this.ctx.storage.sql.exec('DELETE FROM blob_chunks WHERE hash = ?', hash)
+          this.ctx.storage.sql.exec('DELETE FROM blobs WHERE hash = ?', hash)
+        })
+      } catch {
+        // Keep legacy row intact if R2 put fails (e.g. corrupt historical bytes) so reads don't break
+      }
+    }
+    return legacy.bytes
+  }
+
+  private async readBlob(hash: string): Promise<ReadableStream | Uint8Array | null> {
+    const vault = await this.getVaultName()
+    if (this.env.R2 && vault) {
+      const obj = await this.env.R2.get(blobKey(vault, hash))
+      if (obj) return obj.body
+      return this.migrateLegacyBlob(hash)
+    }
+    return this.readLegacyBlob(hash)?.bytes ?? null
+  }
+
+  private async listR2Blobs(vault: string): Promise<{ hash: string; size: number; created: number }[]> {
+    if (!this.env.R2) return []
+    const out: { hash: string; size: number; created: number }[] = []
+    const prefix = `${vault}/blobs/`
+    let cursor: string | undefined
+    do {
+      const page = await this.env.R2.list({ prefix, cursor, include: ['customMetadata'] })
+      for (const obj of page.objects) {
+        const hash = blobHashFromKey(vault, obj.key)
+        if (!hash) continue
+        const created = Number(obj.customMetadata?.created) || obj.uploaded.getTime()
+        out.push({ hash, size: obj.size, created })
+      }
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
     return out
+  }
+
+  private async blobSizes(): Promise<Map<string, number>> {
+    const sizes = new Map<string, number>()
+    for (const r of this.ctx.storage.sql.exec<{ hash: string; size: number }>('SELECT hash, size FROM blobs')) sizes.set(r.hash, r.size)
+    const vault = await this.getVaultName()
+    if (this.env.R2 && vault) {
+      for (const b of await this.listR2Blobs(vault)) sizes.set(b.hash, b.size)
+    }
+    return sizes
   }
 
   /** The vault's public site, or null while publishing is off. Rebuilt after any change to the vault. */
@@ -330,12 +481,11 @@ export class Vault extends DurableObject<Env> {
     const settings = mapJson(meta, 'publish') as SiteSettings
     if (!settings.enabled) return null
     if (this.siteCache) return this.siteCache
-    const updated = new Map(
-      this.ctx.storage.sql
-        .exec<{ doc: string; t: number }>('SELECT doc, MAX(ended) AS t FROM history GROUP BY doc')
-        .toArray()
-        .map((r) => [r.doc, r.t]),
-    )
+    const updated = new Map<string, number>()
+    for (const r of this.ctx.storage.sql.exec<{ doc: string; t: number }>('SELECT doc, MAX(ended) AS t FROM history GROUP BY doc')) updated.set(r.doc, r.t)
+    for (const r of this.ctx.storage.sql.exec<{ doc: string; updated: number }>('SELECT doc, updated FROM history_meta')) {
+      updated.set(r.doc, Math.max(updated.get(r.doc) ?? 0, r.updated))
+    }
     const notes: SiteInput['notes'] = []
     const bases: NonNullable<SiteInput['bases']> = []
     const canvases: NonNullable<SiteInput['canvases']> = []
@@ -381,7 +531,6 @@ export class Vault extends DurableObject<Env> {
     const user = req.headers.get('X-User') ?? ''
     const meta = this.open(META)
     const files = meta.getMap<FileEntry>('files')
-    const sql = this.ctx.storage.sql
     return {
       user,
       readOnly: req.headers.get('X-Role') === 'ro',
@@ -389,7 +538,7 @@ export class Vault extends DurableObject<Env> {
       files: () => [...files].map(([id, f]) => ({ id, ...f })),
       text: (id) => this.textOf(id),
       blob: (hash) => this.readBlob(hash),
-      blobSizes: () => new Map(sql.exec<{ hash: string; size: number }>('SELECT hash, size FROM blobs').toArray().map((r) => [r.hash, r.size])),
+      blobSizes: () => this.blobSizes(),
       settings: () => mapJson(meta, 'settings'),
       notes: () =>
         (this.notesCache ??= [...files]
@@ -435,7 +584,7 @@ export class Vault extends DurableObject<Env> {
     } catch (e) {
       console.error('bad message', e)
     }
-    if (this.dirty.size && Date.now() - this.lastFlush > FLUSH_MS) this.flush()
+    if (this.dirty.size && Date.now() - this.lastFlush > FLUSH_MS) this.ctx.waitUntil(this.flush())
   }
 
   webSocketClose(ws: WebSocket) {
@@ -508,16 +657,53 @@ export class Vault extends DurableObject<Env> {
       return
     }
     if (open) this.saveChange(id, open, before) // someone else's change ends where this edit starts
-    const last = this.ctx.storage.sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM history WHERE doc = ?', id).toArray()[0]?.seq ?? 0
-    this.changes.set(id, { seq: Math.max(last, open?.seq ?? 0) + 1, author, started: now, ended: now, before, written: 0 })
+    const metaSeq = this.ctx.storage.sql.exec<{ seq: number }>('SELECT seq FROM history_meta WHERE doc = ?', id).toArray()[0]?.seq ?? 0
+    const legacySeq = this.ctx.storage.sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM history WHERE doc = ?', id).toArray()[0]?.seq ?? 0
+    this.changes.set(id, { seq: Math.max(metaSeq, legacySeq, open?.seq ?? 0) + 1, author, started: now, ended: now, before, written: 0 })
+  }
+
+  private legacyHistory(id: string): HistoryEntry[] {
+    return this.ctx.storage.sql
+      .exec<HistoryEntry>('SELECT seq, author, started, ended, before, after FROM history WHERE doc = ? ORDER BY seq DESC', id)
+      .toArray()
   }
 
   private saveChange(id: string, c: Change, after: string) {
     c.written = Date.now()
     if (c.before === after || c.before.length + after.length > HISTORY_MAX_CHARS) return
     const sql = this.ctx.storage.sql
-    sql.exec('INSERT OR REPLACE INTO history (doc, seq, author, started, ended, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)', id, c.seq, c.author, c.started, c.ended, c.before, after)
-    sql.exec('DELETE FROM history WHERE doc = ? AND seq <= ?', id, c.seq - HISTORY_KEEP)
+    const entry: HistoryEntry = { seq: c.seq, author: c.author, started: c.started, ended: c.ended, before: c.before, after }
+    sql.exec('INSERT OR REPLACE INTO history_meta (doc, seq, updated) VALUES (?, MAX(COALESCE((SELECT seq FROM history_meta WHERE doc = ?), 0), ?), ?)', id, id, c.seq, c.ended)
+    if (!this.env.R2) {
+      sql.exec('INSERT OR REPLACE INTO history (doc, seq, author, started, ended, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)', id, c.seq, c.author, c.started, c.ended, c.before, after)
+      sql.exec('DELETE FROM history WHERE doc = ? AND seq <= ?', id, c.seq - HISTORY_KEEP)
+      return
+    }
+    const prev = this.historyWrites.get(id) ?? Promise.resolve()
+    const next = prev
+      .catch(() => {})
+      .then(() => this.writeHistoryR2(id, entry))
+    this.historyWrites.set(id, next)
+    this.ctx.waitUntil(next.finally(() => this.historyWrites.get(id) === next && this.historyWrites.delete(id)))
+  }
+
+  private async writeHistoryR2(id: string, entry: HistoryEntry) {
+    const vault = await this.getVaultName()
+    if (!this.env.R2 || !vault) return
+    const key = historyKey(vault, id)
+    let existing: HistoryEntry[] = []
+    const obj = await this.env.R2.get(key)
+    if (obj) {
+      try {
+        const parsed = await obj.json()
+        if (Array.isArray(parsed)) existing = parsed as HistoryEntry[]
+      } catch {}
+    } else {
+      existing = this.legacyHistory(id)
+    }
+    const merged = mergeHistory(existing, entry, HISTORY_KEEP)
+    await this.env.R2.put(key, JSON.stringify(merged), { httpMetadata: { contentType: 'application/json; charset=utf-8' } })
+    this.ctx.storage.sql.exec('DELETE FROM history WHERE doc = ?', id)
   }
 
   /**
@@ -553,10 +739,23 @@ export class Vault extends DurableObject<Env> {
   }
 
   /** The file's last changes, newest first (the one in progress included). */
-  private history(id: string) {
-    const rows = this.ctx.storage.sql
-      .exec<{ seq: number; author: string; started: number; ended: number; before: string; after: string }>('SELECT seq, author, started, ended, before, after FROM history WHERE doc = ? ORDER BY seq DESC', id)
-      .toArray()
+  private async history(id: string): Promise<HistoryEntry[]> {
+    await this.historyWrites.get(id)?.catch(() => {})
+    let rows: HistoryEntry[] = []
+    const vault = await this.getVaultName()
+    if (this.env.R2 && vault) {
+      const obj = await this.env.R2.get(historyKey(vault, id))
+      if (obj) {
+        try {
+          const parsed = await obj.json()
+          if (Array.isArray(parsed)) rows = parsed as HistoryEntry[]
+        } catch {}
+      } else {
+        rows = this.legacyHistory(id)
+      }
+    } else {
+      rows = this.legacyHistory(id)
+    }
     const open = this.changes.get(id)
     const after = this.current(id)
     if (open && after !== undefined) {
@@ -568,7 +767,7 @@ export class Vault extends DurableObject<Env> {
 
   /** Store changes 5 s after they arrive: before the object can be evicted, in one write per changed doc. */
   async alarm() {
-    this.flush()
+    await this.flush()
   }
 
   private open(id: string): Y.Doc {
@@ -597,7 +796,7 @@ export class Vault extends DurableObject<Env> {
     return row ? new Uint8Array(row.state) : null
   }
 
-  private flush(all = false) {
+  private async flush(all = false) {
     const metaDirty = this.dirty.has(META)
     for (const id of this.dirty) {
       const doc = this.docs.get(id)
@@ -610,34 +809,44 @@ export class Vault extends DurableObject<Env> {
     this.dirty.clear()
     this.lastFlush = Date.now()
     this.flushPlanned = false
-    if (all || (metaDirty && this.lastFlush - this.lastBlobGc >= BLOB_GC_MS)) this.pruneBlobs()
+    if (this.historyWrites.size) await Promise.allSettled([...this.historyWrites.values()])
+    if (all || (metaDirty && this.lastFlush - this.lastBlobGc >= BLOB_GC_MS)) await this.pruneBlobs()
   }
 
-  /** Removes blobs no longer referenced by any active or trashed file once past the upload grace window. */
-  private pruneBlobs() {
+  /** Removes blobs no longer referenced by any active or trashed file once past the upload grace window (R2 + legacy SQLite). */
+  private async pruneBlobs() {
     const now = Date.now()
     this.lastBlobGc = now
     const sql = this.ctx.storage.sql
     const cutoff = now - BLOB_GRACE_MS
-    const candidates = sql.exec<{ hash: string; created: number }>('SELECT hash, created FROM blobs WHERE created <= ?', cutoff).toArray()
-    if (!candidates.length) return
+    const vault = await this.getVaultName()
+    const legacyCandidates = sql.exec<{ hash: string; created: number }>('SELECT hash, created FROM blobs WHERE created <= ?', cutoff).toArray()
+    const r2Candidates = this.env.R2 && vault ? (await this.listR2Blobs(vault)).filter((b) => b.created <= cutoff) : []
+    if (!legacyCandidates.length && !r2Candidates.length) return
     if (!this.docs.has(META) && !this.load(META)) return // never prune before META exists
     const meta = this.open(META)
     const refs = [...meta.getMap<FileEntry>('files').values(), ...meta.getMap<TrashEntry>('trash').values()]
-    const dead = deadBlobHashes(candidates, refs, cutoff)
-    if (!dead.length) return
-    this.ctx.storage.transactionSync(() => {
-      for (const hash of dead) {
-        sql.exec('DELETE FROM blob_chunks WHERE hash = ?', hash)
-        sql.exec('DELETE FROM blobs WHERE hash = ?', hash)
+    const deadLegacy = deadBlobHashes(legacyCandidates, refs, cutoff)
+    if (deadLegacy.length) {
+      this.ctx.storage.transactionSync(() => {
+        for (const hash of deadLegacy) {
+          sql.exec('DELETE FROM blob_chunks WHERE hash = ?', hash)
+          sql.exec('DELETE FROM blobs WHERE hash = ?', hash)
+        }
+      })
+    }
+    const deadR2 = deadBlobHashes(r2Candidates, refs, cutoff)
+    if (deadR2.length && this.env.R2 && vault) {
+      for (let i = 0; i < deadR2.length; i += 1000) {
+        await this.env.R2.delete(deadR2.slice(i, i + 1000).map((h) => blobKey(vault, h)))
       }
-    })
+    }
   }
 
   private disconnect(ws: WebSocket) {
     const att = ws.deserializeAttachment() as Attachment | null
     if (att?.awareness) this.broadcast(encodeAwareness(awarenessRemoval(att.awareness)), ws)
-    if (!this.ctx.getWebSockets().some((s) => s !== ws)) this.flush(true)
+    if (!this.ctx.getWebSockets().some((s) => s !== ws)) this.ctx.waitUntil(this.flush(true))
   }
 
   private broadcast(msg: Uint8Array, except?: WebSocket) {

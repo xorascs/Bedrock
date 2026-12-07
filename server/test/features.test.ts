@@ -144,8 +144,19 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     const pic = new Uint8Array([137, 80, 78, 71, 1, 2, 3])
     const other = new Uint8Array([9, 9, 9])
     for (const bytes of [pic, other]) assert.equal((await fetch(`${BASE}/v/feat/blob/${sha(bytes)}?user=alice`, { method: 'PUT', body: bytes })).status, 201)
+    // R2 verifies SHA-256 natively on upload: mismatched bytes for a new hash must be rejected with 400
+    assert.equal((await fetch(`${BASE}/v/feat/blob/${sha('mismatched-hash')}?user=alice`, { method: 'PUT', body: other })).status, 400)
+    const r2Get = await fetch(`${BASE}/v/feat/blob/${sha(pic)}?user=alice`)
+    assert.equal(r2Get.status, 200)
+    assert.equal(r2Get.headers.get('Content-Length'), String(pic.byteLength))
+    assert.equal(r2Get.headers.get('Cache-Control'), 'private, max-age=31536000, immutable')
+    assert.deepEqual(new Uint8Array(await r2Get.arrayBuffer()), pic)
     alice.files.set('pic', { path: 'pic.png', hash: sha(pic) })
     alice.files.set('other', { path: 'other.png', hash: sha(other) })
+    await sleep(400)
+    const filesWithBlobs = (await (await api('files')).json()) as { path: string; kind: string; size?: number }[]
+    assert.equal(filesWithBlobs.find((f) => f.path === 'pic.png')?.size, pic.byteLength)
+    assert.deepEqual(new Uint8Array(await (await api('file?path=pic.png')).arrayBuffer()), pic)
     assert.equal((await fetch(`${BASE}/site/feat/`)).status, 404) // publishing is off
     const publish = alice.meta.getMap('publish')
     alice.meta.transact(() => {

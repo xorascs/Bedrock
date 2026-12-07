@@ -787,7 +787,13 @@ function loginPage(site: Site, next: string, failed: boolean): Response {
  * Answers a request under the site (`rest`: the path after /site/<vault>). `site` is null when publishing is off.
  * `blob` reads an attachment's bytes; `secret` signs login cookies.
  */
-export async function serveSite(req: Request, rest: string, site: Site | null, blob: (hash: string) => Uint8Array | null, secret: () => Promise<string>): Promise<Response> {
+export async function serveSite(
+  req: Request,
+  rest: string,
+  site: Site | null,
+  blob: (hash: string) => Promise<ReadableStream | Uint8Array | null> | ReadableStream | Uint8Array | null,
+  secret: () => Promise<string>,
+): Promise<Response> {
   if (!site) return new Response('Not found', { status: 404 })
   const url = new URL(req.url)
   const s = site.settings
@@ -838,11 +844,11 @@ export async function serveSite(req: Request, rest: string, site: Site | null, b
   if (rest === '/rss.xml') return send(site.rss(url.origin), 'application/rss+xml; charset=utf-8')
   const hash = rest === '/publish.css' ? site.css : /^\/file\/([0-9a-f]{64})$/.exec(rest)?.[1]
   if (hash && (rest === '/publish.css' || site.files.has(hash))) {
-    const bytes = blob(hash)
+    const bytes = await blob(hash)
     if (!bytes) return new Response('Not found', { status: 404 })
     headers['Content-Security-Policy'] = 'sandbox' // an SVG opened directly must not run scripts on this origin
     if (!s.password && rest !== '/publish.css') headers['Cache-Control'] = 'public, max-age=31536000, immutable'
-    return send(bytes as Uint8Array<ArrayBuffer>, rest === '/publish.css' ? 'text/css; charset=utf-8' : site.mime(hash))
+    return send(bytes as BodyInit, rest === '/publish.css' ? 'text/css; charset=utf-8' : site.mime(hash))
   }
   let page: string | null = null
   try {

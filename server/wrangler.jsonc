@@ -6,6 +6,8 @@
   "durable_objects": {
     "bindings": [{ "name": "VAULT", "class_name": "Vault" }]
   },
+  // Free plan: 10 GB R2 storage (blobs + version history); hot Yjs docs and :admin stay in DO SQLite.
+  "r2_buckets": [{ "binding": "R2", "bucket_name": "bedrock-storage" }],
   // Free plan: only SQLite-backed Durable Objects.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vault"] }],
   "vars": {
