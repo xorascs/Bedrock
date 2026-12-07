@@ -1,6 +1,7 @@
 import { RotateCcw, X } from 'lucide'
 import { useEffect, useMemo, useState } from 'react'
 import { confirmDialog } from './ConfirmDialog'
+import { AvatarImg } from './Explorer'
 import { notify } from './notice'
 import { Icon } from './Icon'
 import { hunks, lineDiff } from './linediff'
@@ -82,7 +83,7 @@ export function HistoryDialog({ vault, id, onClose }: { vault: Vault; id: string
                 const s = stats(c)
                 return (
                   <li key={c.started} className={i === picked ? 'active' : undefined} onClick={() => setPicked(i)}>
-                    <span className="history-avatar" style={{ background: userStyle(c.author).color }}>{c.author.slice(0, 1).toUpperCase()}</span>
+                    <AvatarImg name={c.author} color={userStyle(c.author).color} picture={vault.avatarOf(c.author)} className="history-avatar" />
                     <span className="history-meta">
                       <b>{c.author}</b>
                       <span className="muted">{when(c.started)}{c.ended - c.started > 60_000 ? ` – ${when(c.ended)}` : ''}</span>

@@ -1,12 +1,14 @@
 // Several vaults: a switcher (popover) and «Управление хранилищами…» (add, rename the label, remove from the list).
 import { ChevronsUpDown, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import type { Config, VaultInfo } from '../../preload/index.ts'
+import type { AccountInfo, Config, VaultInfo } from '../../preload/index.ts'
 import { confirmDialog } from './ConfirmDialog'
 import { DEFAULT_SERVER } from './defaultServer'
+import { AvatarImg } from './Explorer'
 import { Icon } from './Icon'
 import { isAndroid, isNonDesktop, isWeb, useBackHandler } from './mobile'
 import { Scope } from './Settings'
+import { userStyle } from './vault'
 import './settings.css'
 import { tx } from './i18n.ts'
 
@@ -109,6 +111,7 @@ export function ManageVaults({ onClose }: { onClose: () => void }) {
 function AddVault({ onCancel }: { onCancel: () => void }) {
   const nonDesktop = isNonDesktop()
   const web = isWeb()
+  const [account, setAccount] = useState<AccountInfo['account']>(null)
   const [form, setForm] = useState<Config & { label: string }>({
     label: '',
     vaultPath: web ? 'Память браузера (IndexedDB)' : nonDesktop ? 'Память приложения' : '',
@@ -117,6 +120,18 @@ function AddVault({ onCancel }: { onCancel: () => void }) {
     userName: '',
     accessKey: '',
   })
+  useEffect(() => {
+    void Promise.all([window.bedrock.getAccount(), window.bedrock.getConfig()]).then(([acc, cfg]) => {
+      const a = acc?.account ?? null
+      setAccount(a)
+      const autoName = a ? (a.name || a.email) : (cfg?.userName ?? '')
+      setForm((prev) => ({
+        ...prev,
+        serverUrl: prev.serverUrl || cfg?.serverUrl || '',
+        userName: prev.userName || autoName,
+      }))
+    })
+  }, [])
   const [error, setError] = useState('')
   const field = (key: 'label' | 'vaultPath' | 'serverUrl' | 'vaultId' | 'userName' | 'accessKey') => ({
     value: form[key] ?? '',
@@ -128,7 +143,8 @@ function AddVault({ onCancel }: { onCancel: () => void }) {
   }
   const save = async (e: FormEvent) => {
     e.preventDefault()
-    setError((await window.bedrock.addVault(form)) ?? '')
+    const userName = form.userName.trim() || account?.name || account?.email || ''
+    setError((await window.bedrock.addVault({ ...form, userName })) ?? '')
   }
   return (
     <form className="vault-add" onSubmit={save}>
@@ -145,7 +161,14 @@ function AddVault({ onCancel }: { onCancel: () => void }) {
       )}
       <label>{tx("Сервер")}<input {...field('serverUrl')} required /></label>
       <label>{tx("Хранилище на сервере")}<input {...field('vaultId')} required /></label>
-      <label>{tx("Ваше имя")}<input {...field('userName')} required /></label>
+      {account ? (
+        <div className="account-chip">
+          <AvatarImg name={account.name || account.email} color={userStyle(account.name || account.email).color} picture={account.picture} className="history-avatar" />
+          <span><strong>{account.name || account.email}</strong> <small className="muted">({account.email})</small></span>
+        </div>
+      ) : (
+        <label>{tx("Ваше имя")}<input {...field('userName')} required /></label>
+      )}
       <label>{tx("Ключ доступа")}<input {...field('accessKey')} type="password" autoComplete="off" /></label>
       {error && <p className="error">{error}</p>}
       <div className="row">

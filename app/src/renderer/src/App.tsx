@@ -97,10 +97,10 @@ export function App() {
   const popout = mode.kind === 'popout' ? (mode.view as View) : undefined
   let screen: ReactNode = null
   if (config === undefined || !account) screen = null
-  else if (withKey || (!account.available && (!config || config.needsSignIn))) screen = <Setup initial={config} onCancel={account.available ? () => setWithKey(false) : undefined} />
+  else if (withKey || (!account.available && (!config || config.needsSignIn))) screen = <Setup initial={config} account={account.account} onCancel={account.available ? () => setWithKey(false) : undefined} />
   else if (!account.account && (!config || config.needsSignIn)) screen = <SignIn onKey={() => setWithKey(true)} />
   else if (!config) screen = <ChooseFolder account={account.account!} />
-  else screen = <Workspace config={config} popout={popout} />
+  else screen = <Workspace config={config} popout={popout} account={account.account} />
   return (
     <>
       <TitleBar subtitle={config && screen && !withKey ? config.vaultId : undefined} />
@@ -225,14 +225,14 @@ function TitleBar({ subtitle }: { subtitle?: string }) {
   )
 }
 
-function Setup({ initial, onCancel }: { initial: Config | null; onCancel?: () => void }) {
+function Setup({ initial, account, onCancel }: { initial: Config | null; account?: AccountInfo['account']; onCancel?: () => void }) {
   const nonDesktop = isNonDesktop()
   const web = isWeb()
   const [form, setForm] = useState<Config>(() => ({
     vaultPath: initial?.vaultPath ?? (web ? 'Память браузера (IndexedDB)' : nonDesktop ? 'Память приложения' : ''),
     serverUrl: initial?.serverUrl ?? DEFAULT_SERVER,
     vaultId: initial?.vaultId ?? 'main',
-    userName: initial?.userName ?? '',
+    userName: initial?.userName ?? account?.name ?? account?.email ?? '',
     accessKey: '',
   }))
   const [error, setError] = useState('')
@@ -318,7 +318,7 @@ const PENDING_URI = 'bedrock.pendingUri'
 
 type Workspaces = Record<string, { panes: unknown; sides: Sides; leftOpen: boolean; rightOpen: boolean; leftTab: string; rightTab: string }>
 
-function Workspace({ config, popout }: { config: Config; popout?: View }) {
+function Workspace({ config, popout, account }: { config: Config; popout?: View; account?: AccountInfo['account'] }) {
   const vault = useMemo(() => new Vault(config), [config])
   const onStarted = useRef<() => void>(() => {})
   const [, bumpTitles] = useReducer((n: number) => n + 1, 0) // a web page's title arrived: tab titles follow
@@ -326,11 +326,12 @@ function Workspace({ config, popout }: { config: Config; popout?: View }) {
   useEffect(() => {
     setStarted(false)
     void vault.start().then(() => {
+      if (account?.picture) vault.setUserPicture(account.picture)
       setStarted(true)
       onStarted.current()
     })
     return () => vault.stop()
-  }, [vault])
+  }, [vault, account?.picture])
   useObsidianTheme(started)
   useSyncExternalStore(vault.subscribe, () => vault.version)
   useSnippets(vault)

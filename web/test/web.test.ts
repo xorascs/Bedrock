@@ -271,9 +271,9 @@ test('web Google OAuth direct redirect: builds account-chooser URL and validates
   const makeJwt = (payload: Record<string, unknown>) => `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
   const sess = fakeStorage()
   sess.setItem('bedrock.web.oauthPending', JSON.stringify({ state: 'st-abc', nonce: 'nc-xyz' }))
-  const goodJwt = makeJwt({ email: 'ann@gmail.com', name: 'Ann', exp: 9_999_999_999, nonce: 'nc-xyz' })
+  const goodJwt = makeJwt({ email: 'ann@gmail.com', name: 'Ann', picture: 'https://lh3.googleusercontent.com/ann', exp: 9_999_999_999, nonce: 'nc-xyz' })
   const ok = consumeGoogleRedirectHash(`#state=st-abc&id_token=${goodJwt}`, sess)
-  assert.deepEqual(ok, { ok: true, token: goodJwt, claims: { email: 'ann@gmail.com', name: 'Ann', exp: 9_999_999_999_000 } })
+  assert.deepEqual(ok, { ok: true, token: goodJwt, claims: { email: 'ann@gmail.com', name: 'Ann', picture: 'https://lh3.googleusercontent.com/ann', exp: 9_999_999_999_000 } })
   assert.equal(sess.getItem('bedrock.web.oauthPending'), null, 'pending state cleared after use')
 
   // Wrong state or wrong nonce rejected

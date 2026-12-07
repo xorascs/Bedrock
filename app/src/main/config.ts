@@ -33,7 +33,14 @@ export function resolveUpdateFeed(
 }
 
 /** The Google session of this computer. `refresh` is sealed like access keys; `lastActive`: ms, for idle sign-out. */
-export type Account = { email: string; name: string; refresh: string; lastActive: number }
+export type Account = { email: string; name: string; picture?: string; refresh: string; lastActive: number }
+
+/** Allows only HTTPS avatar URLs (e.g. Google profile photos). */
+export function safeAvatarUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const url = v.trim()
+  return url.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(url) ? url : undefined
+}
 
 export type Stored = { vaults: StoredVault[]; active: string | null; prefs: Prefs; account: Account | null }
 
@@ -59,7 +66,10 @@ export function migrate(raw: unknown): Stored {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const prefs = cleanPrefs(obj.prefs, DEFAULT_PREFS)
   const a = obj.account && typeof obj.account === 'object' ? (obj.account as Record<string, unknown>) : null
-  const account = a && str(a.email) && str(a.refresh) ? { email: str(a.email), name: str(a.name), refresh: str(a.refresh), lastActive: Number(a.lastActive) || 0 } : null
+  const pic = a ? safeAvatarUrl(a.picture) : undefined
+  const account = a && str(a.email) && str(a.refresh)
+    ? { email: str(a.email), name: str(a.name), ...(pic ? { picture: pic } : {}), refresh: str(a.refresh), lastActive: Number(a.lastActive) || 0 }
+    : null
   if (typeof obj.vaultPath === 'string') {
     const v = vaultOf(obj, 'v1')
     return { vaults: v ? [v] : [], active: v ? v.id : null, prefs, account }

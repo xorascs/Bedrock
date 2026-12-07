@@ -5,7 +5,7 @@ export type { Prefs }
 /** `accessKey` is only sent when changing it; reading the config gives `hasAccessKey` instead. */
 export type Config = { vaultPath: string; serverUrl: string; vaultId: string; userName: string; accessKey?: string; hasAccessKey?: boolean; needsSignIn?: boolean; forgetKey?: boolean }
 /** The Google account of this computer; `available`: this build can sign in with Google. */
-export type AccountInfo = { available: boolean; account: { email: string; name: string } | null }
+export type AccountInfo = { available: boolean; account: { email: string; name: string; picture?: string } | null }
 export type AdminUser = { email: string; name: string; readOnly: boolean; vaults: string[]; source: 'secret' | 'panel' }
 /** A vault this computer knows (Manage vaults). `label` is the name shown in the switcher. */
 export type VaultInfo = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; hasAccessKey: boolean; active: boolean }

@@ -38,11 +38,13 @@ let refreshing: Promise<string | null> | null = null
 let initialized: Promise<void> | null = null
 
 /** A JWT's claims (the server verifies it; here only to know the account and when it expires). */
-export function jwtClaims(token: string): { email: string; name: string; exp: number } {
+export function jwtClaims(token: string): { email: string; name: string; picture?: string; exp: number } {
   const payload = token.split('.')[1] ?? '' // base64url; atob forgives the missing "=" padding
   const p = JSON.parse(new TextDecoder().decode(fromBase64(payload.replace(/-/g, '+').replace(/_/g, '/')))) as Record<string, unknown>
   const email = typeof p.email === 'string' ? p.email : ''
-  return { email, name: (typeof p.name === 'string' && p.name) || email.split('@')[0], exp: typeof p.exp === 'number' ? p.exp * 1000 : 0 }
+  const rawPic = typeof p.picture === 'string' ? p.picture.trim() : ''
+  const picture = rawPic.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(rawPic) ? rawPic : undefined
+  return { email, name: (typeof p.name === 'string' && p.name) || email.split('@')[0], ...(picture ? { picture } : {}), exp: typeof p.exp === 'number' ? p.exp * 1000 : 0 }
 }
 
 /** Signs in with Google; `silent`: with the account already chosen, without asking (to renew the ID token). */

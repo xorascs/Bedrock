@@ -139,8 +139,9 @@ test('CSS urls become absolute for the print page', () => {
 })
 
 test('Google account: kept only with an email and a sealed refresh token; idle sign-out after idleDays', async () => {
-  const a = { email: 'ann@gmail.com', name: 'Ann', refresh: 'enc:xyz', lastActive: 5 }
+  const a = { email: 'ann@gmail.com', name: 'Ann', picture: 'https://lh3.googleusercontent.com/a/photo', refresh: 'enc:xyz', lastActive: 5 }
   assert.deepEqual(migrate({ vaults: [], account: a }).account, a)
+  assert.equal(migrate({ vaults: [], account: { ...a, picture: 'javascript:alert(1)' } }).account?.picture, undefined)
   assert.equal(migrate({ vaults: [], account: { email: 'ann@gmail.com' } }).account, null)
   assert.equal(migrate(null).account, null)
   assert.equal(cleanPrefs({ idleDays: 7 }, DEFAULT_PREFS).idleDays, 7)
@@ -150,8 +151,8 @@ test('Google account: kept only with an email and a sealed refresh token; idle s
   assert.equal(idleExpired(0, 8 * day, 7), true)
   assert.equal(idleExpired(0, 6 * day, 7), false)
   assert.equal(idleExpired(0, 999 * day, 0), false) // 0: never
-  const jwt = ['x', Buffer.from(JSON.stringify({ email: 'bob@x.org', exp: 100 })).toString('base64url'), 'sig'].join('.')
-  assert.deepEqual(profileOf(jwt), { email: 'bob@x.org', name: 'bob', exp: 100_000 })
+  const jwt = ['x', Buffer.from(JSON.stringify({ email: 'bob@x.org', picture: 'https://lh3.googleusercontent.com/bob', exp: 100 })).toString('base64url'), 'sig'].join('.')
+  assert.deepEqual(profileOf(jwt), { email: 'bob@x.org', name: 'bob', picture: 'https://lh3.googleusercontent.com/bob', exp: 100_000 })
 })
 
 test('Google OAuth callback page: renders Frost-and-slate success/error UI and escapes untrusted input', async () => {

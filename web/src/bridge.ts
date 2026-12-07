@@ -62,7 +62,13 @@ export async function createWebBridge(): Promise<Api> {
       history.replaceState(null, '', location.pathname + location.search)
       if (authRes.ok) {
         secrets.setGoogleToken({ token: authRes.token, exp: authRes.claims.exp })
-        stored.account = { email: authRes.claims.email, name: authRes.claims.name, refresh: 'web-session', lastActive: Date.now() }
+        stored.account = {
+          email: authRes.claims.email,
+          name: authRes.claims.name,
+          ...(authRes.claims.picture ? { picture: authRes.claims.picture } : {}),
+          refresh: 'web-session',
+          lastActive: Date.now(),
+        }
         if (!activeVault() && DEFAULT_SERVER) {
           const v: StoredVault = { id: newVaultId(stored.vaults), label: 'main', vaultPath: WEB_FOLDER, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: authRes.claims.name || authRes.claims.email }
           stored.vaults.push(v)
@@ -149,7 +155,10 @@ export async function createWebBridge(): Promise<Api> {
     },
     pickFolder: async () => WEB_FOLDER,
 
-    getAccount: async () => ({ available: googleAvailable, account: stored.account ? { email: stored.account.email, name: stored.account.name } : null }),
+    getAccount: async () => ({
+      available: googleAvailable,
+      account: stored.account ? { email: stored.account.email, name: stored.account.name, ...(stored.account.picture ? { picture: stored.account.picture } : {}) } : null,
+    }),
     signIn: async () => {
       if (!googleAvailable) return 'Вход через Google не настроен в этой веб-сборке'
       try {

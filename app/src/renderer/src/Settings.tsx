@@ -10,9 +10,10 @@ import { notify } from './notice'
 import { restartObsidianBridge } from './obsidianSync'
 import { refreshObsidianThemes } from './obsidianTheme'
 import { conflicts, displayHotkey, getOverrides, hotkeyFromEvent, hotkeysOf, normalizeHotkey, setHotkeys, subscribeHotkeys } from './hotkeys'
+import { AvatarImg } from './Explorer'
 import { Icon } from './Icon'
 import { renameSnippet, setSnippetEnabled, snippetMap, useEnabledSnippets, useSnippetMap } from './snippets'
-import type { Vault } from './vault'
+import { userStyle, type Vault } from './vault'
 import './settings.css'
 import { tx } from './i18n.ts'
 
@@ -465,7 +466,18 @@ export function ServerSection({ vault }: { vault?: Vault } = {}) {
       <h3>{tx('Аккаунт')} <Scope /></h3>
       {account.account ? (
         <div className="setting">
-          <span>{tx('Вход через Google: ')}{account.account.email}</span>
+          <span className="account-chip">
+            <AvatarImg
+              name={account.account.name || account.account.email}
+              color={userStyle(account.account.name || account.account.email).color}
+              picture={account.account.picture}
+              className="history-avatar"
+            />
+            <span>
+              <strong>{account.account.name || account.account.email}</strong>{' '}
+              <small className="muted">{account.account.email}</small>
+            </span>
+          </span>
           <button className="secondary" onClick={() => void window.bedrock.signOut()}>{tx('Выйти')}</button>
         </div>
       ) : account.available ? (

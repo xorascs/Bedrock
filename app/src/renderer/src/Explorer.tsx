@@ -621,6 +621,26 @@ export function InlineInput({ value, onDone }: { value: string; onDone: (value: 
   )
 }
 
+/** Renders a Google profile photo when available, falling back smoothly to the colored initial. */
+export function AvatarImg({ name, color, picture, className = 'avatar' }: { name: string; color: string; picture?: string; className?: string }) {
+  const [broken, setBroken] = useState(false)
+  useEffect(() => setBroken(false), [picture])
+  const showPic = !!picture && !broken
+  return (
+    <span
+      className={`${className}${showPic ? ' has-pic' : ''}`}
+      style={showPic ? { borderColor: color } : { background: color }}
+      aria-hidden="true"
+    >
+      {showPic ? (
+        <img className="avatar-img" src={picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+      ) : (
+        name.slice(0, 1).toUpperCase()
+      )}
+    </span>
+  )
+}
+
 /** Colleagues online; with `onFollow`, a click on one follows them (their file and cursor). */
 export function Avatars({ peers, withNames, onFollow, following }: { peers: Peer[]; withNames?: boolean; onFollow?: (clientId: number) => void; following?: number | null }) {
   return (
@@ -628,12 +648,19 @@ export function Avatars({ peers, withNames, onFollow, following }: { peers: Peer
       {peers.map((p) => (
         <span
           key={p.clientId}
-          className={`avatar${onFollow ? ' clickable' : ''}${following === p.clientId ? ' following' : ''}`}
+          className={`avatar${withNames ? ' with-name' : ''}${p.picture && !withNames ? ' has-pic' : ''}${onFollow ? ' clickable' : ''}${following === p.clientId ? ' following' : ''}`}
           title={onFollow ? tx("{0} — щёлкните, чтобы следить", p.name) : p.name}
-          style={{ background: p.color }}
+          style={withNames ? { background: p.color } : p.picture ? { borderColor: p.color } : { background: p.color }}
           onClick={onFollow ? () => onFollow(p.clientId) : undefined}
         >
-          {withNames ? p.name : p.name.slice(0, 1).toUpperCase()}
+          {withNames ? (
+            <>
+              {p.picture && <AvatarImg name={p.name} color={p.color} picture={p.picture} className="avatar-mini" />}
+              <span>{p.name}</span>
+            </>
+          ) : (
+            <AvatarImg name={p.name} color={p.color} picture={p.picture} className="avatar-inner" />
+          )}
         </span>
       ))}
     </span>

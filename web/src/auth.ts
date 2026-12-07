@@ -91,7 +91,7 @@ export function createSessionSecrets(storage?: Storage): AuthSession {
   }
 }
 
-export function jwtClaims(token: string): { email: string; name: string; exp: number; nonce?: string } {
+export function jwtClaims(token: string): { email: string; name: string; picture?: string; exp: number; nonce?: string } {
   const payload = token.split('.')[1] ?? ''
   const pad = payload.replace(/-/g, '+').replace(/_/g, '/')
   const bin = atob(pad)
@@ -99,9 +99,12 @@ export function jwtClaims(token: string): { email: string; name: string; exp: nu
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
   const p = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
   const email = typeof p.email === 'string' ? p.email : ''
+  const rawPic = typeof p.picture === 'string' ? p.picture.trim() : ''
+  const picture = rawPic.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(rawPic) ? rawPic : undefined
   return {
     email,
     name: (typeof p.name === 'string' && p.name) || email.split('@')[0],
+    ...(picture ? { picture } : {}),
     exp: typeof p.exp === 'number' ? p.exp * 1000 : 0,
     ...(typeof p.nonce === 'string' ? { nonce: p.nonce } : {}),
   }
@@ -134,7 +137,7 @@ export function startGoogleRedirectSignIn(): void {
 }
 
 export type RedirectAuthResult =
-  | { ok: true; token: string; claims: { email: string; name: string; exp: number } }
+  | { ok: true; token: string; claims: { email: string; name: string; picture?: string; exp: number } }
   | { ok: false; error: string }
 
 /** Parses and validates `#id_token=...&state=...` returned from Google after redirect (pure when `storage` is passed). */
@@ -157,7 +160,11 @@ export function consumeGoogleRedirectHash(hash: string, storage?: Storage): Redi
     if (!pending.state || state !== pending.state || !pending.nonce || claims.nonce !== pending.nonce || !claims.email) {
       return { ok: false, error: 'Не удалось подтвердить вход через Google' }
     }
-    return { ok: true, token, claims: { email: claims.email, name: claims.name, exp: claims.exp } }
+    return {
+      ok: true,
+      token,
+      claims: { email: claims.email, name: claims.name, ...(claims.picture ? { picture: claims.picture } : {}), exp: claims.exp },
+    }
   } catch {
     return { ok: false, error: 'Не удалось разобрать ответ Google' }
   }

@@ -213,6 +213,11 @@ async function bearer(): Promise<string | null> {
       const token = openKey(account.refresh)
       if (!token) throw Object.assign(new Error('no refresh token'), { code: 'invalid_grant' })
       idToken = await google.refresh(token)
+      const prof = google.profileOf(idToken.idToken)
+      if (prof.picture && stored.account && stored.account.picture !== prof.picture) {
+        stored.account.picture = prof.picture
+        void saveStored()
+      }
       return idToken.idToken
     } catch (e) {
       if ((e as { code?: string }).code === 'invalid_grant') await signOut(true) // revoked, or the 7-day limit of a "Testing" Google app
@@ -294,15 +299,18 @@ ipcMain.handle('config:get', (e) => {
 })
 
 /** The Google account signed in on this computer, and whether this build can sign in with Google at all. */
-ipcMain.handle('account:get', () => ({ available: google.googleConfigured, account: stored.account ? { email: stored.account.email, name: stored.account.name } : null }))
+ipcMain.handle('account:get', () => ({
+  available: google.googleConfigured,
+  account: stored.account ? { email: stored.account.email, name: stored.account.name, ...(stored.account.picture ? { picture: stored.account.picture } : {}) } : null,
+}))
 /** Resolves to an error message, or null when signed in. */
 ipcMain.handle('account:sign-in', async () => {
   if (!google.googleConfigured) return 'Вход через Google не настроен в этой сборке'
   try {
     const tokens = await google.signIn((url) => void shell.openExternal(url), { lang: stored.prefs.lang, theme: windowTheme })
     if (!tokens.refreshToken) return 'Google не выдал постоянный вход; попробуйте ещё раз'
-    const { email, name } = google.profileOf(tokens.idToken)
-    stored.account = { email, name, refresh: sealKey(tokens.refreshToken), lastActive: Date.now() }
+    const { email, name, picture } = google.profileOf(tokens.idToken)
+    stored.account = { email, name, ...(picture ? { picture } : {}), refresh: sealKey(tokens.refreshToken), lastActive: Date.now() }
     idToken = tokens
     await saveStored()
     // The browser has the focus now: reload immediately, then bring Bedrock back once the ~1.1s entrance lands.

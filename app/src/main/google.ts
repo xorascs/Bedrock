@@ -14,7 +14,7 @@ const CLIENT_SECRET = import.meta.env?.MAIN_VITE_GOOGLE_CLIENT_SECRET ?? '' // e
 export const googleConfigured = !!CLIENT_ID
 
 export type Tokens = { idToken: string; refreshToken?: string; expires: number }
-export type Profile = { email: string; name: string }
+export type Profile = { email: string; name: string; picture?: string }
 
 const b64url = (b: Buffer) => b.toString('base64url')
 
@@ -22,7 +22,14 @@ const b64url = (b: Buffer) => b.toString('base64url')
 export function profileOf(idToken: string): Profile & { exp: number } {
   const p = JSON.parse(Buffer.from(idToken.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>
   const email = typeof p.email === 'string' ? p.email : ''
-  return { email, name: (typeof p.name === 'string' && p.name) || email.split('@')[0], exp: typeof p.exp === 'number' ? p.exp * 1000 : 0 }
+  const rawPic = typeof p.picture === 'string' ? p.picture.trim() : ''
+  const picture = rawPic.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(rawPic) ? rawPic : undefined
+  return {
+    email,
+    name: (typeof p.name === 'string' && p.name) || email.split('@')[0],
+    ...(picture ? { picture } : {}),
+    exp: typeof p.exp === 'number' ? p.exp * 1000 : 0,
+  }
 }
 
 async function tokenRequest(body: Record<string, string>): Promise<Tokens> {

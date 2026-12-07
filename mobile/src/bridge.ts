@@ -113,13 +113,16 @@ export async function createBridge(): Promise<Api> {
     },
     pickFolder: async () => APP_FOLDER,
 
-    getAccount: async () => ({ available: net.googleAvailable, account: stored.account ? { email: stored.account.email, name: stored.account.name } : null }),
+    getAccount: async () => ({
+      available: net.googleAvailable,
+      account: stored.account ? { email: stored.account.email, name: stored.account.name, ...(stored.account.picture ? { picture: stored.account.picture } : {}) } : null,
+    }),
     signIn: async () => {
       if (!net.googleAvailable) return 'Вход через Google не настроен в этой сборке'
       try {
-        const { email, name } = net.jwtClaims(await net.googleSignIn(false))
+        const { email, name, picture } = net.jwtClaims(await net.googleSignIn(false))
         // the refresh token stays with Google Play services; any non-empty value, or migrate() drops the account
-        stored.account = { email, name, refresh: 'google-play', lastActive: Date.now() }
+        stored.account = { email, name, ...(picture ? { picture } : {}), refresh: 'google-play', lastActive: Date.now() }
         // On Android storage is always app-private: auto-create the vault on first sign-in instead of asking for a folder.
         if (!activeVault() && DEFAULT_SERVER) {
           const v: StoredVault = { id: newVaultId(stored.vaults), label: 'main', vaultPath: APP_FOLDER, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: name || email }

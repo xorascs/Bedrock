@@ -7,6 +7,7 @@ import type { AppCtx, Command, SidePanel } from './appContext'
 import { commentUi, startComment, subscribeCommentUi, updateCommentUi } from './collabEditor'
 import { addThread, type Placed, removeReply, removeThread, reply, setResolved, threads } from './comments'
 import { confirmDialog } from './ConfirmDialog'
+import { AvatarImg } from './Explorer'
 import { stopFollow, useFollow } from './follow'
 import { Icon } from './Icon'
 import { filterPeople, knownPeople, mentionItems, mentionText, type Person, setMentionOpener, setUnread, subscribeUnread, typedMention, unread } from './mentions'
@@ -76,6 +77,7 @@ function Threads({ ctx, doc }: { ctx: AppCtx; doc: Y.Doc }) {
           <MentionInput
             autoFocus
             people={people}
+            avatarOf={(name) => ctx.vault.avatarOf(name)}
             placeholder={tx("Комментарий… (@ — упомянуть, Enter — отправить)")}
             onSubmit={(text) => {
               const id = addThread(doc, draft, { author: me, color }, text)
@@ -100,7 +102,7 @@ function Threads({ ctx, doc }: { ctx: AppCtx; doc: Y.Doc }) {
           ))}
           {canEdit && (
             <div className="comment-actions" onClick={(e) => e.stopPropagation()}>
-              {!t.resolved && <MentionInput people={people} placeholder={tx("Ответить…")} onSubmit={(text) => reply(doc, t.id, me, text)} />}
+              {!t.resolved && <MentionInput people={people} avatarOf={(name) => ctx.vault.avatarOf(name)} placeholder={tx("Ответить…")} onSubmit={(text) => reply(doc, t.id, me, text)} />}
               <button onClick={() => setResolved(doc, t.id, !t.resolved)}>{t.resolved ? tx('Открыть снова') : tx('Решено')}</button>
               {t.author === me && (
                 <button
@@ -140,7 +142,7 @@ function Post({ author, color, at, text, onDelete }: { author: string; color: st
 }
 
 /** A text box that offers people after `@`. Enter sends (Shift+Enter: new line), Esc cancels. */
-function MentionInput({ people, placeholder, autoFocus, onSubmit, onCancel }: { people: Person[]; placeholder: string; autoFocus?: boolean; onSubmit: (text: string) => void; onCancel?: () => void }) {
+function MentionInput({ people, avatarOf, placeholder, autoFocus, onSubmit, onCancel }: { people: Person[]; avatarOf?: (name: string) => string | undefined; placeholder: string; autoFocus?: boolean; onSubmit: (text: string) => void; onCancel?: () => void }) {
   const [text, setText] = useState('')
   const [caret, setCaret] = useState(0)
   const box = useRef<HTMLTextAreaElement>(null)
@@ -176,7 +178,7 @@ function MentionInput({ people, placeholder, autoFocus, onSubmit, onCancel }: { 
         <div className="mention-options">
           {options.map((p) => (
             <div key={p.name} onMouseDown={(e) => (e.preventDefault(), pick(p))}>
-              <span className="avatar" style={{ background: p.color }}>{p.name.slice(0, 1).toUpperCase()}</span> {p.name}
+              <AvatarImg name={p.name} color={p.color} picture={avatarOf?.(p.name)} /> {p.name}
             </div>
           ))}
         </div>
@@ -229,7 +231,11 @@ export function FollowIndicator({ ctx }: { ctx: AppCtx }) {
   if (!peer) return null
   return (
     <button className="follow-indicator" title={tx("Перестать следить (Esc)")} onClick={stopFollow}>
-      <span className="follow-dot" style={{ background: peer.color }} />
+      {peer.picture ? (
+        <AvatarImg name={peer.name} color={peer.color} picture={peer.picture} className="avatar-mini" />
+      ) : (
+        <span className="follow-dot" style={{ background: peer.color }} />
+      )}
       {tx("Вы следите за ")}{peer.name}
     </button>
   )

@@ -21,6 +21,8 @@ export type SiteSettings = {
   lang?: 'ru' | 'en'
 }
 
+const FAVICON_LINK = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0d7480"/><path d="M0 22h32v2a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8v-2z" fill="#07444b"/></svg>')}">`
+
 const WORDS = {
   ru: { search: 'Поиск', theme: 'Тема', outline: 'Оглавление', backlinks: 'Ссылки на эту страницу', graph: 'Связи', wrong: 'Неверный пароль', password: 'Пароль', enter: 'Войти' },
   en: { search: 'Search', theme: 'Theme', outline: 'On this page', backlinks: 'Links to this page', graph: 'Connections', wrong: 'Wrong password', password: 'Password', enter: 'Sign in' },
@@ -580,7 +582,7 @@ export class Site {
     const theme = this.settings.theme ?? 'auto'
     const w = words(this.settings)
     return `<!doctype html><html lang="${this.settings.lang === 'en' ? 'en' : 'ru'}" data-theme="${esc(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title>${this.settings.noindex ? '<meta name="robots" content="noindex,nofollow">' : ''}
+<title>${esc(title)}</title>${FAVICON_LINK}${this.settings.noindex ? '<meta name="robots" content="noindex,nofollow">' : ''}
 <meta name="description" content="${esc(p.description)}"><meta property="og:type" content="article"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(p.description)}"><meta property="og:url" content="${esc(p.url)}">${
       p.image ? `<meta property="og:image" content="${esc(p.image)}"><meta name="twitter:card" content="summary_large_image">` : ''
     }
@@ -777,7 +779,7 @@ async function loggedIn(req: Request, site: Site, secret: string): Promise<boole
 
 function loginPage(site: Site, next: string, failed: boolean): Response {
   const w = words(site.settings)
-  const html = `<!doctype html><html lang="${site.settings.lang === 'en' ? 'en' : 'ru'}" data-theme="${esc(site.settings.theme ?? 'auto')}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(site.settings.title || 'Bedrock')}</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap"><style>${CSS}</style></head>
+  const html = `<!doctype html><html lang="${site.settings.lang === 'en' ? 'en' : 'ru'}" data-theme="${esc(site.settings.theme ?? 'auto')}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(site.settings.title || 'Bedrock')}</title>${FAVICON_LINK}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap"><style>${CSS}</style></head>
 <body><div class="login-shell"><form class="login" method="post" action="${site.base}/login"><h1><span class="brand-mark" aria-hidden="true"></span>${esc(site.settings.title || 'Bedrock')}</h1>${failed ? `<p class="login-error">${w.wrong}</p>` : ''}
 <input type="hidden" name="next" value="${esc(next)}"><input type="password" name="password" placeholder="${w.password}" autofocus required><button type="submit">${w.enter}</button></form></div></body></html>`
   return new Response(html, { status: 401, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })

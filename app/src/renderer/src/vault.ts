@@ -63,7 +63,7 @@ export const DEFAULT_SETTINGS = {
   showAllFiles: '',
 }
 export type VaultSettings = typeof DEFAULT_SETTINGS
-export type Peer = { clientId: number; name: string; color: string; doc?: string }
+export type Peer = { clientId: number; name: string; color: string; picture?: string; doc?: string }
 
 const api = window.bedrock
 const SAVE_MS = 500
@@ -376,6 +376,28 @@ export class Vault {
       if (clientId !== this.client.awareness.clientID && state.user) peers.push({ clientId, ...state.user, doc: state.doc ?? undefined })
     }
     return peers
+  }
+
+  /** Sets the current user's Google profile photo in live awareness and caches it in shared vault metadata for history/mentions. */
+  setUserPicture(picture?: string) {
+    const clean = safeHttpsAvatar(picture)
+    this.client.awareness.setLocalStateField('user', userStyle(this.userName, clean))
+    if (clean && !this.client.readOnly) {
+      const avatars = this.meta.getMap<string>('avatars')
+      if (avatars.get(this.userName) !== clean) avatars.set(this.userName, clean)
+    }
+  }
+
+  /** Known HTTPS avatar URL for `name` (live awareness first, then shared vault metadata). */
+  avatarOf(name: string): string | undefined {
+    for (const [, state] of this.client.awareness.getStates()) {
+      const u = state.user as { name?: string; picture?: string } | undefined
+      if (u?.name === name) {
+        const pic = safeHttpsAvatar(u.picture)
+        if (pic) return pic
+      }
+    }
+    return safeHttpsAvatar(this.meta.getMap<string>('avatars').get(name))
   }
 
   settings(): VaultSettings {
@@ -1488,11 +1510,18 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const badPath = (path: string) => path.split('/').some((p) => !p.trim() || p.startsWith('.') || /[\\:*?"<>|#^[\]]/.test(p))
 const NAME_ERROR = tx('Недопустимое имя: без пустых частей, точки в начале и символов \\ : * ? " < > | # ^ [ ]')
 
-export function userStyle(name: string) {
+function safeHttpsAvatar(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const s = v.trim()
+  return s.length <= 500 && /^https:\/\/[^\s"'<>]+$/.test(s) ? s : undefined
+}
+
+export function userStyle(name: string, picture?: string) {
   let hash = 0
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
   const hue = hash % 360
-  return { name, color: `hsl(${hue} 70% 45%)`, colorLight: `hsl(${hue} 70% 45% / 0.25)` }
+  const pic = safeHttpsAvatar(picture)
+  return { name, color: `hsl(${hue} 70% 45%)`, colorLight: `hsl(${hue} 70% 45% / 0.25)`, ...(pic ? { picture: pic } : {}) }
 }
 
 // --- crash-safe state envelope (Yjs update + 128-bit fingerprint of the last confirmed .md text on disk) ---
