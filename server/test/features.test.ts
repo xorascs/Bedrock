@@ -244,25 +244,31 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     assert.equal(webTicketRes.headers.get('Referrer-Policy'), 'no-referrer')
     const { ticket: webTicket } = (await webTicketRes.json()) as { ticket: string }
 
-    const rawWsStatus = (upgradeValue: string, origin: string, path: string) =>
+    const rawWsStatus = (upgradeValue: string, origin: string, path: string, extraHeaders: Record<string, string> = {}) =>
       new Promise<number>((resolve, reject) => {
         const r = httpRequest(
           {
             host: '127.0.0.1',
             port: PORT,
             path,
-            headers: { Upgrade: upgradeValue, Connection: 'Upgrade', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13', Origin: origin },
+            headers: { Upgrade: upgradeValue, Connection: 'Upgrade', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13', Origin: origin, ...extraHeaders },
           },
           (res) => {
             res.resume()
             resolve(res.statusCode ?? 0)
           },
         )
+        r.on('upgrade', (_res, sock) => {
+          sock.destroy()
+          resolve(101)
+        })
         r.on('error', reject)
         r.end()
       })
     assert.equal(await rawWsStatus('websocket', 'https://evil.example', `/v/feat?ticket=${webTicket}`), 403)
     assert.equal(await rawWsStatus('WebSocket', 'https://evil.example', `/v/feat?ticket=${webTicket}`), 403)
+    // Packaged Electron sends Origin: file:// + Authorization header — must upgrade cleanly (101) instead of 403
+    assert.equal(await rawWsStatus('websocket', 'file://', '/v/feat?user=alice', { Authorization: 'Bearer tok' }), 101)
 
     // Live published .base and .canvas on /site/feat/ (turn off password first for clean GET verification)
     alice.meta.getMap('publish').set('password', '')

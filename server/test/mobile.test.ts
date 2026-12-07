@@ -59,13 +59,19 @@ test('CORS + CSWSH: WEB_APP_ORIGIN allowlist and WebSocket Origin guard', () => 
   assert.equal(preflight(req('/v/main/ticket', 'https://team.example.org', 'OPTIONS'), env)?.status, 204)
   assert.equal(preflight(req('/v/main/ticket', 'https://evil.example', 'OPTIONS'), env), null)
 
-  // CSWSH WebSocket origin guard: browsers send Origin; Electron/Node omit it
+  // CSWSH WebSocket origin guard: browsers send Origin and cannot set Authorization; desktop Electron sends Origin: file:// + Authorization
   assert.equal(isAllowedSocketOrigin(req('/v/main', null), env), true)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://app.bedrock.pages.dev'), env), true)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://localhost'), env), true)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://srv.workers.dev'), env), true)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'https://evil.example'), env), false)
-  // Dev localhost ports only allowed when DEV=1
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'file://'), env), false) // local HTML without Authorization is blocked on prod
+  assert.equal(
+    isAllowedSocketOrigin(new Request('https://srv.workers.dev/v/main', { headers: { Origin: 'file://', Authorization: 'Bearer tok' } }), env),
+    true,
+  )
+  assert.equal(isAllowedSocketOrigin(req('/v/main', 'file://'), { ...env, DEV: '1' }), true)
+  // Dev localhost ports only allowed when DEV=1 (or with Authorization header)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'http://localhost:5173'), env), false)
   assert.equal(isAllowedSocketOrigin(req('/v/main', 'http://localhost:5173'), { ...env, DEV: '1' }), true)
 })

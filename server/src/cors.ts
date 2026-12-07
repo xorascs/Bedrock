@@ -35,13 +35,16 @@ export function isAllowedOrigin(origin: string | null, env?: CorsEnv): boolean {
 }
 
 /**
- * CSWSH guard for `Upgrade: websocket`: browsers always send `Origin`, whereas Electron/Node clients omit it.
- * When `Origin` is present, it must match an allowed app origin (or same origin as the Worker URL).
+ * CSWSH guard for `Upgrade: websocket`: browsers always send `Origin` and cannot set `Authorization` on `new WebSocket()`.
+ * Desktop Electron loads from `file://` (or localhost in dev) and injects `Authorization: Bearer …` in the main process,
+ * which `route()` immediately verifies via `authenticate()`. Any ticket/cookie browser upgrade must match an allowed origin.
  */
 export function isAllowedSocketOrigin(req: Request, env?: CorsEnv): boolean {
   const origin = req.headers.get('Origin')
   if (!origin) return true
+  if (req.headers.get('Authorization')) return true
   if (isAllowedOrigin(origin, env)) return true
+  if (env?.DEV && origin === 'file://') return true
   try {
     if (origin === new URL(req.url).origin) return true
   } catch {}
