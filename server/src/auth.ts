@@ -1,5 +1,12 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose'
 
+declare global {
+  interface Env {
+    /** A secret (`wrangler secret put GOOGLE_CLIENT_ID`), so `wrangler types` doesn't list it. */
+    GOOGLE_CLIENT_ID?: string
+  }
+}
+
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined
 let googleKeys: ReturnType<typeof createRemoteJWKSet> | undefined
 

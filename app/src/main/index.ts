@@ -34,6 +34,7 @@ let config: Config | null = null
 let accessKey: string | null = null
 /** The main window: the only one that writes the vault folder. */
 let win: BrowserWindow | null = null
+let windowTheme: 'light' | 'dark' | undefined
 let watcher: FSWatcher | null = null
 let quitting = false
 
@@ -298,15 +299,17 @@ ipcMain.handle('account:get', () => ({ available: google.googleConfigured, accou
 ipcMain.handle('account:sign-in', async () => {
   if (!google.googleConfigured) return 'Вход через Google не настроен в этой сборке'
   try {
-    const tokens = await google.signIn((url) => void shell.openExternal(url))
+    const tokens = await google.signIn((url) => void shell.openExternal(url), { lang: stored.prefs.lang, theme: windowTheme })
     if (!tokens.refreshToken) return 'Google не выдал постоянный вход; попробуйте ещё раз'
     const { email, name } = google.profileOf(tokens.idToken)
     stored.account = { email, name, refresh: sealKey(tokens.refreshToken), lastActive: Date.now() }
     idToken = tokens
     await saveStored()
-    // The browser has the focus now: bring Bedrock back and show what comes after sign-in.
+    // The browser has the focus now: reload immediately, then bring Bedrock back once the ~1.1s entrance lands.
     for (const w of BrowserWindow.getAllWindows()) w.webContents.reload()
-    if (win && !win.isDestroyed()) (win.isMinimized() && win.restore(), win.focus())
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) (win.isMinimized() && win.restore(), win.focus())
+    }, 1800)
     return null
   } catch (e) {
     return (e as Error).message
@@ -921,7 +924,10 @@ ipcMain.on('vault:local-sync', (e, docId: string, update: Uint8Array) => {
   }
 })
 ipcMain.on('window:theme', (e, theme, colors) => {
-  if (process.platform === 'win32' && (theme === 'dark' || theme === 'light')) senderWindow(e)?.setTitleBarOverlay(overlayColours(theme === 'dark', colors))
+  if (theme === 'dark' || theme === 'light') {
+    windowTheme = theme
+    if (process.platform === 'win32') senderWindow(e)?.setTitleBarOverlay(overlayColours(theme === 'dark', colors))
+  }
 })
 ipcMain.on('window:minimize', (e) => senderWindow(e)?.minimize())
 ipcMain.on('window:toggle-maximize', (e) => {

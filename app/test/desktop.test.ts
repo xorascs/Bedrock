@@ -140,6 +140,44 @@ test('Google account: kept only with an email and a sealed refresh token; idle s
   assert.deepEqual(profileOf(jwt), { email: 'bob@x.org', name: 'bob', exp: 100_000 })
 })
 
+test('Google OAuth callback page: renders Frost-and-slate success/error UI and escapes untrusted input', async () => {
+  const { authCallbackPage } = await import('../src/main/google.ts')
+
+  const okHtml = authCallbackPage({
+    ok: true,
+    theme: 'dark',
+    profile: { name: 'Алиса <script>alert(1)</script>', email: 'alice"x@example.com' },
+  })
+  assert.match(okHtml, /data-theme="dark"/)
+  assert.match(okHtml, /data-motion/)
+  assert.match(okHtml, /class="stage is-ok" data-enter/)
+  assert.match(okHtml, /m-enter/)
+  assert.match(okHtml, /--m-ease-enter: cubic-bezier\(0\.22, 1, 0\.36, 1\)/)
+  assert.match(okHtml, /data-enter-step/)
+  assert.match(okHtml, /Вход выполнен/)
+  assert.match(okHtml, /Сессия активна/)
+  assert.match(okHtml, /#0d7480/)
+  assert.match(okHtml, /#4cc2cd/)
+  assert.match(okHtml, /prefers-reduced-motion/)
+  assert.match(okHtml, /Алиса &lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+  assert.match(okHtml, /alice&quot;x@example\.com/)
+  assert.doesNotMatch(okHtml, /<script>alert\(1\)<\/script>/)
+
+  const okNoProfile = authCallbackPage({ ok: true })
+  assert.match(okNoProfile, /lang="ru" data-theme="auto"/)
+  assert.doesNotMatch(okNoProfile, /class="account-card"/)
+
+  const errEn = authCallbackPage({ ok: false, lang: 'en', theme: 'light', error: 'access_denied' })
+  assert.match(errEn, /lang="en" data-theme="light"/)
+  assert.match(errEn, /class="stage is-err" data-enter/)
+  assert.match(errEn, /Sign-in was not completed/)
+  assert.match(errEn, /Access was denied/)
+
+  const errXss = authCallbackPage({ ok: false, error: '<img onerror=1>' })
+  assert.match(errXss, /&lt;img onerror=1&gt;/)
+  assert.doesNotMatch(errXss, /<img onerror=1>/)
+})
+
 test('every colour scheme is complete and readable in both modes', () => {
   const lum = (hex: string) => {
     const [r, g, b] = [1, 3, 5].map((i) => {

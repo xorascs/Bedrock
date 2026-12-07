@@ -1,7 +1,12 @@
 // Google sign-in for a desktop app: the system browser, a one-time loopback address and PKCE (RFC 8252).
 // The ID token (a JWT Google signs) is what the sync server checks; the refresh token keeps the session.
 import { createHash, randomBytes } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
+import { authCallbackPage } from './googlePage.ts'
+
+export { authCallbackPage }
+
+export type SignInOptions = { lang?: 'ru' | 'en'; theme?: 'light' | 'dark' | 'auto' }
 
 // "Desktop app" clients in Google Cloud. Google treats their secret as public: it ships inside every installed app.
 const CLIENT_ID = import.meta.env?.MAIN_VITE_GOOGLE_CLIENT_ID ?? ''
@@ -31,21 +36,65 @@ async function tokenRequest(body: Record<string, string>): Promise<Tokens> {
   return { idToken: json.id_token, refreshToken: json.refresh_token, expires: profileOf(json.id_token).exp }
 }
 
+const CALLBACK_CSP =
+  "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; script-src 'unsafe-inline'"
+
+function sendHtml(res: ServerResponse, html: string): Promise<void> {
+  return new Promise((done) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      done()
+    }
+    res.once('close', finish)
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'close',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': CALLBACK_CSP,
+    })
+    res.end(html, finish)
+  })
+}
+
 /** Opens Google's sign-in page in the system browser (`open`) and waits up to 5 minutes for the answer. */
-export function signIn(open: (url: string) => void): Promise<Tokens> {
+export function signIn(open: (url: string) => void, opts?: SignInOptions): Promise<Tokens> {
   const verifier = b64url(randomBytes(32))
   const state = b64url(randomBytes(16))
   return new Promise((resolve, reject) => {
+    let handled = false
     const server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/favicon.ico') return void res.writeHead(204).end()
       if (url.pathname !== '/') return void res.writeHead(404).end()
+      if (handled) return void res.writeHead(409).end()
+      handled = true
+      clearTimeout(timer)
+
       const code = url.searchParams.get('code')
       const ok = !!code && url.searchParams.get('state') === state
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      res.end(`<!doctype html><meta charset="utf-8"><title>Bedrock</title><body style="font:16px system-ui;padding:40px">${ok ? 'Готово. Вернитесь в Bedrock.' : 'Вход не выполнен. Вернитесь в Bedrock и попробуйте ещё раз.'}</body>`)
-      finish()
-      if (!ok) return reject(new Error(url.searchParams.get('error') || 'Вход отменён'))
-      tokenRequest({ grant_type: 'authorization_code', code: code!, code_verifier: verifier, redirect_uri: redirect }).then(resolve, reject)
+      void (async () => {
+        if (!ok) {
+          const err = url.searchParams.get('error') || ''
+          await sendHtml(res, authCallbackPage({ ok: false, error: err || undefined, lang: opts?.lang, theme: opts?.theme }))
+          finish()
+          return reject(new Error(err || 'Вход отменён'))
+        }
+        try {
+          const tokens = await tokenRequest({ grant_type: 'authorization_code', code: code!, code_verifier: verifier, redirect_uri: redirect })
+          const { email, name } = profileOf(tokens.idToken)
+          await sendHtml(res, authCallbackPage({ ok: true, profile: { email, name }, lang: opts?.lang, theme: opts?.theme }))
+          finish()
+          resolve(tokens)
+        } catch (e) {
+          const msg = (e as Error).message || 'Не удалось завершить вход'
+          await sendHtml(res, authCallbackPage({ ok: false, error: msg, lang: opts?.lang, theme: opts?.theme }))
+          finish()
+          reject(e)
+        }
+      })()
     })
     let redirect = ''
     const timer = setTimeout(() => (finish(), reject(new Error('Время входа истекло'))), 5 * 60_000)

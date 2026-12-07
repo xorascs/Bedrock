@@ -15,8 +15,8 @@
     "ACCESS_AUD": "",
     // OAuth client IDs whose Google tokens the server accepts, comma-separated: the desktop app ("Desktop app" client)
     // and the Android app (its "Web application" client, passed to Google Sign-In as serverClientId). Allowed accounts: npm run google:add.
-    // Empty: no Google sign-in, only personal keys. Set here or via `wrangler secret put GOOGLE_CLIENT_ID`.
-    "GOOGLE_CLIENT_ID": "",
+    // Set as a secret, not here (a var of the same name would clash with it and a deploy would blank it):
+    // `npx wrangler secret put GOOGLE_CLIENT_ID`. Unset: no Google sign-in, only personal keys.
     // Time zone of "today" for daily notes written through the REST API / MCP.
     "TIMEZONE": "Europe/Moscow"
   }
