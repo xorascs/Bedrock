@@ -5,7 +5,7 @@
 // - Zero secrets in localStorage; full IndexedDB + Cache API wipe on sign-out and idleDays expiry (auth.ts)
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, type Stored, type StoredVault } from '../../app/src/main/config.ts'
 import type { Api, Config, VaultInfo } from '../../app/src/preload/index.ts'
-import { createSessionSecrets, createWebNet, googleAvailable, isLocalServer, jwtClaims, requestGoogleIdToken } from './auth.ts'
+import { consumeGoogleRedirectHash, createSessionSecrets, createWebNet, googleAvailable, isLocalServer, startGoogleRedirectSignIn } from './auth.ts'
 import { createBlobCache } from './blobs.ts'
 import { createIndexedDbBackend, createVaultStore, isIdleExpired, sha256Hex, wipeAllBrowserData } from './idb.ts'
 import { createVisibilityPauser } from './lifecycle.ts'
@@ -54,6 +54,24 @@ export async function createWebBridge(): Promise<Api> {
     await kv.set('meta', 'lastActive', Date.now())
   }
   const activeVault = (): StoredVault | null => stored.vaults.find((v) => v.id === stored.active) ?? stored.vaults[0] ?? null
+
+  // Complete direct Google OAuth redirect (`#id_token=...`) before mounting the app and scrub the hash from the URL bar.
+  if (typeof location !== 'undefined' && location.hash) {
+    const authRes = consumeGoogleRedirectHash(location.hash)
+    if (authRes) {
+      history.replaceState(null, '', location.pathname + location.search)
+      if (authRes.ok) {
+        secrets.setGoogleToken({ token: authRes.token, exp: authRes.claims.exp })
+        stored.account = { email: authRes.claims.email, name: authRes.claims.name, refresh: 'web-session', lastActive: Date.now() }
+        if (!activeVault() && DEFAULT_SERVER) {
+          const v: StoredVault = { id: newVaultId(stored.vaults), label: 'main', vaultPath: WEB_FOLDER, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: authRes.claims.name || authRes.claims.email }
+          stored.vaults.push(v)
+          stored.active = v.id
+        }
+        await saveStored()
+      }
+    }
+  }
 
   const active = activeVault()
   if (active) {
@@ -135,17 +153,7 @@ export async function createWebBridge(): Promise<Api> {
     signIn: async () => {
       if (!googleAvailable) return 'Вход через Google не настроен в этой веб-сборке'
       try {
-        const token = await requestGoogleIdToken(false)
-        const claims = jwtClaims(token)
-        secrets.setGoogleToken({ token, exp: claims.exp })
-        stored.account = { email: claims.email, name: claims.name, refresh: 'web-session', lastActive: Date.now() }
-        if (!activeVault() && DEFAULT_SERVER) {
-          const v: StoredVault = { id: newVaultId(stored.vaults), label: 'main', vaultPath: WEB_FOLDER, serverUrl: DEFAULT_SERVER, vaultId: 'main', userName: claims.name || claims.email }
-          stored.vaults.push(v)
-          stored.active = v.id
-        }
-        await saveStored()
-        location.reload()
+        startGoogleRedirectSignIn()
         return null
       } catch (e) {
         return (e as Error).message

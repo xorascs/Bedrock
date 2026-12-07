@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createSessionSecrets, createWebNet, jwtClaims } from '../src/auth.ts'
+import { buildGoogleAuthUrl, consumeGoogleRedirectHash, createSessionSecrets, createWebNet, jwtClaims } from '../src/auth.ts'
 import { createBlobCache, mimeForPath, type SimpleCache } from '../src/blobs.ts'
 import { BLOB_CACHE_PREFIX, createMemoryBackend, createVaultStore, isIdleExpired, sha256Hex, wipeAllBrowserData } from '../src/idb.ts'
 import { createVisibilityPauser } from '../src/lifecycle.ts'
@@ -256,4 +256,31 @@ test('web network layer: HMAC tickets with no-referrer, Cache API blob hit, corr
   } finally {
     globalThis.fetch = origFetch
   }
+})
+
+test('web Google OAuth direct redirect: builds account-chooser URL and validates state + nonce in hash', () => {
+  const url = new URL(buildGoogleAuthUrl('cid-123', 'https://bedrock-web.workers.dev/', 'st-abc', 'nc-xyz'))
+  assert.equal(url.origin + url.pathname, 'https://accounts.google.com/o/oauth2/v2/auth')
+  assert.equal(url.searchParams.get('client_id'), 'cid-123')
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://bedrock-web.workers.dev/')
+  assert.equal(url.searchParams.get('response_type'), 'id_token')
+  assert.equal(url.searchParams.get('prompt'), 'select_account')
+  assert.equal(url.searchParams.get('state'), 'st-abc')
+  assert.equal(url.searchParams.get('nonce'), 'nc-xyz')
+
+  const makeJwt = (payload: Record<string, unknown>) => `h.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.s`
+  const sess = fakeStorage()
+  sess.setItem('bedrock.web.oauthPending', JSON.stringify({ state: 'st-abc', nonce: 'nc-xyz' }))
+  const goodJwt = makeJwt({ email: 'ann@gmail.com', name: 'Ann', exp: 9_999_999_999, nonce: 'nc-xyz' })
+  const ok = consumeGoogleRedirectHash(`#state=st-abc&id_token=${goodJwt}`, sess)
+  assert.deepEqual(ok, { ok: true, token: goodJwt, claims: { email: 'ann@gmail.com', name: 'Ann', exp: 9_999_999_999_000 } })
+  assert.equal(sess.getItem('bedrock.web.oauthPending'), null, 'pending state cleared after use')
+
+  // Wrong state or wrong nonce rejected
+  sess.setItem('bedrock.web.oauthPending', JSON.stringify({ state: 'st-abc', nonce: 'nc-xyz' }))
+  assert.equal(consumeGoogleRedirectHash(`#state=wrong&id_token=${goodJwt}`, sess)?.ok, false)
+  sess.setItem('bedrock.web.oauthPending', JSON.stringify({ state: 'st-abc', nonce: 'nc-other' }))
+  assert.equal(consumeGoogleRedirectHash(`#state=st-abc&id_token=${goodJwt}`, sess)?.ok, false)
+  assert.equal(consumeGoogleRedirectHash('#error=access_denied', sess)?.ok, false)
+  assert.equal(consumeGoogleRedirectHash('#note=abc', sess), null)
 })

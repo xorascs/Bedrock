@@ -13,6 +13,7 @@ const HASH = /^[0-9a-f]{64}$/
 const DOC_ID = /^[\w-]{1,64}$/
 const SESSION_KEY_PREFIX = 'bedrock.web.key.'
 const SESSION_GOOGLE_TOKEN = 'bedrock.web.googleToken'
+const SESSION_OAUTH_PENDING = 'bedrock.web.oauthPending'
 
 export type AuthSession = {
   getKey(localVaultId: string): string | null
@@ -82,7 +83,7 @@ export function createSessionSecrets(storage?: Storage): AuthSession {
       try {
         if (sess) {
           for (const k of Object.keys(sess)) {
-            if (k.startsWith(SESSION_KEY_PREFIX) || k === SESSION_GOOGLE_TOKEN) sess.removeItem(k)
+            if (k.startsWith(SESSION_KEY_PREFIX) || k === SESSION_GOOGLE_TOKEN || k === SESSION_OAUTH_PENDING) sess.removeItem(k)
           }
         }
       } catch {}
@@ -90,7 +91,7 @@ export function createSessionSecrets(storage?: Storage): AuthSession {
   }
 }
 
-export function jwtClaims(token: string): { email: string; name: string; exp: number } {
+export function jwtClaims(token: string): { email: string; name: string; exp: number; nonce?: string } {
   const payload = token.split('.')[1] ?? ''
   const pad = payload.replace(/-/g, '+').replace(/_/g, '/')
   const bin = atob(pad)
@@ -98,7 +99,68 @@ export function jwtClaims(token: string): { email: string; name: string; exp: nu
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
   const p = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
   const email = typeof p.email === 'string' ? p.email : ''
-  return { email, name: (typeof p.name === 'string' && p.name) || email.split('@')[0], exp: typeof p.exp === 'number' ? p.exp * 1000 : 0 }
+  return {
+    email,
+    name: (typeof p.name === 'string' && p.name) || email.split('@')[0],
+    exp: typeof p.exp === 'number' ? p.exp * 1000 : 0,
+    ...(typeof p.nonce === 'string' ? { nonce: p.nonce } : {}),
+  }
+}
+
+const randomHex = (n = 16) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+/** Direct OpenID Connect URL that opens Google's account chooser immediately (no extra button modal). */
+export function buildGoogleAuthUrl(clientId: string, redirectUri: string, state: string, nonce: string): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'id_token',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+    state,
+    nonce,
+  })
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`
+}
+
+/** Redirects the current tab straight to Google's account picker; returns back with `#id_token=...`. */
+export function startGoogleRedirectSignIn(): void {
+  if (!WEB_CLIENT_ID) throw new Error('Вход через Google не настроен в этой веб-сборке')
+  const state = randomHex(16)
+  const nonce = randomHex(16)
+  sessionStorage.setItem(SESSION_OAUTH_PENDING, JSON.stringify({ state, nonce }))
+  const redirectUri = `${location.origin}/`
+  location.assign(buildGoogleAuthUrl(WEB_CLIENT_ID, redirectUri, state, nonce))
+}
+
+export type RedirectAuthResult =
+  | { ok: true; token: string; claims: { email: string; name: string; exp: number } }
+  | { ok: false; error: string }
+
+/** Parses and validates `#id_token=...&state=...` returned from Google after redirect (pure when `storage` is passed). */
+export function consumeGoogleRedirectHash(hash: string, storage?: Storage): RedirectAuthResult | null {
+  if (!hash || (!hash.includes('id_token=') && !hash.includes('error='))) return null
+  const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash)
+  const sess = storage ?? (typeof sessionStorage !== 'undefined' ? sessionStorage : undefined)
+  const rawPending = sess?.getItem(SESSION_OAUTH_PENDING) ?? null
+  try {
+    sess?.removeItem(SESSION_OAUTH_PENDING)
+  } catch {}
+  const err = params.get('error')
+  if (err) return { ok: false, error: err === 'access_denied' ? 'Вход отменён' : `Google: ${err}` }
+  const token = params.get('id_token')
+  const state = params.get('state')
+  if (!token || !state || !rawPending) return { ok: false, error: 'Не удалось подтвердить вход через Google' }
+  try {
+    const pending = JSON.parse(rawPending) as { state?: string; nonce?: string }
+    const claims = jwtClaims(token)
+    if (!pending.state || state !== pending.state || !pending.nonce || claims.nonce !== pending.nonce || !claims.email) {
+      return { ok: false, error: 'Не удалось подтвердить вход через Google' }
+    }
+    return { ok: true, token, claims: { email: claims.email, name: claims.name, exp: claims.exp } }
+  } catch {
+    return { ok: false, error: 'Не удалось разобрать ответ Google' }
+  }
 }
 
 type GisApi = {
@@ -106,7 +168,6 @@ type GisApi = {
     id?: {
       initialize(opts: { client_id: string; callback: (res: { credential?: string }) => void; auto_select?: boolean; cancel_on_tap_outside?: boolean }): void
       prompt(cb?: (n: { isNotDisplayed?: () => boolean; isSkippedMoment?: () => boolean }) => void): void
-      renderButton(el: HTMLElement, opts: Record<string, unknown>): void
       disableAutoSelect(): void
     }
   }
@@ -131,60 +192,34 @@ function loadGis(): Promise<GisApi> {
   }))
 }
 
-/** Interactive or silent Google ID token via Google Identity Services (no client secret, no localStorage refresh token). */
-export async function requestGoogleIdToken(silent: boolean): Promise<string> {
+/** Silent background Google ID token refresh via GIS (no UI/modal; interactive login uses direct OAuth redirect). */
+async function requestSilentGoogleIdToken(): Promise<string> {
   if (!WEB_CLIENT_ID) throw new Error('Вход через Google не настроен в этой веб-сборке')
   const g = await loadGis()
   const idApi = g.accounts?.id
   if (!idApi) throw new Error('Google Identity Services unavailable')
   return new Promise<string>((resolve, reject) => {
     let settled = false
-    let overlay: HTMLDivElement | null = null
-    const cleanup = () => {
-      overlay?.remove()
-      overlay = null
-    }
     const finish = (err: Error | null, token?: string) => {
       if (settled) return
       settled = true
-      cleanup()
       if (err) reject(err)
       else if (token) resolve(token)
-      else reject(new Error('Google не выдал вход'))
+      else reject(new Error('Сессия Google истекла — войдите снова'))
     }
     idApi.initialize({
       client_id: WEB_CLIENT_ID,
-      auto_select: silent,
+      auto_select: true,
       cancel_on_tap_outside: true,
-      callback: (res) => finish(res.credential ? null : new Error('Google не выдал вход'), res.credential),
+      callback: (res) => finish(res.credential ? null : new Error('Сессия Google истекла — войдите снова'), res.credential),
     })
-    if (silent) {
-      const timer = setTimeout(() => finish(new Error('Сессия Google истекла — войдите снова')), 6000)
-      idApi.prompt((n) => {
-        if (n.isNotDisplayed?.() || n.isSkippedMoment?.()) {
-          clearTimeout(timer)
-          finish(new Error('Сессия Google истекла — войдите снова'))
-        }
-      })
-      return
-    }
-    // Interactive sign-in modal with official Google button so browsers blocking One Tap still work reliably.
-    overlay = document.createElement('div')
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:999;background:rgba(13,26,30,.55);display:grid;place-items:center;padding:24px'
-    const card = document.createElement('div')
-    card.style.cssText = 'background:var(--surface,#fff);color:var(--text,#1f3038);border:1px solid var(--border,#d9e1e5);border-radius:16px;padding:24px;display:flex;flex-direction:column;align-items:center;gap:14px;min-width:280px;box-shadow:0 24px 60px rgba(0,0,0,.25)'
-    const btnHost = document.createElement('div')
-    const cancel = document.createElement('button')
-    cancel.type = 'button'
-    cancel.textContent = 'Отмена'
-    cancel.style.cssText = 'padding:6px 14px;border-radius:8px;border:1px solid var(--border,#d9e1e5);background:transparent;color:inherit;cursor:pointer'
-    cancel.onclick = () => finish(new Error('Вход отменён'))
-    card.append(btnHost, cancel)
-    overlay.append(card)
-    overlay.onclick = (e) => e.target === overlay && finish(new Error('Вход отменён'))
-    document.body.append(overlay)
-    idApi.renderButton(btnHost, { theme: 'outline', size: 'large', width: 260 })
-    idApi.prompt()
+    const timer = setTimeout(() => finish(new Error('Сессия Google истекла — войдите снова')), 6000)
+    idApi.prompt((n) => {
+      if (n.isNotDisplayed?.() || n.isSkippedMoment?.()) {
+        clearTimeout(timer)
+        finish(new Error('Сессия Google истекла — войдите снова'))
+      }
+    })
   })
 }
 
@@ -211,7 +246,7 @@ export function createWebNet(deps: {
     if (!deps.hasAccount() || !googleAvailable) return null
     const cached = deps.secrets.getGoogleToken()
     if (cached) return cached.token
-    refreshing ??= requestGoogleIdToken(true)
+    refreshing ??= requestSilentGoogleIdToken()
       .then((token) => {
         deps.secrets.setGoogleToken({ token, exp: jwtClaims(token).exp })
         return token
