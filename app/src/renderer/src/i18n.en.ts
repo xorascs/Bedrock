@@ -1202,4 +1202,6 @@ export const EN: Record<string, string> = {
   "Локальный кэш заметок (IndexedDB), кэш вложений (Cache API) и ключи сессии будут полностью удалены с этого устройства. На сервере данные останутся.": "Local note snapshots (IndexedDB), attachment cache (Cache API), and session credentials will be wiped from this device. Server data stays intact.",
   "Очистить и выйти": "Clear and sign out",
   "Очистить кэш и выйти": "Clear cache and sign out",
+  "На всю ширину": "Full width",
+  "По ширине текста": "Fit to text width",
 }

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { linkMention, mentionLines } from '../src/renderer/src/links.ts'
 import { type LinkNote, noteBlocks, parseLinkQuery, searchBlocks, searchHeadings, withBlockId } from '../src/renderer/src/linkSuggest.ts'
 import { convertValue, inferKind, kindFor } from '../src/renderer/src/propertyTypes.ts'
-import { colorHighlights, embedFrameUrl, isOpeningHighlight } from '../src/renderer/src/syntaxExtras.ts'
+import { colorHighlights, embedFrameUrl, isOpeningHighlight, isWideMermaid, MERMAID_FONT_SIZE, toggleWideMermaid } from '../src/renderer/src/syntaxExtras.ts'
 import * as T from '../src/renderer/src/tables.ts'
 
 test('coloured highlights', () => {
@@ -133,4 +133,16 @@ test('table setCell, table task offsets, and PDF hash/quote helpers', async () =
   assert.deepEqual(parsePdfHash('#page=4&selection=1,2,3,4&height=500'), { page: 4, selection: [1, 2, 3, 4], height: 500 })
   assert.equal(formatPdfLink('Docs/a.pdf', 4, [1, 2, 3, 4]), '[[Docs/a.pdf#page=4&selection=1,2,3,4]]')
   assert.equal(formatPdfQuote('a.pdf', 2, 'line1\nline2'), '> line1\n> line2\n— [[a.pdf#page=2]]')
+})
+
+test('mermaid default font size and full-width state', () => {
+  assert.equal(MERMAID_FONT_SIZE, '18px')
+  const a = 'flowchart LR\n  A --> B'
+  const b = 'flowchart TD\n  X --> Y'
+  assert.equal(isWideMermaid(a), false)
+  assert.equal(toggleWideMermaid(a), true)
+  assert.equal(isWideMermaid(`  ${a}\n`), true)
+  assert.equal(isWideMermaid(b), false)
+  assert.equal(toggleWideMermaid(a), false)
+  assert.equal(isWideMermaid(a), false)
 })

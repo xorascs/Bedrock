@@ -2,7 +2,7 @@
 import DOMPurify from 'dompurify'
 import { languages } from '@codemirror/language-data'
 import { classHighlighter, highlightTree } from '@lezer/highlight'
-import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, createElement, Flame, type IconNode, Info, List, Pencil, Quote, TriangleAlert, X, Zap, ZoomIn, ZoomOut } from 'lucide'
+import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, createElement, Flame, type IconNode, Info, List, Maximize2, Minimize2, Pencil, Quote, TriangleAlert, X, Zap, ZoomIn, ZoomOut } from 'lucide'
 import MarkdownIt from 'markdown-it'
 import footnote from 'markdown-it-footnote'
 import mark from 'markdown-it-mark'
@@ -11,7 +11,7 @@ import './markdown-extra.css'
 import { findInlineMath, renderMath } from './math'
 import { createMediaPlayer } from './mediaPlayer'
 import { renderSettings } from './renderSettings'
-import { colorHighlights, embedFrameUrl } from './syntaxExtras'
+import { colorHighlights, embedFrameUrl, isWideMermaid, MERMAID_FONT_SIZE, toggleWideMermaid } from './syntaxExtras'
 import { resolveIcon } from './lucideIcons'
 import { splitRow, TABLE_TASK_RE, unescapeTableCell } from './tables'
 import { tx } from './i18n.ts'
@@ -690,6 +690,7 @@ function mermaidThemeVariables(dark: boolean): Record<string, string | boolean> 
     darkMode: dark,
     background: bg,
     fontFamily: font,
+    fontSize: MERMAID_FONT_SIZE,
     primaryColor: accentSoft,
     primaryTextColor: text,
     primaryBorderColor: accent,
@@ -747,6 +748,7 @@ async function renderMermaid(box: HTMLElement, source: string) {
       })
     }
     if (printLight) {
+      box.classList.remove('is-wide')
       box.replaceChildren(stage)
       return
     }
@@ -771,10 +773,21 @@ async function renderMermaid(box: HTMLElement, source: string) {
       b.onclick = (e) => (e.stopPropagation(), onClick())
       return b
     }
+    const wideBtn = btn('', '', () => syncWide(toggleWideMermaid(source)))
+    const syncWide = (wide: boolean) => {
+      box.classList.toggle('is-wide', wide)
+      const label = wide ? tx('По ширине текста') : tx('На всю ширину')
+      wideBtn.title = label
+      wideBtn.setAttribute('aria-label', label)
+      wideBtn.setAttribute('aria-pressed', String(wide))
+      wideBtn.replaceChildren(createElement(wide ? Minimize2 : Maximize2, { width: 13, height: 13, 'stroke-width': 2 }))
+    }
+    syncWide(isWideMermaid(source))
     bar.append(
       btn(createElement(ZoomOut, { width: 13, height: 13, 'stroke-width': 2 }), tx('Уменьшить'), () => ((scale = Math.max(0.4, scale / 1.2)), apply())),
       btn('100%', tx('Сбросить масштаб'), () => ((scale = 1), (txPos = 0), (tyPos = 0), apply())),
       btn(createElement(ZoomIn, { width: 13, height: 13, 'stroke-width': 2 }), tx('Увеличить'), () => ((scale = Math.min(4, scale * 1.2)), apply())),
+      wideBtn,
     )
     const viewport = document.createElement('div')
     viewport.className = 'mermaid-viewport'

@@ -57,6 +57,22 @@ export function embedFrameUrl(src: string): { url: string; kind: 'video' | 'twee
   return null
 }
 
+/** Default base font size for Mermaid diagrams (larger than Mermaid's 16px stock default). */
+export const MERMAID_FONT_SIZE = '18px'
+
+const wideMermaidDiagrams = new Set<string>()
+
+/** Whether a Mermaid diagram is currently expanded to full pane width (persists across Live Preview re-mounts). */
+export const isWideMermaid = (source: string) => wideMermaidDiagrams.has(source.trim())
+
+/** Toggles full-width state for a Mermaid diagram source and returns the new state. */
+export function toggleWideMermaid(source: string): boolean {
+  const key = source.trim()
+  if (wideMermaidDiagrams.delete(key)) return false
+  wideMermaidDiagrams.add(key)
+  return true
+}
+
 /** "90", "1m30s", "1h2m3s" -> seconds. */
 function parseSeconds(t: string | null): number {
   if (!t) return 0
