@@ -56,6 +56,10 @@ test('CORS + CSWSH: WEB_APP_ORIGIN allowlist and WebSocket Origin guard', () => 
   assert.equal(pre.status, 204)
   assert.equal(pre.headers.get('Access-Control-Allow-Origin'), 'https://app.bedrock.pages.dev')
   assert.equal(pre.headers.get('Referrer-Policy'), 'no-referrer')
+  assert.match(pre.headers.get('Access-Control-Allow-Headers')!, /If-None-Match/)
+  const ghCors = withCors(req('/v/main/gh/tree?repo=team/game', 'https://app.bedrock.pages.dev'), new Response('{}', { headers: { ETag: '"e1"' } }), env)
+  assert.equal(ghCors.headers.get('Access-Control-Allow-Origin'), 'https://app.bedrock.pages.dev')
+  assert.match(ghCors.headers.get('Access-Control-Expose-Headers')!, /ETag/)
   assert.equal(preflight(req('/v/main/ticket', 'https://team.example.org', 'OPTIONS'), env)?.status, 204)
   assert.equal(preflight(req('/v/main/ticket', 'https://evil.example', 'OPTIONS'), env), null)
 

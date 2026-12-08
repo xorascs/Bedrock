@@ -106,6 +106,9 @@
 .admin-user { padding: 6px 8px; border-radius: var(--r-sm); background: var(--bg-side); font-size: 13px; }
 .admin-add { display: flex; flex-direction: column; gap: 8px; }
 .admin-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 6px; }
-.admin-grid input { width: 100%; min-width: 0; }
+.admin-grid input, .admin-grid-2 input { width: 100%; min-width: 0; }
+.admin-grid-2 { display: grid; grid-template-columns: 1.1fr 1fr; gap: 6px; }
+.admin-sub { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border); }
+.admin-actions { display: inline-flex; align-items: center; gap: 6px; }
 .admin-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .theme-card { transition: none; } .theme-card:hover { transform: none; } }

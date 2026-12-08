@@ -4,7 +4,7 @@
 // - Auto-pause WebSocket after 5 min in hidden tab via visibilitychange (lifecycle.ts)
 // - Zero secrets in localStorage; full IndexedDB + Cache API wipe on sign-out and idleDays expiry (auth.ts)
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, type Stored, type StoredVault } from '../../app/src/main/config.ts'
-import type { Api, Config, VaultInfo } from '../../app/src/preload/index.ts'
+import type { AdminGithubStatus, Api, Config, VaultInfo } from '../../app/src/preload/index.ts'
 import { consumeGoogleRedirectHash, createSessionSecrets, createWebNet, googleAvailable, isLocalServer, startGoogleRedirectSignIn } from './auth.ts'
 import { createBlobCache } from './blobs.ts'
 import { createIndexedDbBackend, createVaultStore, isIdleExpired, sha256Hex, wipeAllBrowserData } from './idb.ts'
@@ -154,6 +154,15 @@ export async function createWebBridge(): Promise<Api> {
       return null
     },
     pickFolder: async () => WEB_FOLDER,
+    // calc "Export to Unity" writes a desktop folder; here the menu offers copy / download instead
+    unityRoot: async () => null,
+    pickUnityRoot: async () => null,
+    writeUnityExport: async () => {
+      throw new Error('Только в десктопном приложении')
+    },
+    readUnityFile: async () => null,
+    openUnityFile: async () => false,
+    ghRequest: net.ghRequest,
 
     getAccount: async () => ({
       available: googleAvailable,
@@ -189,6 +198,18 @@ export async function createWebBridge(): Promise<Api> {
     },
     adminRemoveUser: async (email) => {
       const r = await net.admin(`/admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
+      return r.ok ? null : r.error
+    },
+    adminGetGithub: async () => {
+      const r = await net.admin('/admin/github')
+      return r.ok ? (r.data as AdminGithubStatus) : r.error
+    },
+    adminSetGithub: async (cfg) => {
+      const r = await net.admin('/admin/github', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) })
+      return r.ok ? null : r.error
+    },
+    adminClearGithub: async () => {
+      const r = await net.admin('/admin/github', { method: 'DELETE' })
       return r.ok ? null : r.error
     },
 

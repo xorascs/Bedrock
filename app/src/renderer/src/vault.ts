@@ -61,6 +61,10 @@ export const DEFAULT_SETTINGS = {
   excludedFiles: '',
   /** '1': show files of every type (generic icon, open in the default program). */
   showAllFiles: '',
+  /** Linked Unity GitHub repository ("owner/repo"), branch and optional Assets root (shared safe metadata; PAT stays on server). */
+  githubRepo: '',
+  githubBranch: 'main',
+  githubAssetsRoot: 'Assets/_Project',
 }
 export type VaultSettings = typeof DEFAULT_SETTINGS
 export type Peer = { clientId: number; name: string; color: string; picture?: string; doc?: string }

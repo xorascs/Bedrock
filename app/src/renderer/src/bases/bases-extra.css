@@ -151,3 +151,19 @@
 .bc-undated summary { cursor: pointer; user-select: none; }
 .bc-undated-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .bc-undated-list .bc-event { max-width: 240px; }
+
+/* bar(done, total, label?) */
+.base-progress { display: inline-flex; align-items: center; gap: 8px; min-width: 120px; width: 100%; }
+.base-progress-track { flex: 1; height: 6px; min-width: 60px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; }
+.base-progress-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.base-progress-label { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* properties.<k>.options: a select that looks like the cell until hovered */
+.base-cell-select { font: inherit; color: inherit; background-color: transparent; border: 1px solid transparent; border-radius: var(--r-sm, 4px); padding: 1px 22px 1px 4px; max-width: 100%; }
+.base-cell-select:hover, .base-cell-select:focus { border-color: var(--border); background-color: var(--surface); }
+
+/* "+ New record…" under a table */
+.base-quick-row td { padding: 0 !important; }
+.base-quick-input { width: 100%; border: none; background: transparent; color: var(--text); font: inherit; padding: 6px 8px; outline: none; }
+.base-quick-input::placeholder { color: var(--muted); }
+.base-quick-input:focus { background: var(--bg-soft); }

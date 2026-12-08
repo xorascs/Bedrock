@@ -67,7 +67,7 @@ export function preflight(req: Request, env?: CorsEnv): Response | null {
     headers: {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, HEAD, PUT, POST, DELETE',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match',
       'Access-Control-Max-Age': '86400',
       'Referrer-Policy': 'no-referrer',
       Vary: 'Origin',
@@ -81,6 +81,7 @@ export function withCors(req: Request, res: Response, env?: CorsEnv): Response {
   if (!origin || !isAllowedOrigin(origin, env) || !PATHS.test(new URL(req.url).pathname) || res.status === 101 || res.webSocket) return res
   const out = new Response(res.body, res) // a fetched response's headers are immutable
   out.headers.set('Access-Control-Allow-Origin', origin)
+  out.headers.set('Access-Control-Expose-Headers', 'ETag')
   out.headers.set('Referrer-Policy', 'no-referrer')
   out.headers.append('Vary', 'Origin')
   return out

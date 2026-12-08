@@ -41,9 +41,12 @@ export type BaseView = {
   collapsedGroups?: string[]
 }
 export type BaseConfig = {
+  /** 'github': virtual read-only rows from the cached Unity GitHub tree (zero rows stored in Bedrock DB). */
+  source?: 'vault' | 'github'
   filters?: Filter
   formulas?: Record<string, string>
-  properties?: Record<string, { displayName?: string }>
+  /** Per property: a column title, and the values a cell offers (options: a dropdown; Obsidian ignores the key). */
+  properties?: Record<string, { displayName?: string; options?: string[] }>
   summaries?: Record<string, string>
   views: BaseView[]
 }
@@ -99,6 +102,15 @@ export function parseCoords(v: unknown): [number, number] | null {
 /** "status" -> "note.status"; file.* and formula.* stay. */
 export const normalize = (p: string) => (/^(file|note|formula)\./.test(p) ? p : `note.${p}`)
 
+/** properties.<k>.options as text values (YAML may give numbers), or null when the property has none. */
+export function propertyOptions(config: BaseConfig, column: string): string[] | null {
+  const o = (config.properties?.[column] ?? config.properties?.[column.replace(/^note\./, '')])?.options
+  return Array.isArray(o) && o.length ? [...new Set(o.filter((x) => x != null && x !== '').map(String))] : null
+}
+
+/** A typed record name as a file name: no path or link characters, no leading dots, at most 120 characters. */
+export const safeNoteName = (name: string) => name.replace(/[\\/:*?"<>|#^[\]]/g, '-').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').slice(0, 120).trim()
+
 export function columnLabel(config: BaseConfig, column: string): string {
   const named = config.properties?.[column] ?? config.properties?.[column.replace(/^note\./, '')]
   if (named?.displayName) return named.displayName
@@ -113,6 +125,8 @@ export type Ctx = {
   files: FileInfo[]
   self?: FileInfo
   resolve: (target: string) => string | null
+  /** Optional custom backlinks resolver (used by virtual `source: github` bases to link GDD notes -> repo files). */
+  backlinks?: (path: string) => string[]
 }
 
 export type Row = { file: FileInfo; values: Record<string, unknown> }
@@ -130,6 +144,7 @@ export function runView(config: BaseConfig, view: BaseView, ctx: Ctx): Result {
   const byPath = new Map(ctx.files.map((f) => [f.path, f]))
   let backIndex: Map<string, string[]> | undefined
   const backlinks = (path: string) => {
+    if (ctx.backlinks) return ctx.backlinks(path)
     if (!backIndex) {
       backIndex = new Map()
       for (const f of ctx.files) for (const l of new Set(f.links)) backIndex.set(l, [...(backIndex.get(l) ?? []), f.path])

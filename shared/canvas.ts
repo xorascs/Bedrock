@@ -19,6 +19,8 @@ export type CanvasNode = {
   label?: string
   background?: string
   backgroundStyle?: 'cover' | 'ratio' | 'repeat'
+  /** A group used as a screen frame: resizing keeps this ratio (Shift frees it). Bedrock extension, optional. */
+  aspect?: '16:9' | '9:16'
   /** Stacking order (the position in the JSON file); not written to the file itself. */
   z?: number
 }
@@ -32,6 +34,8 @@ export type CanvasEdge = {
   toEnd?: 'none' | 'arrow'
   color?: string
   label?: string
+  /** Line style; written only when not solid. Bedrock extension, optional. */
+  style?: 'solid' | 'dashed' | 'dotted'
 }
 
 export const canvasNodes = (doc: Y.Doc) => doc.getMap<CanvasNode>('nodes')

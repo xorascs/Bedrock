@@ -1,7 +1,7 @@
 // The config file: several vaults (one active) and personal settings of this computer. Pure, so it can be tested.
 
 /** One vault this computer knows. `accessKey` is sealed (see sealKey in index.ts). */
-export type StoredVault = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; accessKey?: string }
+export type StoredVault = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; accessKey?: string; /** Personal: the Unity project folder calc exports write into (never synced). */ unityRoot?: string }
 
 /** Personal settings kept by the main process (it needs them before any window exists). */
 export type Prefs = {
@@ -58,6 +58,7 @@ function vaultOf(raw: Record<string, unknown>, id: string): StoredVault | null {
     userName: str(raw.userName),
   }
   if (typeof raw.accessKey === 'string') v.accessKey = raw.accessKey
+  if (typeof raw.unityRoot === 'string' && raw.unityRoot) v.unityRoot = raw.unityRoot
   return v.vaultPath && v.vaultId ? v : null
 }
 

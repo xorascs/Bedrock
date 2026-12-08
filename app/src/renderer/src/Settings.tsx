@@ -1,7 +1,7 @@
 // Settings sections shown in the settings dialog (Appearance.tsx): snippets, hotkeys, core plugins, files and browser, updates.
 import { Plus, RotateCcw, Trash2, X } from 'lucide'
 import { type FormEvent, useEffect, useState, useSyncExternalStore } from 'react'
-import type { AccountInfo, AdminUser, BackgroundSyncStatus, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
+import type { AccountInfo, AdminGithubStatus, AdminUser, BackgroundSyncStatus, Config, Prefs, UpdateStatus } from '../../preload/index.ts'
 import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
 import { confirmDialog } from './ConfirmDialog'
@@ -649,11 +649,19 @@ function AdminAccessSection() {
   const [vaults, setVaults] = useState('')
   const [readOnly, setReadOnly] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [ghStatus, setGhStatus] = useState<AdminGithubStatus | null>(null)
+  const [ghToken, setGhToken] = useState('')
+  const [ghRepos, setGhRepos] = useState('')
+  const [ghBusy, setGhBusy] = useState(false)
 
   const load = async () => {
-    const res = await window.bedrock.adminListUsers()
+    const [res, gh] = await Promise.all([window.bedrock.adminListUsers(), window.bedrock.adminGetGithub()])
     if (typeof res === 'string') notify(tx(res))
     else setUsers(res.users)
+    if (typeof gh !== 'string') {
+      setGhStatus(gh)
+      setGhRepos((prev) => prev || gh.allowedRepos)
+    }
   }
   useEffect(() => void load(), [])
 
@@ -728,6 +736,100 @@ function AdminAccessSection() {
           </button>
         </div>
       </form>
+
+      <div className="admin-sub">
+        <h3>
+          {tx('GitHub для Unity (Админ)')} <span className="scope shared">{tx('сервер')}</span>
+          {ghStatus && (
+            <span className="scope">
+              {ghStatus.source === 'secret'
+                ? tx('секрет Worker')
+                : ghStatus.source === 'panel'
+                  ? tx('настроен')
+                  : tx('не задан')}
+            </span>
+          )}
+        </h3>
+        <p className="muted modal-note">
+          {ghStatus?.secretConfigured
+            ? tx('На сервере задан секрет GITHUB_TOKEN — он имеет приоритет над токеном из админ-панели.')
+            : tx('Токен сохраняется только на сервере и никогда не передаётся пользователям.')}
+        </p>
+        <form
+          className="admin-add"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            setGhBusy(true)
+            const err = await window.bedrock.adminSetGithub({
+              ...(ghToken.trim() ? { token: ghToken.trim() } : {}),
+              allowedRepos: ghRepos.trim(),
+            })
+            setGhBusy(false)
+            if (err) return void notify(tx(err))
+            setGhToken('')
+            notify(tx('GitHub токен сохранён на сервере'), 'info')
+            await load()
+          }}
+        >
+          <div className="admin-grid-2">
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={
+                ghStatus?.source === 'panel'
+                  ? tx('Новый GitHub PAT (пусто — оставить текущий)')
+                  : 'GitHub PAT (github_pat_…)'
+              }
+              value={ghToken}
+              onChange={(e) => setGhToken(e.target.value)}
+            />
+            <input
+              spellCheck={false}
+              placeholder={tx('Разрешённые репо: owner/repo, owner/*')}
+              value={ghRepos}
+              onChange={(e) => setGhRepos(e.target.value)}
+              required
+            />
+          </div>
+          <div className="setting">
+            <span className="muted">
+              {ghStatus?.source === 'panel' && ghStatus.allowedRepos ? `${tx('Сейчас:')} ${ghStatus.allowedRepos}` : ''}
+            </span>
+            <span className="admin-actions">
+              {ghStatus?.source === 'panel' && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={ghBusy}
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: tx('Удалить GitHub токен?'),
+                      message: tx('Токен будет удалён с сервера. Приватные репозитории перестанут открываться.'),
+                      confirmLabel: tx('Удалить'),
+                      danger: true,
+                    })
+                    if (!ok) return
+                    setGhBusy(true)
+                    const err = await window.bedrock.adminClearGithub()
+                    setGhBusy(false)
+                    if (err) return void notify(tx(err))
+                    setGhToken('')
+                    setGhRepos('')
+                    notify(tx('GitHub токен удалён с сервера'), 'info')
+                    await load()
+                  }}
+                >
+                  <Icon icon={Trash2} /> {tx('Удалить')}
+                </button>
+              )}
+              <button type="submit" className="btn-primary" disabled={ghBusy}>
+                {ghBusy ? tx('Сохранение…') : tx('Сохранить токен на сервере')}
+              </button>
+            </span>
+          </div>
+        </form>
+      </div>
     </div>
   )
 }

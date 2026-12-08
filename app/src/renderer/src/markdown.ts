@@ -6,6 +6,10 @@ import { Bug, Check, ChevronDown, CircleCheck, CircleHelp, ClipboardList, Copy, 
 import MarkdownIt from 'markdown-it'
 import footnote from 'markdown-it-footnote'
 import mark from 'markdown-it-mark'
+import { renderCalc } from './bases/calc'
+import { renderDialogue } from './dialogueView'
+import { renderKeymap } from './keymapView'
+import { applyTableFormulas } from './tableFormulas'
 import { openImageLightbox } from './lightbox'
 import './markdown-extra.css'
 import { findInlineMath, renderMath } from './math'
@@ -15,6 +19,8 @@ import { colorHighlights, embedFrameUrl, isWideMermaid, MERMAID_FONT_SIZE, toggl
 import { resolveIcon } from './lucideIcons'
 import { splitRow, TABLE_TASK_RE, unescapeTableCell } from './tables'
 import { tx } from './i18n.ts'
+import { checkUnityPathStatus, getGhItemCached, githubConfig, openUnityPreview } from './githubClient'
+import type { GhItemInfo, GhItemKind } from '../../../../shared/github.ts'
 
 // breaks: Obsidian keeps single line breaks by default (renderMarkdown follows the "strict line breaks" setting)
 const md = new MarkdownIt({ html: true, linkify: true, breaks: true }).use(mark).use(footnote)
@@ -72,6 +78,11 @@ md.inline.ruler.before('link', 'wikilink', (state, silent) => {
 })
 md.renderer.rules.wikilink = (tokens, idx) => {
   const { target, text, embed, size } = tokens[idx].meta as { target: string; text: string; embed: boolean; size: string }
+  if (!embed && /^unity:/i.test(target)) {
+    const query = target.slice(6).trim()
+    const label = text === target ? query : text
+    return `<a class="unity-link" data-unity-target="${md.utils.escapeHtml(query)}">${md.utils.escapeHtml(label)}</a>`
+  }
   const t = md.utils.escapeHtml(target)
   const sizeAttr = size ? ` data-size="${size}"` : '' // ![[image.png|200x100]] or ![[image.png|alt|200x100]]
   return embed ? `<span class="embed" data-embed="${t}"${sizeAttr}></span>` : `<a class="internal-link" data-target="${t}">${md.utils.escapeHtml(text)}</a>`
@@ -387,6 +398,9 @@ registerCodeBlock('mermaid', (el, source) => {
   void renderMermaid(el, source)
 })
 registerCodeBlock('base', (el, source) => el.append(widget({ kind: 'base', yaml: source })))
+registerCodeBlock('calc', renderCalc)
+registerCodeBlock('keymap', renderKeymap)
+registerCodeBlock('dialogue', renderDialogue)
 
 function widget(spec: WidgetSpec): HTMLElement {
   const holder = document.createElement('div')
@@ -398,6 +412,7 @@ function widget(spec: WidgetSpec): HTMLElement {
 
 /** Callouts, task checkboxes and ![[embeds]] need the DOM; call after inserting renderMarkdown's output. */
 export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
+  applyTableFormulas(root)
   for (const span of root.querySelectorAll<HTMLElement>('span.embed[data-embed]')) {
     const target = span.dataset.embed!
     const source = embed && depth < 3 ? embed(target) : null // depth: a note embedding itself stops here
@@ -567,6 +582,7 @@ export function enhance(root: HTMLElement, embed?: EmbedSource, depth = 0) {
     li.prepend(box)
   }
   enhanceTableCheckboxes(root, false)
+  enhanceUnityAndGithub(root)
   for (const p of postProcessors) {
     try {
       p(root)
@@ -649,7 +665,7 @@ function watchMermaidTheme() {
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 }
 
-async function highlightCode(el: HTMLElement, lang: string, source: string) {
+export async function highlightCode(el: HTMLElement, lang: string, source: string) {
   const desc = languages.find((l) => l.name.toLowerCase() === lang.toLowerCase() || l.alias.some((a) => a.toLowerCase() === lang.toLowerCase()))
   if (!desc) return
   try {
@@ -676,7 +692,22 @@ async function highlightCode(el: HTMLElement, lang: string, source: string) {
 /** Reads Bedrock's active CSS tokens to theme Mermaid diagrams cleanly without stock purple/blue defaults. */
 function mermaidThemeVariables(dark: boolean): Record<string, string | boolean> {
   const css = getComputedStyle(document.documentElement)
-  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
+  // Mermaid parses only plain colours: a token like color-mix(…) (accent-derived themes) is painted as one canvas
+  // pixel and read back as rgb (fillStyle itself would serialize it as color(srgb …), which Mermaid rejects too).
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  const plain = (value: string, fallback: string) => {
+    if (!ctx || /^#[\da-f]{3,8}$/i.test(value) || /^rgba?\(/i.test(value)) return value
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = fallback
+    ctx.fillStyle = value // ignored when not a colour, leaving the fallback
+    ctx.fillRect(0, 0, 1, 1)
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+    return a === 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${Math.round((a / 255) * 1000) / 1000})`
+  }
+  const v = (name: string, fallback: string) => {
+    const raw = css.getPropertyValue(name).trim()
+    return !raw ? fallback : name.startsWith('--font') ? raw : plain(raw, fallback)
+  }
   const bg = dark ? v('--surface', '#1c2a31') : v('--surface', '#ffffff')
   const bgSide = dark ? v('--bg-side', '#18242a') : v('--bg-side', '#eef2f4')
   const bgSoft = dark ? v('--bg-soft', '#22323a') : v('--bg-soft', '#e3e9ec')
@@ -845,4 +876,111 @@ export function mediaElement(url: string, media: 'image' | 'audio' | 'video' | '
     return frame
   }
   return createMediaPlayer(url, media)
+}
+
+const UNITY_INLINE_RE = /^(?:Assets\/[\w./ -]+\.(?:cs|prefab|unity|asset|wav|ogg|mp3|shader|hlsl|cginc|mat|anim|controller|inputactions|json)|[\w.-]+\.(?:cs|prefab|unity|asset|wav|shader))(?:#L?\d+)?$/i
+const GH_LINK_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|commit)\/([0-9a-f]{7,40}|\d+)(?:[#?].*)?$/i
+const GH_SHORT_TOKEN_RE = /\b(gh|pr)\s*#(\d{1,7})\b/gi
+
+function styleGhBadge(a: HTMLAnchorElement, repo: string, kind: GhItemKind, id: string, info: GhItemInfo | null | undefined, customLabel?: string) {
+  a.classList.add('gh-badge')
+  const state = info?.state ?? 'pending'
+  a.dataset.ghState = state
+  const prefix = kind === 'commit' ? '' : kind === 'pr' ? 'PR #' : '#'
+  const shortId = kind === 'commit' ? id.slice(0, 7) : id
+  const stateText =
+    state === 'merged' ? tx('Merged') : state === 'closed' ? tx('Closed') : state === 'open' ? tx('Open') : state === 'commit' ? tx('Commit') : ''
+  const baseLabel = customLabel || `${prefix}${shortId}`
+  a.textContent = stateText ? `${baseLabel} · ${stateText}` : baseLabel
+  if (info?.title) a.title = info.author ? `${info.title} (${info.author})` : info.title
+  else a.title = `${repo} ${prefix}${shortId}`
+}
+
+/** Decorates [[unity:...]] links, inline Unity paths, and GitHub Issue/PR/Commit links/tokens with live cached statuses. */
+function enhanceUnityAndGithub(root: HTMLElement) {
+  const cfg = githubConfig()
+  for (const a of root.querySelectorAll<HTMLAnchorElement>('a.unity-link[data-unity-target]')) {
+    const query = a.dataset.unityTarget!
+    const st = checkUnityPathStatus(query)
+    a.classList.add(`is-${st.status}`)
+    a.title =
+      st.status === 'found'
+        ? st.path!
+        : st.status === 'missing'
+          ? tx('Файл не найден в ветке GitHub')
+          : st.status === 'ambiguous'
+            ? tx('Несколько совпадений ({0})', st.matches?.length ?? 0)
+            : tx('Репозиторий GitHub не загружен')
+    a.onclick = (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      openUnityPreview(query)
+    }
+  }
+  if (cfg) {
+    // Recognize Unity paths inside inline <code> (skipping fenced <pre><code> blocks)
+    for (const code of root.querySelectorAll<HTMLElement>('code')) {
+      if (code.closest('pre, a, .calc-block, .keymap-box, .dialogue-box')) continue
+      const raw = (code.textContent ?? '').trim()
+      if (!UNITY_INLINE_RE.test(raw)) continue
+      const st = checkUnityPathStatus(raw)
+      code.classList.add('unity-link', 'unity-inline-code', `is-${st.status}`)
+      code.dataset.unityTarget = raw
+      code.title = st.status === 'found' ? `${st.path} — ${tx('клик для просмотра')}` : st.status === 'missing' ? tx('Не найден в ветке GitHub') : raw
+      code.onclick = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        openUnityPreview(raw)
+      }
+    }
+  }
+
+  // Full GitHub issue/PR/commit URLs -> live badge
+  for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href^="https://github.com/"]')) {
+    if (a.closest('pre, code')) continue
+    const m = GH_LINK_RE.exec(a.getAttribute('href') ?? '')
+    if (!m) continue
+    const repo = m[1]
+    const kind: GhItemKind = m[2].toLowerCase() === 'pull' ? 'pr' : m[2].toLowerCase() === 'commit' ? 'commit' : 'issue'
+    const id = m[3]
+    const info = getGhItemCached(repo, kind, id)
+    const href = a.getAttribute('href') ?? ''
+    const existingText = (a.textContent ?? '').trim()
+    const customLabel = existingText && existingText !== href && !existingText.startsWith('https://github.com/') ? existingText : undefined
+    styleGhBadge(a, repo, kind, id, info, customLabel)
+  }
+
+  // Explicit gh#123 / PR#123 tokens in prose when vault has githubRepo configured
+  if (!cfg) return
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  let cur = walker.nextNode()
+  while (cur) {
+    const parent = cur.parentElement
+    if (parent && !parent.closest('a, code, pre, script, style, button, input, .calc-block, .keymap-box, .dialogue-box') && GH_SHORT_TOKEN_RE.test(cur.textContent ?? '')) {
+      nodes.push(cur as Text)
+    }
+    GH_SHORT_TOKEN_RE.lastIndex = 0
+    cur = walker.nextNode()
+  }
+  for (const node of nodes) {
+    const text = node.textContent ?? ''
+    const frag = document.createDocumentFragment()
+    let last = 0
+    GH_SHORT_TOKEN_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = GH_SHORT_TOKEN_RE.exec(text))) {
+      if (m.index > last) frag.append(text.slice(last, m.index))
+      const kind: GhItemKind = m[1].toLowerCase() === 'pr' ? 'pr' : 'issue'
+      const id = m[2]
+      const info = getGhItemCached(cfg.repo, kind, id)
+      const a = document.createElement('a')
+      a.href = info?.url ?? `https://github.com/${cfg.repo}/${kind === 'pr' ? 'pull' : 'issues'}/${id}`
+      styleGhBadge(a, cfg.repo, kind, id, info)
+      frag.append(a)
+      last = m.index + m[0].length
+    }
+    if (last < text.length) frag.append(text.slice(last))
+    node.replaceWith(frag)
+  }
 }

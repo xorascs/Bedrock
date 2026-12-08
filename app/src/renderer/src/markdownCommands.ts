@@ -16,14 +16,25 @@ export function insertCallout(view: EditorView) {
   view.focus()
 }
 
-/** A 3-column table on its own lines, cursor in the first header cell. */
-export function insertTable(view: EditorView) {
+/** A block on its own lines (after the current line unless it is empty), cursor `cursor` chars into it. */
+export function insertBlock(view: EditorView, text: string, cursor: number) {
   const line = view.state.doc.lineAt(view.state.selection.main.head)
   const at = line.text.trim() ? line.to : line.from
   const before = line.text.trim() ? '\n\n' : ''
-  view.dispatch({ changes: { from: at, to: line.text.trim() ? at : line.to, insert: `${before}${NEW_TABLE}\n` }, selection: { anchor: at + before.length + 2 } })
+  view.dispatch({ changes: { from: at, to: line.text.trim() ? at : line.to, insert: `${before}${text}\n` }, selection: { anchor: at + before.length + cursor } })
   view.focus()
 }
+
+/** A 3-column table on its own lines, cursor in the first header cell. */
+export const insertTable = (view: EditorView) => insertBlock(view, NEW_TABLE, 2)
+
+// Game-design starters (functions: tx() needs the language picked at startup).
+const FENCE = '```'
+export const stateDiagram = () => `${FENCE}mermaid\nstateDiagram-v2\n  [*] --> Idle\n  Idle --> Run: ${tx('ввод')}\n  Run --> Jump: Space\n  Jump --> Idle: ${tx('на земле')}\n  Run --> Idle: ${tx('стоп')}\n${FENCE}`
+export const flowchart = () => `${FENCE}mermaid\nflowchart TD\n  A[${tx('Начало')}] --> B{${tx('Условие?')}}\n  B -- ${tx('да')} --> C[${tx('Результат')}]\n  B -- ${tx('нет')} --> D[${tx('Иначе')}]\n${FENCE}`
+export const keymapTemplate = () => `${FENCE}keymap\n[${tx('Пешком')}]\nW / Up | ${tx('Вперёд')}\nSpace | ${tx('Прыжок')}\nE | ${tx('Взаимодействие')} | Hold — ${tx('подобрать')}\n[${tx('Общее')}]\nEsc | ${tx('Пауза')}\n${FENCE}`
+export const dialogueTemplate = () => `${FENCE}dialogue\n# start\n${tx('Торговец')}: ${tx('Чего тебе?')}\n> ${tx('Купить ключ')} [set: has_key] -> shop\n? has_key > ${tx('Пройти')} -> END\n> ${tx('Уйти')} -> END\n# shop\n${tx('Торговец')}: ${tx('Держи.')}\n-> start\n${FENCE}`
+export const CALC_TABLE = `${FENCE}calc\nlevel: 1..10\nxp = level ^ 2 * 100\ntotal = (prev.total || 0) + xp\nsum: xp\n${FENCE}`
 
 /** [[selection]], or [[]] with the note list open. */
 export function addInternalLink(view: EditorView) {
@@ -45,6 +56,11 @@ export function markdownCommands(ctx: AppCtx): Command[] {
   return [
     { id: 'insert-callout', label: tx('Вставить callout'), run: withEditor(insertCallout) },
     { id: 'insert-table', label: tx('Вставить таблицу'), run: withEditor(insertTable) },
+    { id: 'insert-state-diagram', label: tx('Вставить диаграмму состояний'), run: withEditor((v) => insertBlock(v, stateDiagram(), FENCE.length + 8)) },
+    { id: 'insert-flowchart', label: tx('Вставить блок-схему'), run: withEditor((v) => insertBlock(v, flowchart(), FENCE.length + 8)) },
+    { id: 'insert-keymap', label: tx('Вставить карту управления (keymap)'), run: withEditor((v) => insertBlock(v, keymapTemplate(), FENCE.length + 7)) },
+    { id: 'insert-dialogue', label: tx('Вставить диалог (dialogue)'), run: withEditor((v) => insertBlock(v, dialogueTemplate(), FENCE.length + 9)) },
+    { id: 'insert-calc', label: tx('Вставить таблицу баланса (calc)'), run: withEditor((v) => insertBlock(v, CALC_TABLE, FENCE.length + 5)) },
     { id: 'add-internal-link', label: tx('Добавить внутреннюю ссылку'), run: withEditor(addInternalLink) },
   ]
 }

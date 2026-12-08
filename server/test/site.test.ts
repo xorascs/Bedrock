@@ -68,6 +68,100 @@ test('password guessing on the site is limited per address', async () => {
   assert.equal((await login('right', '5.6.7.8')).status, 303) // other visitors are not blocked
 })
 
+test('the site computes ```calc blocks and table formula cells like the app', () => {
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['/'] },
+    attachments: new Map(),
+    notes: [{ path: 'Balance.md', text: '```calc\nlevel: 1..3\nxp = level ^ 2 * 100\nsum: xp\nchart: xp\n```\n\n| Lvl | Cost | Next |\n| --- | --- | --- |\n| 1 | 100 | =B2 * 1.15 |\n| <b>x</b> | =sum(B2:B2) | =nope( |\n' }],
+  })
+  const p = site.page('Balance')!
+  assert.match(p, /<div class="calc-block"><div class="calc-output"><table><thead><tr><th>level<\/th><th>xp<\/th><\/tr><\/thead>/)
+  assert.match(p, /<td class="calc-num">900<\/td>/)
+  assert.match(p, /<tfoot><tr><td>Σ<\/td><td class="calc-num">1400<\/td><\/tr><\/tfoot>/)
+  assert.match(p, /<svg viewBox="0 0 600 220" class="calc-chart"/)
+  assert.match(p, /<td class="cell-formula" title="=B2 \* 1.15">115<\/td>/)
+  assert.match(p, /<td class="cell-formula" title="=sum\(B2:B2\)">100<\/td>/)
+  assert.match(p, /<td class="cell-formula" title="=nope\(">#ERR<\/td>/)
+  assert.doesNotMatch(p, /<b>x<\/b>/) // html: false still holds next to formula cells
+})
+
+test('calc use: on the site reads published notes only; bar charts and sliders render', () => {
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['Public'] },
+    attachments: new Map(),
+    notes: [
+      { path: 'Public/Eco.md', text: '```calc\nname: Eco\nk: 2 (1..3)\nlvl: 1..2\nc = lvl * k\nchart: bar c\n```' },
+      { path: 'Private/Secret.md', text: '```calc\nname: S\nsecret: 4242\n```' },
+      { path: 'Public/Use.md', text: '```calc\nuse: e = [[Eco#Eco]]\nuse: s = [[Secret#S]]\nv = e.k + e.sum_c\n```' },
+    ],
+  })
+  const eco = site.page('Public/Eco')!
+  assert.match(eco, /class="calc-bar calc-bar-0"/)
+  assert.match(eco, /<td class="calc-num">4<\/td>/) // the slider's written value, k = 2
+  assert.doesNotMatch(eco, /calc-sliders/) // the site shows the numbers, no sliders
+  const use = site.page('Public/Use')!
+  assert.match(use, /<td class="calc-num">8<\/td>/) // 2 + (2 + 4)
+  assert.match(use, /use s: [^<]*Secret/) // the private note is "not found"
+  assert.doesNotMatch(use, /4242/)
+})
+
+test('site bases evaluate formula columns over published pages and draw bar()', () => {
+  const base = `formulas:
+  progress: bar(note.done, note.total, note.done + "/" + note.total)
+  double: note.done * 2
+  secretLinks: file("Private/Secret.md")
+views:
+  - type: table
+    name: T
+    order: [file.name, formula.progress, formula.double, formula.secretLinks]
+`
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['Public'] },
+    attachments: new Map(),
+    notes: [
+      { path: 'Public/Task.md', text: '---\ndone: 3\ntotal: 4\n---\nA' },
+      { path: 'Private/Secret.md', text: '---\ndone: 1\ntotal: 1\n---\nS' },
+      { path: 'Public/Board.md', text: '```base\n' + base + '```' },
+    ],
+  })
+  const p = site.page('Public/Board')!
+  assert.match(p, /<span class="sb-progress" title="3\/4 \(75%\)"><span class="sb-progress-track"><span class="sb-progress-fill" style="width:75%"><\/span>/)
+  assert.match(p, /<td>6<\/td><td><\/td><\/tr>/) // file() of an unpublished note is empty (the YAML itself may mention it)
+})
+
+test('site canvases draw edges like the app: shared curves, dashed style, spread pairs, self-loops', () => {
+  const canvas = JSON.stringify({
+    nodes: [{ id: 'a', type: 'text', text: 'A', x: 0, y: 0, width: 200, height: 100 }, { id: 'b', type: 'text', text: 'B', x: 400, y: 0, width: 200, height: 100 }],
+    edges: [{ id: 'e1', fromNode: 'a', toNode: 'b', style: 'dashed' }, { id: 'e2', fromNode: 'b', toNode: 'a' }, { id: 'l', fromNode: 'a', toNode: 'a', fromSide: 'top', label: 'tick' }],
+  })
+  const site = new Site({ base: '/site/v', settings: { enabled: true, includeFolders: ['/'] }, attachments: new Map(), notes: [], canvases: [{ path: 'Fsm.canvas', text: canvas }] })
+  const p = site.page('Fsm.canvas')!
+  assert.match(p, /<g transform="translate\(90,90\)">/) // a self-loop widens the board's margin (world origin moved by +90)
+  assert.match(p, /<path d="M200 36C[^"]*400 36" fill="none" stroke="[^"]+" stroke-width="2" stroke-dasharray="8 6"\/>/) // A→B in the upper slot, dashed
+  assert.match(p, /<path d="M400 64C[^"]*200 64" fill="none"/) // B→A in the lower one
+  assert.match(p, /<path d="M60 0C60 -60 140 -60 140 0" fill="none"/) // the loop above A
+  assert.match(p, />tick<\/text>/)
+})
+
+test('the site renders keymap caps with clashes and a static dialogue tree, escaped', () => {
+  const site = new Site({
+    base: '/site/v',
+    settings: { enabled: true, includeFolders: ['/'] },
+    attachments: new Map(),
+    notes: [{ path: 'Game.md', text: '```keymap\n[Walk]\nV | Voice\nCtrl+V | Paste\n[General]\nEsc | Pause\n```\n\n```dialogue\n# start\nNPC: <img src=x onerror=alert(1)>\n> Go -> next\n# next\n> Bye -> END\n```' }],
+  })
+  const p = site.page('Game')!
+  assert.match(p, /<div class="keymap-box"><div class="km-output">/)
+  assert.match(p, /<tr class="km-overlap"><td class="km-keys"><kbd>Ctrl<\/kbd><span class="km-plus">\+<\/span><kbd>V<\/kbd>/)
+  assert.match(p, /<div class="dialogue-box"><div class="dlg-static">/)
+  assert.match(p, /<a href="#dlg\d+-next">next<\/a>/)
+  assert.doesNotMatch(p, /<img src=x/)
+  assert.match(p, /&lt;img src=x onerror=alert\(1\)&gt;/)
+})
+
 test('the site renders math, diagrams, tasks, footnotes, block embeds, foldable callouts, classes and a graph', async () => {
   const { section } = await import('../src/site.ts')
   const site = new Site({

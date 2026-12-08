@@ -5,9 +5,10 @@ import { type FSWatcher, watch } from 'node:fs'
 import { access, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { Config, PdfRequest, UpdateStatus, VaultInfo } from '../preload/index.ts'
+import type { Config, GhRequestInit, GhResponse, PdfRequest, UpdateStatus, VaultInfo } from '../preload/index.ts'
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, resolveUpdateFeed, type Stored, type StoredVault } from './config.ts'
 import * as google from './google.ts'
+import { readUnityLocalFile, resolveUnityLocalPath, writeUnityExport } from './unityExport.ts'
 import { OBSIDIAN_LISTS, type ObsidianAccess, obsidianAllowed } from './obsidianPaths.ts'
 import { accepted as acceptedName, EXECUTABLE, hidden, vaultPathOk } from './vaultPaths.ts'
 
@@ -362,6 +363,18 @@ ipcMain.handle('admin:remove', async (_e, email: string) => {
   const r = await adminFetch(`/admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
   return r.ok ? null : r.error
 })
+ipcMain.handle('admin:github:get', async () => {
+  const r = await adminFetch('/admin/github')
+  return r.ok ? r.data : r.error
+})
+ipcMain.handle('admin:github:set', async (_e, cfg: { token?: string; allowedRepos: string }) => {
+  const r = await adminFetch('/admin/github', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) })
+  return r.ok ? null : r.error
+})
+ipcMain.handle('admin:github:clear', async () => {
+  const r = await adminFetch('/admin/github', { method: 'DELETE' })
+  return r.ok ? null : r.error
+})
 /** Changes the active vault's connection (or adds the first vault). */
 ipcMain.handle('config:set', async (_e, next: Config) => {
   const error = await validConfig(next)
@@ -409,6 +422,64 @@ ipcMain.handle('vaults:remove', async (_e, id) => {
 })
 ipcMain.handle('vaults:switch', async (_e, id) => {
   if (id !== stored.active && stored.vaults.some((v) => v.id === id)) await switchVault(id)
+})
+
+// calc "Export to Unity": the main window only, into the active vault's Unity project folder.
+ipcMain.handle('unity:root', (e) => (e.sender === win?.webContents ? (activeVault()?.unityRoot ?? null) : null))
+ipcMain.handle('unity:pick-root', async (e) => {
+  const v = activeVault()
+  if (!v || e.sender !== win?.webContents) return null
+  const result = await dialog.showOpenDialog(win, { title: 'Папка проекта Unity', properties: ['openDirectory'] })
+  if (result.canceled) return v.unityRoot ?? null
+  v.unityRoot = result.filePaths[0]
+  await saveStored()
+  return v.unityRoot
+})
+ipcMain.handle('unity:write-export', async (e, rel: unknown, content: unknown) => {
+  const root = activeVault()?.unityRoot
+  if (e.sender !== win?.webContents) throw new Error('Только из главного окна')
+  if (!root) throw new Error('Не выбрана папка проекта Unity')
+  return writeUnityExport(root, rel, content)
+})
+ipcMain.handle('unity:read-file', async (_e, rel: unknown, binary?: boolean) => {
+  const root = activeVault()?.unityRoot
+  if (!root) return null
+  return readUnityLocalFile(root, rel, !!binary)
+})
+ipcMain.handle('unity:open-file', async (_e, rel: unknown, reveal?: boolean) => {
+  const root = activeVault()?.unityRoot
+  if (!root) return false
+  const full = await resolveUnityLocalPath(root, rel)
+  if (!full) return false
+  if (reveal) shell.showItemInFolder(full)
+  else await shell.openPath(full)
+  return true
+})
+ipcMain.handle('gh:request', async (_e, endpoint: unknown, init?: GhRequestInit): Promise<GhResponse> => {
+  if (!config) return { status: 0, error: 'Нет хранилища' }
+  if (typeof endpoint !== 'string' || !endpoint.startsWith('/gh/')) return { status: 400, error: 'Некорректный адрес' }
+  try {
+    const url = new URL(`/v/${config.vaultId}${endpoint}`, config.serverUrl.replace(/^ws/, 'http'))
+    url.searchParams.set('user', config.userName) // local dev server only
+    const headers: Record<string, string> = { ...(await authHeaders()) }
+    if (init?.etag) headers['If-None-Match'] = init.etag
+    if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
+    const res = await fetch(url, { method: init?.method ?? 'GET', headers, body: init?.body })
+    const etag = res.headers.get('ETag') ?? undefined
+    const contentType = res.headers.get('Content-Type') ?? undefined
+    if (res.status === 304) return { status: 304, etag }
+    if (!res.ok) {
+      const data = (await res.json().catch(() => null)) as { error?: string } | null
+      return { status: res.status, error: data?.error || `Сервер ответил ${res.status}` }
+    }
+    if (init?.binary) {
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      return { status: res.status, etag, contentType, bytes }
+    }
+    return { status: res.status, etag, contentType, text: await res.text() }
+  } catch {
+    return { status: 0, error: 'Сервер недоступен' }
+  }
 })
 
 ipcMain.handle('dialog:pickFolder', async (e) => {
@@ -826,8 +897,7 @@ function createWindow(opts: { popout?: string; file?: string } = {}): BrowserWin
     params.partition = 'persist:webviewer'
     if (!isWeb(params.src) && params.src !== 'about:blank') e.preventDefault()
   })
-  // Ctrl+wheel (the canvas cancels the wheel event for its own zoom, so this does not fire there).
-  contents.on('zoom-changed', (_e, dir) => setZoom(contents, contents.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5)))
+  // No 'zoom-changed' handler: Ctrl+wheel must not zoom the window (Electron applies nothing unhandled); the canvas zooms itself.
   // Editor & spellcheck context menu (Obsidian-style: spelling suggestions + Cut/Copy/Paste + Format + Insert).
   contents.on('context-menu', (_e, p) => {
     const en = stored.prefs.lang === 'en'

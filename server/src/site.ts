@@ -2,7 +2,11 @@
 import MarkdownIt from 'markdown-it'
 import type { StateCore, StateInline, Token } from 'markdown-it'
 import footnote from 'markdown-it-footnote'
+import { calcHtml, computeCalc } from '../../shared/calc.ts'
+import { dialogueStaticHtml, parseDialogue } from '../../shared/dialogue.ts'
+import { keymapHtml, parseKeymap } from '../../shared/keymap.ts'
 import { checkSitePassword } from '../../shared/sitePassword.ts'
+import { evalTable } from '../../shared/tableFormulas.ts'
 import { sameText } from './auth.ts'
 import { linkResolver, markdownLinks, noteTags, outgoing, parseWikiLink, splitFrontmatter, type WikiLink } from './notes.ts'
 import { canvasPlainSummary, parseBaseImageProps, parseBasePublishFlag, parseCanvasJson, renderSiteBase, renderSiteCanvas, type SitePageRow } from './siteViews.ts'
@@ -321,6 +325,12 @@ export class Site {
   }
 
   private fileUrl = (hash: string) => `${this.base}/file/${hash}`
+  /** calc use: reads published notes only, so a page never shows numbers from a private one. */
+  private publishedNoteText = (target: string): string | null => {
+    const path = this.resolve(target)
+    const page = path ? [...this.pages.values()].find((p) => p.kind === 'note' && p.path === path) : undefined
+    return page ? page.body : null
+  }
 
   /** The attachment named by the `image` or `cover` property. */
   private imageOf(page: Page): { path: string; hash: string } | null {
@@ -346,14 +356,43 @@ export class Site {
       return true
     })
     md.renderer.rules.math = (tokens, i) => (tokens[i].markup === '$$' ? `<span class="math math-display">${esc(tokens[i].content)}</span>` : `<span class="math">${esc(tokens[i].content)}</span>`)
-    // ```mermaid: drawn by the page's script; ```base: read-only server-rendered Base over published pages
+    // ```mermaid: drawn by the page's script; ```base: read-only server-rendered Base over published pages; ```calc: computed here
     const fence = md.renderer.rules.fence!
     md.renderer.rules.fence = (tokens, i, o, e, self) => {
       const lang = tokens[i].info.trim().toLowerCase()
       if (lang === 'mermaid') return `<pre class="mermaid">${esc(tokens[i].content)}</pre>`
       if (lang === 'base') return this.renderBaseHtml(tokens[i].content)
+      if (lang === 'keymap') return `<div class="keymap-box">${keymapHtml(parseKeymap(tokens[i].content))}</div>`
+      if (lang === 'dialogue') return `<div class="dialogue-box">${dialogueStaticHtml(parseDialogue(tokens[i].content), `dlg${i}`)}</div>`
+      if (lang === 'calc') return `<div class="calc-block">${calcHtml(computeCalc(tokens[i].content, { resolve: this.publishedNoteText }))}</div>`
       return fence(tokens, i, o, e, self)
     }
+    // Table cells "=B2 * 1.15" show their result (shared with the app); the formula stays in the title.
+    // shortcut: refs read a cell's Markdown source, so "**5**" is text, not 5 (the app reads rendered text); strip inline markup if that matters.
+    md.core.ruler.after('inline', 'table_formulas', (state: StateCore) => {
+      const t = state.tokens
+      for (let i = 0; i < t.length; i++) {
+        if (t[i].type !== 'table_open') continue
+        const rows: { open: Token; inline: Token }[][] = []
+        for (; i < t.length && t[i].type !== 'table_close'; i++) {
+          if (t[i].type === 'tr_open') rows.push([])
+          else if ((t[i].type === 'th_open' || t[i].type === 'td_open') && t[i + 1]?.type === 'inline') rows.at(-1)!.push({ open: t[i], inline: t[i + 1] })
+        }
+        const texts = rows.map((r) => r.map((c) => c.inline.content))
+        if (!texts.some((r) => r.some((x) => x.trim().startsWith('=')))) continue
+        const shown = evalTable(texts)
+        rows.forEach((r, ri) =>
+          r.forEach((c, ci) => {
+            if (shown[ri][ci] === texts[ri][ci]) return
+            const text = new state.Token('text', '', 0)
+            text.content = shown[ri][ci]
+            c.inline.children = [text]
+            c.open.attrJoin('class', 'cell-formula')
+            c.open.attrSet('title', texts[ri][ci].trim())
+          }),
+        )
+      }
+    })
     // Task lists: "- [ ] a", "- [x] b" (any status character) as checkboxes
     md.core.ruler.after('inline', 'tasks', (state: StateCore) => {
       const t = state.tokens
@@ -700,7 +739,7 @@ aside a{display:block;padding:3px 6px;border-radius:6px;color:var(--muted);font-
 article h1,article h2,article h3{letter-spacing:-.015em;line-height:1.3}
 img,video{max-width:100%;border-radius:var(--r-md)}mark{background:var(--mark);color:inherit;border-radius:3px;padding:0 2px}
 pre,code{background:var(--code-bg);border-radius:var(--r-sm);font-family:var(--mono);font-size:.88em}pre{padding:14px 16px;border:1px solid var(--border);overflow:auto}code{padding:1px 5px;border-radius:5px}pre code{padding:0;background:none}
-table{border-collapse:separate;border-spacing:0;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;margin:14px 0;font-size:.94em}th,td{border-bottom:1px solid var(--border);padding:8px 12px;text-align:left}th+th,td+td{border-left:1px solid var(--border)}tr:last-child td{border-bottom:none}th{background:var(--bg-side);font-weight:600}
+table{border-collapse:separate;border-spacing:0;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;margin:14px 0;font-size:.94em}th,td{border-bottom:1px solid var(--border);padding:8px 12px;text-align:left}th+th,td+td{border-left:1px solid var(--border)}tr:last-child td{border-bottom:none}th{background:var(--bg-side);font-weight:600}.calc-block{overflow-x:auto;margin:14px 0}.calc-block table{margin:0}.calc-num{text-align:right;font-variant-numeric:tabular-nums}.calc-block tfoot td{font-weight:600;border-top:2px solid var(--border)}.calc-error{color:var(--danger-text);font-size:.9em;margin-top:4px}.calc-chart{display:block;width:100%;max-width:640px;margin-top:8px;font-size:11px}.calc-chart text{fill:var(--muted)}.calc-axis{stroke:var(--border)}.calc-line{fill:none;stroke-width:2}.calc-line-0{stroke:var(--accent)}.calc-legend.calc-line-0{fill:var(--accent);stroke:none}.calc-line-1{stroke:#d9822b}.calc-legend.calc-line-1{fill:#d9822b;stroke:none}.calc-line-2{stroke:#3f9c6b}.calc-legend.calc-line-2{fill:#3f9c6b;stroke:none}.calc-line-3{stroke:#b0558f}.calc-legend.calc-line-3{fill:#b0558f;stroke:none}.calc-bar-0{fill:var(--accent)}.calc-bar-1{fill:#d9822b}.calc-bar-2{fill:#3f9c6b}.calc-bar-3{fill:#b0558f}.cell-formula{font-variant-numeric:tabular-nums;text-decoration:underline dotted var(--border);text-underline-offset:3px}
 blockquote{margin:12px 0;padding:2px 16px;border-left:3px solid var(--accent);color:var(--muted)}
 .callout{--c:13 116 128;margin:14px 0;padding:12px 16px;border-radius:var(--r-md);background:rgb(var(--c)/.09);border:1px solid rgb(var(--c)/.24);color:var(--fg)}.callout-title{font-weight:600;color:rgb(var(--c))}
 .callout-info,.callout-todo{--c:31 111 178}.callout-abstract,.callout-tip,.callout-hint,.callout-important{--c:13 128 120}.callout-success,.callout-check,.callout-done{--c:47 140 90}.callout-warning,.callout-caution,.callout-attention,.callout-question,.callout-faq,.callout-help{--c:196 110 10}.callout-danger,.callout-error,.callout-bug,.callout-failure,.callout-fail,.callout-missing{--c:200 60 75}.callout-quote,.callout-cite{--c:110 125 132}
@@ -737,7 +776,7 @@ li.task[data-task='>'] input[type=checkbox]{background:var(--accent-soft);border
 .site-base{margin:16px 0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);overflow:hidden}
 .sb-tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--border);background:var(--bg-side);flex-wrap:wrap}
 .sb-tab{padding:5px 11px;font:500 13px var(--font);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;color:var(--muted);cursor:pointer}.sb-tab:hover{background:var(--bg-soft);color:var(--fg)}.sb-tab.is-on{background:var(--surface);border-color:var(--border);color:var(--accent-text)}
-.sb-panel{padding:12px}.sb-table-wrap{overflow-x:auto}.sb-table{width:100%;margin:0}.sb-group-row td{background:var(--bg-side);font-weight:600;font-size:13px}.sb-group{margin:12px 0 8px;font-size:14px}.sb-count{color:var(--faint);font-weight:400;font-size:12px}.sb-chip{display:inline-block;padding:1px 7px;border-radius:999px;background:var(--bg-soft);font-size:12px;color:var(--fg)}.sb-empty{padding:16px;margin:0;color:var(--muted);font-size:14px}
+.sb-progress{display:inline-flex;align-items:center;gap:8px;min-width:120px}.sb-progress-track{flex:1;height:6px;min-width:60px;border-radius:999px;background:var(--bg-soft);overflow:hidden}.sb-progress-fill{display:block;height:100%;background:var(--accent);border-radius:inherit}.sb-progress-label{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}.keymap-box .km-output{display:flex;flex-wrap:wrap;gap:12px 20px}.km-context{min-width:220px;flex:1 1 260px}.km-title{font-weight:600;margin-bottom:4px}.km-general{font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:0 6px}.km-table{width:100%;margin:0}.km-keys{white-space:nowrap;width:1%}.km-keys kbd{display:inline-block;min-width:1.6em;text-align:center;padding:1px 6px;font:12px var(--mono);border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:5px;background:var(--surface)}.km-plus{margin:0 3px;color:var(--muted)}.km-hold,.km-note{font-size:.9em;color:var(--muted)}.km-conflict td{background:color-mix(in srgb,var(--danger) 14%,transparent)}.km-overlap td{background:color-mix(in srgb,#e0a100 16%,transparent)}.km-issue{width:100%;font-size:.9em}.km-issue-conflict{color:var(--danger-text)}.km-issue-overlap{color:#c48a00}.dialogue-box{border:1px solid var(--border);border-radius:var(--r-md);padding:10px 14px;background:var(--surface);margin:14px 0}.dlg-node{border-left:2px solid var(--border);padding:2px 0 2px 10px;margin:8px 0}.dlg-id{font:12px var(--mono);color:var(--muted)}.dlg-line{margin:4px 0}.dlg-speaker{color:var(--accent-text)}.dlg-start,.dlg-flag,.dlg-cond{font:11px var(--mono);border:1px solid var(--border);border-radius:999px;padding:0 6px}.dlg-end{color:var(--muted);font-style:italic}.dlg-issue{color:var(--danger-text);font-size:.9em}.sb-panel{padding:12px}.sb-table-wrap{overflow-x:auto}.sb-table{width:100%;margin:0}.sb-group-row td{background:var(--bg-side);font-weight:600;font-size:13px}.sb-group{margin:12px 0 8px;font-size:14px}.sb-count{color:var(--faint);font-weight:400;font-size:12px}.sb-chip{display:inline-block;padding:1px 7px;border-radius:999px;background:var(--bg-soft);font-size:12px;color:var(--fg)}.sb-empty{padding:16px;margin:0;color:var(--muted);font-size:14px}
 .sb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.sb-card{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg);overflow:hidden}.sb-card-cover{height:110px;margin:-10px -12px 4px;background:var(--bg-soft);border-bottom:1px solid var(--border);overflow:hidden}.sb-card-cover img{width:100%;height:100%;object-fit:cover;display:block;border-radius:0}.sb-card-title{font-weight:600;font-size:14px}.sb-card-prop{display:flex;justify-content:space-between;gap:8px;font-size:12.5px}.sb-card-prop>span:first-child{color:var(--muted)}
 .sb-list{margin:4px 0;padding-left:20px}.sb-list li{margin:4px 0}.sb-list-meta{margin-left:8px;font-size:12.5px;color:var(--muted)}
 .sb-kanban{display:flex;gap:10px;overflow-x:auto;align-items:flex-start}.sb-col{flex:0 0 220px;display:flex;flex-direction:column;gap:8px;padding:8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg-side)}.sb-col-head{font-weight:600;font-size:13px}.sb-lanes{display:flex;flex-direction:column;gap:12px}.sb-lane-head{font-size:13px;font-weight:600;color:var(--muted);margin-bottom:6px}

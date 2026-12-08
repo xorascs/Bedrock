@@ -369,5 +369,31 @@ export function createWebNet(deps: {
       await deps.store.putBinaryMeta(rel, hash, bytes.byteLength)
       return 'ok'
     },
+    async ghRequest(endpoint: string, init?: { method?: 'GET' | 'POST'; body?: string; etag?: string; binary?: boolean }) {
+      if (!deps.activeVault()) return { status: 0, error: 'Нет хранилища' }
+      if (!endpoint.startsWith('/gh/')) return { status: 400, error: 'Некорректный адрес' }
+      try {
+        const headers: Record<string, string> = { ...(await authHeaders()) }
+        if (init?.etag) headers['If-None-Match'] = init.etag
+        if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
+        const res = await fetch(serverUrl(vaultPath(endpoint.slice(1))), {
+          method: init?.method ?? 'GET',
+          headers,
+          body: init?.body,
+          referrerPolicy: 'no-referrer',
+        })
+        const etag = res.headers.get('ETag') ?? undefined
+        const contentType = res.headers.get('Content-Type') ?? undefined
+        if (res.status === 304) return { status: 304, etag }
+        if (!res.ok) {
+          const data = (await res.json().catch(() => null)) as { error?: string } | null
+          return { status: res.status, error: data?.error || `Сервер ответил ${res.status}` }
+        }
+        if (init?.binary) return { status: res.status, etag, contentType, bytes: new Uint8Array(await res.arrayBuffer()) }
+        return { status: res.status, etag, contentType, text: await res.text() }
+      } catch {
+        return { status: 0, error: 'Сервер недоступен' }
+      }
+    },
   }
 }

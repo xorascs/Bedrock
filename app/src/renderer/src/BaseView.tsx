@@ -4,11 +4,14 @@ import './bases/bases-extra.css'
 import { type Document, parseDocument } from 'yaml'
 import type * as Y from 'yjs'
 import { applyTextDiff } from '../../../../shared/diff.ts'
-import { type BaseConfig, type BaseView as View, columnLabel, groupId, newNoteDefaults, normalize, parseBase, parseCoords, placeCard, type Row, runView, splitSwimlanes, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
+import { type BaseConfig, type BaseView as View, columnLabel, groupId, newNoteDefaults, normalize, propertyOptions, safeNoteName, parseBase, parseCoords, placeCard, type Row, runView, splitSwimlanes, SUMMARIES, SUMMARY_LABELS, type ViewType } from './bases/base'
 import { BaseMap } from './bases/BaseMap'
 import { CalendarView } from './bases/CalendarView'
 import DOMPurify from 'dompurify'
-import { DateValue, display, Duration, FileRef, Link, Rich } from './bases/expr'
+import { DateValue, display, Duration, type FileInfo, FileRef, Link, Rich } from './bases/expr'
+import { toCSharpWrapper, toUnityJson, unityClassName } from '../../../../shared/unityExport.ts'
+import { extractUnityRefs, type GhItemKind, resolveUnityPath } from '../../../../shared/github.ts'
+import { ensureGithubTree, getGhItemCached, getTreeState, githubConfig, githubVersion, openBalancePrDialog, openUnityPreview, subscribeGithub } from './githubClient'
 import { FilterEditor } from './bases/FilterEditor'
 import { Kanban } from './bases/Kanban'
 import { confirmDialog } from './ConfirmDialog'
@@ -66,8 +69,11 @@ export function BaseFile({ doc, ...rest }: Omit<Props, 'text' | 'setText'> & { d
 /** Obsidian Bases: the vault's files as a table, cards or a list, filtered and computed by the base's YAML. */
 export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, open, openFile }: Props) {
   const version = useSyncExternalStore(vault.subscribe, () => vault.version)
+  const ghVer = useSyncExternalStore(subscribeGithub, githubVersion)
   const stats = useStats(vault)
   const { config, error } = useMemo(() => parseBase(text), [text])
+  const isGithubSource = config.source === 'github'
+  const ghCfg = githubConfig(vault)
   const [chosen, setChosen] = useState(0)
   const index = fixedView ? Math.max(0, config.views.findIndex((v) => v.name === fixedView)) : Math.min(chosen, config.views.length - 1)
   const view = config.views[index]
@@ -77,14 +83,48 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
-  const files = useMemo(() => vault.baseFiles(stats), [vault, version, stats]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (isGithubSource && ghCfg && !getTreeState(ghCfg)) void ensureGithubTree(false, ghCfg)
+  }, [isGithubSource, ghCfg?.repo, ghCfg?.branch]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { files, ghBacklinks } = useMemo(() => {
+    if (!isGithubSource) return { files: vault.baseFiles(stats), ghBacklinks: undefined }
+    const tree = getTreeState(ghCfg)
+    const entries = tree?.entries ?? []
+    const rootPrefix = ghCfg?.assetsRoot ? `${ghCfg.assetsRoot.toLowerCase()}/` : ''
+    const filtered = rootPrefix ? entries.filter((e) => e.path.toLowerCase().startsWith(rootPrefix)) : entries
+    const back = new Map<string, string[]>()
+    for (const n of vault.list()) {
+      if (!n.path.endsWith('.md')) continue
+      for (const ref of extractUnityRefs(vault.text(n.id))) {
+        const hit = resolveUnityPath(ref.query, entries, ghCfg?.assetsRoot)
+        if (hit.status === 'found') {
+          const list = back.get(hit.path) ?? []
+          if (!list.includes(n.path)) list.push(n.path)
+          back.set(hit.path, list)
+        }
+      }
+    }
+    const virtualFiles: FileInfo[] = filtered.map((e) => ({
+      path: e.path,
+      ctime: 0,
+      mtime: 0,
+      size: e.size ?? 0,
+      tags: [],
+      links: [],
+      embeds: [],
+      props: { sha: e.sha.slice(0, 7), documented: (back.get(e.path)?.length ?? 0) > 0 },
+    }))
+    return { files: virtualFiles, ghBacklinks: (p: string) => back.get(p) ?? [] }
+  }, [isGithubSource, vault, version, stats, ghVer, ghCfg?.repo, ghCfg?.branch, ghCfg?.assetsRoot]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const result = useMemo(() => {
     const resolve = (t: string) => {
       const id = vault.resolve(t)
       return id ? (vault.entry(id)?.path ?? null) : null
     }
-    return runView(config, view, { files, self: files.find((f) => f.path === selfPath), resolve })
-  }, [config, view, files, selfPath, vault])
+    return runView(config, view, { files, self: files.find((f) => f.path === selfPath), resolve, backlinks: ghBacklinks })
+  }, [config, view, files, selfPath, vault, ghBacklinks])
 
   /** Edits the YAML through its syntax tree, so comments and the rest of the file stay as written. */
   const edit = setText
@@ -180,6 +220,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     : []
 
   const openPath = (path: string) => {
+    if (isGithubSource) return void openUnityPreview(path)
     const id = vault.idByPath(path)
     if (id) openFile(id)
   }
@@ -230,9 +271,14 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
 
   const templates = vault.templates()
   /** A note that lands in this view: optional template + folder and properties from its filters (and column/swimlane/date). */
-  const newNote = (extra: Record<string, unknown> = {}, templateId?: string) => {
+  const newNote = (extra: Record<string, unknown> = {}, templateId?: string, opts: { name?: string; open?: boolean } = {}): string | null => {
     const { folder, props } = newNoteDefaults(config, view)
-    const id = vault.newNote(folder ? `${folder}/` : '')
+    let id: string
+    if (opts.name) {
+      const made = createNamed(vault, folder, opts.name)
+      if ('error' in made) return (notify(made.error), null)
+      id = made.id
+    } else id = vault.newNote(folder ? `${folder}/` : '')
     const tplId =
       templateId === ''
         ? undefined
@@ -251,7 +297,8 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
       merged.tags = [...new Set([...prev, ...merged.tags.map(String)])]
     }
     for (const [k, v] of Object.entries(merged)) vault.setProperty(id, k, v)
-    openFile(id)
+    if (opts.open !== false) openFile(id)
+    return id
   }
   const pickTemplateNewNote = (e: React.MouseEvent) =>
     showContextMenu(e, [
@@ -266,6 +313,40 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   }
   // BOM: Excel otherwise reads UTF-8 Cyrillic as mojibake
   const saveCsv = () => downloadBlob(new Blob(['﻿', csv()], { type: 'text/csv;charset=utf-8' }), `${view.name}.csv`)
+  /** The view's rows as plain values for Unity export: numbers and booleans stay, lists of text, the rest as shown. */
+  const exportTable = () => ({
+    name: view.name,
+    columns: columns.map((c) => c.replace(/^(note|formula|file)\./, '')),
+    rows: visible.flatMap((g) => g.rows.map((r) => columns.map((c) => (c === 'file.name' ? display(new FileRef(r.file)) : plainValue(r.values[c]))))), // the name as the table shows it
+  })
+  const exportMenu = (e: React.MouseEvent) => {
+    const t = exportTable()
+    const copy = (text: string, what: string) => () => void navigator.clipboard.writeText(text).then(() => notify(tx('{0} скопирован', what), 'info'))
+    const base = unityClassName(t)
+    showContextMenu(e, [
+      { label: tx('Скачать CSV'), icon: Download, run: saveCsv },
+      { label: tx('Скачать JSON (Unity)'), run: () => downloadBlob(new Blob([toUnityJson(t)], { type: 'application/json' }), `${base}.json`) },
+      { label: tx('Копировать JSON (Unity)'), run: copy(toUnityJson(t), 'JSON') },
+      { label: tx('Копировать JSON-массив (Newtonsoft)'), run: copy(toUnityJson(t, { flat: true }), 'JSON') },
+      { separator: true },
+      { label: tx('Копировать C# (struct + ScriptableObject)'), run: copy(toCSharpWrapper(t), 'C#') },
+      { label: tx('Скачать C#'), run: () => downloadBlob(new Blob([toCSharpWrapper(t)], { type: 'text/plain' }), `${base}.cs`) },
+      ...(ghCfg && !vault.client.readOnly
+        ? [
+            { separator: true as const },
+            {
+              label: tx('Отправить PR в GitHub…'),
+              run: () =>
+                openBalancePrDialog({
+                  suggestedPath: `${ghCfg.assetsRoot || 'Assets/_Project'}/Data/${base}.json`,
+                  content: toUnityJson(t),
+                  defaultTitle: tx('Обновить таблицу: {0}', view.name),
+                }),
+            },
+          ]
+        : []),
+    ])
+  }
   const copyCsv = () => {
     void navigator.clipboard.writeText(csv()).then(() => {
       setCopied(true)
@@ -273,18 +354,44 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     })
   }
 
+  /** Values this property already has across the vault: the text editor offers them (a combobox; any value still goes). */
+  const suggestions = (column: string) => {
+    const k = column.slice(5)
+    return [...new Set(files.flatMap((f) => { const v = f.props[k]; return Array.isArray(v) ? v.map(String) : v == null || v === '' ? [] : [String(v)] }))].sort((a, b) => a.localeCompare(b, 'ru', { numeric: true })).slice(0, 200)
+  }
   const cellOf = (row: Row, column: string) => {
     const key = `${row.file.path}\u0000${column}`
-    const editable = column.startsWith('note.') && row.file.path.endsWith('.md')
+    const editable = !isGithubSource && !vault.client.readOnly && column.startsWith('note.') && row.file.path.endsWith('.md')
+    const options = editable ? propertyOptions(config, column) : null
+    if (options) {
+      // properties.<k>.options: one click picks a value; a value outside the list still shows (and stays selectable)
+      const raw = row.file.props[column.slice(5)]
+      const current = raw == null ? '' : Array.isArray(raw) ? raw.join(', ') : String(raw)
+      const id = vault.idByPath(row.file.path)
+      return (
+        <select className="base-cell-select" value={current} onChange={(e) => id && vault.setProperty(id, column.slice(5), e.target.value === '' ? null : parseInput(e.target.value, false))}>
+          <option value="">—</option>
+          {[...options, ...(current && !options.includes(current) ? [current] : [])].map((o) => <option key={o} value={o}>{o}</option>)}
+        </select>
+      )
+    }
     if (editing === key) {
       const raw = row.file.props[column.slice(5)]
       const kind = kindOf(column.slice(5), raw)
       const type = kind === 'number' ? 'number' : kind === 'date' ? 'date' : kind === 'datetime' ? 'datetime-local' : 'text'
       const text = Array.isArray(raw) ? raw.join(', ') : raw == null ? '' : String(raw)
+      const listId = type === 'text' ? `base-sugg-${column}` : undefined
       return (
+        <>
+        {listId && (
+          <datalist id={listId}>
+            {suggestions(column).map((v) => <option key={v} value={v} />)}
+          </datalist>
+        )}
         <input
           className="base-cell-input"
           autoFocus
+          list={listId}
           type={type}
           defaultValue={type === 'date' ? text.slice(0, 10) : type === 'datetime-local' ? text.replace(' ', 'T').slice(0, 16) : text}
           onBlur={(e) => commitCell(row, column, e.target.value)}
@@ -293,6 +400,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
             if (e.key === 'Escape') setEditing(null)
           }}
         />
+        </>
       )
     }
     const value = row.values[column]
@@ -305,7 +413,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
     }
     return (
       <span className={editable ? 'base-editable' : undefined} onDoubleClick={editable ? () => setEditing(key) : undefined} title={editable ? tx('Двойной щелчок — изменить') : undefined}>
-        <Value value={value} vault={vault} open={open} openPath={openPath} />
+        <Value value={value} column={column} vault={vault} open={open} openPath={openPath} />
       </span>
     )
   }
@@ -353,7 +461,7 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
         <span className="base-count muted">{q ? tx("{0} из {1}", shown, result.total) : result.total} {plural(result.total)}</span>
         <input className="base-search" placeholder={tx("Найти…")} value={query} onChange={(e) => setQuery(e.target.value)} />
         <button className="icon-btn" title={copied ? tx('Скопировано') : tx('Скопировать как CSV')} aria-label={tx("Скопировать как CSV")} onClick={copyCsv}><Icon icon={ClipboardCopy} size={15} /></button>
-        <button className="icon-btn" title={tx("Сохранить как CSV")} aria-label={tx("Сохранить как CSV")} onClick={saveCsv}><Icon icon={Download} size={15} /></button>
+        <button className="icon-btn" title={tx('Экспорт: CSV, JSON и C# для Unity')} aria-label={tx('Экспорт: CSV, JSON и C# для Unity')} onClick={exportMenu}><Icon icon={Download} size={15} /></button>
         <button className="icon-btn" title={tx("Новая заметка")} aria-label={tx("Новая заметка")} onClick={() => newNote()}><Icon icon={FilePlus} size={15} /></button>
         {templates.length > 0 && (
           <button className="icon-btn" title={tx("Новая заметка по шаблону")} aria-label={tx("Новая заметка по шаблону")} onClick={pickTemplateNewNote}>
@@ -436,6 +544,13 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
                   )}
                 </Fragment>
               ))}
+              {!isGithubSource && !vault.client.readOnly && (
+                <tr className="base-quick-row">
+                  <td colSpan={columns.length}>
+                    <QuickAdd create={(name, open) => newNote({}, undefined, { name, open }) !== null} />
+                  </td>
+                </tr>
+              )}
             </tbody>
             {(edit || view.summaries) && (
               <tfoot>
@@ -570,12 +685,39 @@ export function BaseView({ vault, text, setText, selfPath, fixedView, embedded, 
   )
 }
 
-function Value({ value, vault, open, openPath, empty = '' }: { value: unknown; vault: Vault; open: (t: string) => void; openPath: (p: string) => void; empty?: string }) {
+const GH_URL_VAL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|commit)\/([0-9a-f]{7,40}|\d+)(?:[#?].*)?$/i
+const GH_SHORT_VAL = /^(gh|pr)\s*#(\d{1,7})$/i
+
+function GhBadge({ repo, kind, id }: { repo: string; kind: GhItemKind; id: string }) {
+  const info = getGhItemCached(repo, kind, id)
+  const state = info?.state ?? 'pending'
+  const prefix = kind === 'commit' ? '' : kind === 'pr' ? 'PR #' : '#'
+  const shortId = kind === 'commit' ? id.slice(0, 7) : id
+  const stateText = state === 'merged' ? tx('Merged') : state === 'closed' ? tx('Closed') : state === 'open' ? tx('Open') : state === 'commit' ? tx('Commit') : ''
+  const url = info?.url ?? `https://github.com/${repo}/${kind === 'pr' ? 'pull' : kind === 'commit' ? 'commit' : 'issues'}/${id}`
+  return (
+    <a
+      className="gh-badge"
+      data-gh-state={state}
+      href={url}
+      title={info?.title ? (info.author ? `${info.title} (${info.author})` : info.title) : `${repo} ${prefix}${shortId}`}
+      onClick={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void window.bedrock.openInBrowser(url)
+      }}
+    >
+      {stateText ? `${prefix}${shortId} · ${stateText}` : `${prefix}${shortId}`}
+    </a>
+  )
+}
+
+function Value({ value, column, vault, open, openPath, empty = '' }: { value: unknown; column?: string; vault: Vault; open: (t: string) => void; openPath: (p: string) => void; empty?: string }) {
   if (value == null || value === '' || (Array.isArray(value) && !value.length)) return <span className="muted">{empty}</span>
   if (Array.isArray(value)) {
     return (
       <span className="base-chips">
-        {value.map((v, i) => <span key={i} className="base-chip"><Value value={v} vault={vault} open={open} openPath={openPath} /></span>)}
+        {value.map((v, i) => <span key={i} className="base-chip"><Value value={v} column={column} vault={vault} open={open} openPath={openPath} /></span>)}
       </span>
     )
   }
@@ -584,14 +726,42 @@ function Value({ value, vault, open, openPath, empty = '' }: { value: unknown; v
   if (value instanceof Link) return <a className="internal-link" onClick={() => open(value.path.replace(/\.md$/, ''))}>{display(value)}</a>
   if (value instanceof FileRef) return <a className="internal-link" onClick={() => openPath(value.info.path)}>{display(value)}</a>
   if (typeof value === 'boolean') return <input type="checkbox" checked={value} readOnly disabled />
+  const ghCfg = githubConfig(vault)
+  if (typeof value === 'string') {
+    const um = GH_URL_VAL.exec(value.trim())
+    if (um) return <GhBadge repo={um[1]} kind={um[2].toLowerCase() === 'pull' ? 'pr' : um[2].toLowerCase() === 'commit' ? 'commit' : 'issue'} id={um[3]} />
+    if (ghCfg) {
+      const sm = GH_SHORT_VAL.exec(value.trim())
+      if (sm) return <GhBadge repo={ghCfg.repo} kind={sm[1].toLowerCase() === 'pr' ? 'pr' : 'issue'} id={sm[2]} />
+    }
+  }
+  if (ghCfg && column) {
+    const propName = column.replace(/^note\./, '').toLowerCase()
+    const rawStr = String(value).trim().replace(/^#/, '')
+    if ((propName === 'issue' || propName === 'pr') && /^\d{1,7}$/.test(rawStr)) {
+      return <GhBadge repo={ghCfg.repo} kind={propName === 'pr' ? 'pr' : 'issue'} id={rawStr} />
+    }
+    if (propName === 'commit' && /^[0-9a-f]{7,40}$/i.test(rawStr)) {
+      return <GhBadge repo={ghCfg.repo} kind="commit" id={rawStr} />
+    }
+  }
   if (typeof value === 'string' && /^#[^\s#]+$/.test(value)) return <span className="tag">{value}</span>
   if (typeof value === 'string' && /^https?:\/\//.test(value)) return <a href={value} onClick={(e) => (e.preventDefault(), window.open(value))}>{value}</a>
   if (value instanceof DateValue || typeof value === 'number') return <span className="base-num">{display(value)}</span>
   return <>{display(value)}</>
 }
 
-/** image(), icon(), html() from a formula. */
+/** image(), icon(), html(), bar() from a formula. */
 function RichValue({ value, vault }: { value: Rich; vault: Vault }) {
+  if (value.kind === 'bar') {
+    const pct = Math.round(value.value * 100)
+    return (
+      <span className="base-progress" title={`${value.src} (${pct}%)`}>
+        <span className="base-progress-track"><span className="base-progress-fill" style={{ width: `${pct}%` }} /></span>
+        <span className="base-progress-label">{value.src}</span>
+      </span>
+    )
+  }
   if (value.kind === 'icon') return <Icon icon={iconByName(value.src)} size={15} />
   if (value.kind === 'html') return <span className="base-html" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(value.src) }} />
   const src = /^(https?|data|blob):/.test(value.src) ? value.src : vaultImage(value.src, vault)
@@ -903,4 +1073,42 @@ function ViewSettings({ config, view, available, label, canDelete, edit, index, 
       )}
     </div>
   )
+}
+
+/** "+ New record…" under a table: Enter makes a note with that name and keeps the focus here for the next one; Shift+Enter also opens it. */
+function QuickAdd({ create }: { create: (name: string, open: boolean) => boolean }) {
+  const [name, setName] = useState('')
+  return (
+    <input
+      className="base-quick-input"
+      placeholder={tx('+ Новая запись… (Enter — добавить, Shift+Enter — добавить и открыть)')}
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setName('')
+        if (e.key !== 'Enter' || !name.trim() || e.nativeEvent.isComposing) return
+        e.preventDefault()
+        if (create(name.trim(), e.shiftKey)) setName('')
+      }}
+    />
+  )
+}
+
+/** A note named `name` in `folder`: unsafe characters replaced, "name 2", "name 3"… when taken. */
+function createNamed(vault: Vault, folder: string, name: string): { id: string } | { error: string } {
+  const base = safeNoteName(name)
+  if (!base) return { error: tx('Пустое имя') }
+  const dir = folder ? `${folder}/` : ''
+  for (let n = 1; n < 1000; n++) {
+    const path = `${dir}${n === 1 ? base : `${base} ${n}`}.md`
+    if (!vault.idByPath(path)) return vault.createAt(path, '')
+  }
+  return { error: tx('Не удалось подобрать свободное имя') }
+}
+
+/** For export: numbers, booleans and text as they are, lists as text lists, links / dates / bars as shown. */
+function plainValue(v: unknown): unknown {
+  if (v == null || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return v ?? null
+  if (Array.isArray(v)) return v.map((x) => display(x))
+  return display(v)
 }

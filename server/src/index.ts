@@ -17,6 +17,7 @@ import { handleApi, handleMcp, type Store } from './api.ts'
 import { type AdminUser, authenticate, type DynamicUser, staticGoogleUsers, validateAdminUser } from './auth.ts'
 import { blobHashFromKey, blobKey, deadBlobHashes, historyKey, mergeHistory, type HistoryEntry } from './blobs.ts'
 import { isAllowedSocketOrigin, preflight, withCors } from './cors.ts'
+import { type AdminGithubRecord, type GhAction, handleGithub, validateAdminGithub } from './github.ts'
 import { pathError, stableJson } from './notes.ts'
 import { serveSite, Site, type SiteInput, type SiteSettings } from './site.ts'
 import { makeTicket, readTicket } from './tickets.ts'
@@ -170,6 +171,38 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     return new Response('Method not allowed', { status: 405 })
   }
 
+  // Admin panel API: manage GitHub PAT & allowlist (owner only via ADMIN_EMAILS secret; token is never sent back to clients).
+  if (pathname === '/admin/github') {
+    const who = await authenticate(req, env, 'USER_', undefined, lookupUser)
+    if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!who.isAdmin) return Response.json({ error: 'Forbidden' }, { status: 403 })
+    const secretSet = !!env.GITHUB_TOKEN?.trim()
+    if (req.method === 'GET') {
+      const row = (await (await adminStub().fetch('https://admin/_admin/github')).json()) as { hasToken: boolean; allowedRepos: string }
+      return Response.json({
+        hasToken: secretSet || row.hasToken,
+        source: secretSet ? 'secret' : row.hasToken ? 'panel' : 'none',
+        allowedRepos: secretSet ? (env.GITHUB_ALLOWED_REPOS ?? '') : row.allowedRepos,
+        secretConfigured: secretSet,
+      })
+    }
+    if (req.method === 'POST') {
+      const cur = (await (await adminStub().fetch('https://admin/_admin/github')).json()) as { hasToken: boolean }
+      const check = validateAdminGithub(await req.json().catch(() => null), cur.hasToken)
+      if (!check.ok) return Response.json({ error: check.error }, { status: 400 })
+      await adminStub().fetch('https://admin/_admin/github', {
+        method: 'POST',
+        body: JSON.stringify({ ...(check.token ? { token: check.token } : {}), allowedRepos: check.allowedRepos }),
+      })
+      return Response.json({ ok: true })
+    }
+    if (req.method === 'DELETE') {
+      await adminStub().fetch('https://admin/_admin/github', { method: 'DELETE' })
+      return Response.json({ ok: true })
+    }
+    return new Response('Method not allowed', { status: 405 })
+  }
+
   // Public site: no key, the object decides what is published.
   const site = pathname.match(/^\/site\/([\w-]{1,64})(?:\/.*)?$/)
   if (site) {
@@ -193,6 +226,18 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     headers.set('X-User', who.name)
     if (who.readOnly) headers.set('X-Role', 'ro')
     return toVault(api[1] ?? api[2])
+  }
+
+  // Stateless GitHub proxy for Unity repo integration: authenticated directly in the Worker (0 vault DO wakeups).
+  const gh = pathname.match(/^\/v\/([\w-]{1,64})\/gh\/(tree|file|commits|items|pr|issue)$/)
+  if (gh) {
+    const who = await authenticate(req, env, 'USER_', gh[1], lookupUser)
+    if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    const readAdminGithub = () =>
+      adminStub()
+        .fetch('https://admin/_admin/github?internal=1')
+        .then((r) => (r.ok ? (r.json() as Promise<AdminGithubRecord>) : null))
+    return handleGithub(req, env, gh[1], gh[2] as GhAction, who, fetch, readAdminGithub)
   }
 
   const route = pathname.match(/^\/v\/([\w-]{1,64})(?:\/blob\/([0-9a-f]{64})|\/history\/([\w:-]{1,64})|\/(create)|\/(whoami)|\/(ticket)|\/(append))?$/)
@@ -267,6 +312,7 @@ export class Vault extends DurableObject<Env> {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS history_meta (doc TEXT PRIMARY KEY, seq INTEGER NOT NULL, updated INTEGER NOT NULL)')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blob_chunks (hash TEXT NOT NULL, i INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (hash, i))')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS allowed_users (email TEXT PRIMARY KEY, name TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 0, vaults TEXT NOT NULL DEFAULT \'\', added_at INTEGER NOT NULL DEFAULT 0)')
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS admin_github (id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT \'\', allowed_repos TEXT NOT NULL DEFAULT \'\', updated_at INTEGER NOT NULL DEFAULT 0)')
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // keepalive without waking up
   }
 
@@ -279,7 +325,7 @@ export class Vault extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
-    if (path === '/_admin/lookup' || path === '/_admin/users') return this.adminRoute(req, url)
+    if (path === '/_admin/lookup' || path === '/_admin/users' || path === '/_admin/github') return this.adminRoute(req, url)
     const xVault = req.headers.get('X-Vault')
     if (xVault && this.vaultName !== xVault) {
       this.vaultName = xVault
@@ -342,6 +388,27 @@ export class Vault extends DurableObject<Env> {
       const email = url.searchParams.get('email')?.toLowerCase() ?? ''
       const row = sql.exec<{ email: string; name: string; read_only: number; vaults: string }>('SELECT email, name, read_only, vaults FROM allowed_users WHERE email = ?', email).toArray()[0]
       return row ? Response.json(toUser(row)) : new Response(null, { status: 404 })
+    }
+    if (url.pathname === '/_admin/github') {
+      if (req.method === 'GET') {
+        const row = sql.exec<{ token: string; allowed_repos: string }>('SELECT token, allowed_repos FROM admin_github WHERE id = ?', 'default').toArray()[0]
+        if (url.searchParams.get('internal') === '1') {
+          return Response.json({ token: row?.token ?? '', allowedRepos: row?.allowed_repos ?? '' })
+        }
+        return Response.json({ hasToken: !!row?.token, allowedRepos: row?.allowed_repos ?? '' })
+      }
+      if (req.method === 'POST') {
+        const body = (await req.json()) as { token?: string; allowedRepos: string }
+        const existing = sql.exec<{ token: string }>('SELECT token FROM admin_github WHERE id = ?', 'default').toArray()[0]?.token ?? ''
+        const nextToken = body.token?.trim() || existing
+        sql.exec('INSERT OR REPLACE INTO admin_github (id, token, allowed_repos, updated_at) VALUES (?, ?, ?, ?)', 'default', nextToken, body.allowedRepos, Date.now())
+        return Response.json({ ok: true })
+      }
+      if (req.method === 'DELETE') {
+        sql.exec('DELETE FROM admin_github WHERE id = ?', 'default')
+        return Response.json({ ok: true })
+      }
+      return new Response('Method not allowed', { status: 405 })
     }
     if (req.method === 'GET') {
       const rows = sql.exec<{ email: string; name: string; read_only: number; vaults: string }>('SELECT email, name, read_only, vaults FROM allowed_users ORDER BY added_at DESC, email ASC').toArray()

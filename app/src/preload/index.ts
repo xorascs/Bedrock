@@ -7,6 +7,7 @@ export type Config = { vaultPath: string; serverUrl: string; vaultId: string; us
 /** The Google account of this computer; `available`: this build can sign in with Google. */
 export type AccountInfo = { available: boolean; account: { email: string; name: string; picture?: string } | null }
 export type AdminUser = { email: string; name: string; readOnly: boolean; vaults: string[]; source: 'secret' | 'panel' }
+export type AdminGithubStatus = { hasToken: boolean; source: 'secret' | 'panel' | 'none'; allowedRepos: string; secretConfigured: boolean }
 /** A vault this computer knows (Manage vaults). `label` is the name shown in the switcher. */
 export type VaultInfo = { id: string; label: string; vaultPath: string; serverUrl: string; vaultId: string; userName: string; hasAccessKey: boolean; active: boolean }
 export type UpdateStatus =
@@ -23,6 +24,8 @@ export type BackgroundSyncConfig = { intervalMinutes: number; wifiOnly: boolean;
 export type BackgroundSyncStatus = BackgroundSyncConfig & { pending: number; lastSyncAt: number; lastSyncStatus: string }
 export type VaultExportResult = { cancelled: boolean; exported: number; skipped: number }
 export type VaultImportResult = { cancelled: boolean; imported: number; obsidian: number; skipped: number }
+export type GhRequestInit = { method?: 'GET' | 'POST'; body?: string; etag?: string; binary?: boolean }
+export type GhResponse = { status: number; etag?: string; contentType?: string; text?: string; bytes?: Uint8Array; error?: string }
 
 /** Subscribes to an event from the main process; returns the unsubscribe function. */
 function on<T extends unknown[]>(channel: string, callback: (...args: T) => void) {
@@ -43,6 +46,18 @@ const api = {
   /** Resolves to an error message, or null when saved. */
   setConfig: (config: Config): Promise<string | null> => ipcRenderer.invoke('config:set', config),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder'),
+  /** The active vault's Unity project folder for calc exports (desktop only; null elsewhere or unset). */
+  unityRoot: (): Promise<string | null> => ipcRenderer.invoke('unity:root'),
+  pickUnityRoot: (): Promise<string | null> => ipcRenderer.invoke('unity:pick-root'),
+  /** Writes a .json/.csv/.txt under the Unity folder; resolves to the absolute path written. */
+  writeUnityExport: (relPath: string, content: string): Promise<string> => ipcRenderer.invoke('unity:write-export', relPath, content),
+  /** Reads a file from the local Unity project folder (desktop only; null when missing or on web/mobile). */
+  readUnityFile: (relPath: string, binary?: boolean): Promise<{ text?: string; bytes?: Uint8Array; size: number } | null> =>
+    ipcRenderer.invoke('unity:read-file', relPath, binary),
+  /** Opens a file in the default IDE or reveals it in Explorer (desktop only). */
+  openUnityFile: (relPath: string, reveal?: boolean): Promise<boolean> => ipcRenderer.invoke('unity:open-file', relPath, reveal),
+  /** Authenticated proxy call to /v/<vault>/gh/<endpoint> on the Bedrock Cloudflare Worker (0 DO wakeups). */
+  ghRequest: (endpoint: string, init?: GhRequestInit): Promise<GhResponse> => ipcRenderer.invoke('gh:request', endpoint, init),
 
   getAccount: (): Promise<AccountInfo> => ipcRenderer.invoke('account:get'),
   /** Opens Google in the system browser; resolves to an error message, or null when signed in. */
@@ -55,6 +70,9 @@ const api = {
   adminListUsers: (): Promise<{ users: AdminUser[] } | string> => ipcRenderer.invoke('admin:list'),
   adminAddUser: (user: { email: string; name: string; readOnly: boolean; vaults: string }): Promise<string | null> => ipcRenderer.invoke('admin:add', user),
   adminRemoveUser: (email: string): Promise<string | null> => ipcRenderer.invoke('admin:remove', email),
+  adminGetGithub: (): Promise<AdminGithubStatus | string> => ipcRenderer.invoke('admin:github:get'),
+  adminSetGithub: (cfg: { token?: string; allowedRepos: string }): Promise<string | null> => ipcRenderer.invoke('admin:github:set', cfg),
+  adminClearGithub: (): Promise<string | null> => ipcRenderer.invoke('admin:github:clear'),
 
   /** Several vaults: add (and switch to it), rename the label, remove from the list (files stay), switch (reloads the window). */
   listVaults: (): Promise<VaultInfo[]> => ipcRenderer.invoke('vaults:list'),

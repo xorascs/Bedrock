@@ -10,6 +10,8 @@ import { onRenderChange, renderSettings } from './renderSettings'
 import { isLongPressSuppressed } from './mobile'
 import { findTableTaskOffset } from './tables'
 import { tx } from './i18n.ts'
+import { BLOCK_EDIT, type BlockEdit, locateBlockEdit } from './bases/blockEdit'
+import { githubConfig, subscribeGithub } from './githubClient'
 
 const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+\[)(.)\]/
 
@@ -22,15 +24,19 @@ type Props = {
   openDate?: (date: string) => void
   /** Switches from Reading view to Editing mode when `doubleTapToEdit` is enabled. */
   onEdit?: () => void
+  /** Read-only vault access: blocks writing slider edits back to the note. */
+  readOnly?: boolean
 }
 
 /** Reading view: the note rendered; properties and checkboxes stay editable. */
-export function Reader({ doc, open, embed, refreshKey, openDate, onEdit }: Props) {
+export function Reader({ doc, open, embed, refreshKey, openDate, onEdit, readOnly = false }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const embedRef = useRef(embed)
   embedRef.current = embed
   const onEditRef = useRef(onEdit)
   onEditRef.current = onEdit
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
 
   useEffect(() => {
     const ytext = doc.getText('text')
@@ -91,25 +97,37 @@ export function Reader({ doc, open, embed, refreshKey, openDate, onEdit }: Props
       }
     }
 
+    // A calc slider released in this note (not in an embedded one): write that one line.
+    const onBlockEdit = (e: Event) => {
+      if (readOnlyRef.current || (e.target as HTMLElement).closest('.embed')) return
+      const at = locateBlockEdit(ytext.toString(), (e as CustomEvent<BlockEdit>).detail)
+      if (at) ytext.doc!.transact(() => (ytext.delete(at.from, at.to - at.from), ytext.insert(at.from, at.insert)))
+    }
+    el.addEventListener(BLOCK_EDIT, onBlockEdit)
     el.oncopy = (e) => handleCleanCopy(e, el)
     el.ondblclick = (e) => {
       if (!onEditRef.current || !getEditorSettings().doubleTapToEdit) return
       const target = e.target as HTMLElement | null
-      if (!target || target.closest('a, button, input, textarea, select, label, .properties, .embed, .reader-fold, pre, code')) return
+      if (!target || target.closest('a, button, input, textarea, select, label, .properties, .embed, .reader-fold, pre, code, .dialogue-box, .keymap-box, .calc-block')) return
       onEditRef.current()
     }
 
     render()
     renderRef.current = () => {
-      if (el.querySelector(".embed")) onChange() // only notes with embeds follow other notes
+      if (el.querySelector('.embed, .calc-block[data-uses]')) onChange() // only notes with embeds or calc use: follow other notes
     }
     ytext.observe(onChange)
     const offSettings = onRenderChange(onChange)
+    const offGh = subscribeGithub(() => {
+      if (githubConfig() && el.querySelector('.unity-link, .gh-badge')) onChange()
+    })
     return () => {
+      el.removeEventListener(BLOCK_EDIT, onBlockEdit)
       el.oncopy = null
       el.ondblclick = null
       ytext.unobserve(onChange)
       offSettings()
+      offGh()
       clearTimeout(timer)
     }
   }, [doc, open, openDate])

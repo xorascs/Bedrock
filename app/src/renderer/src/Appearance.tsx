@@ -286,6 +286,10 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
     </label>
   )
   const now = new Date()
+  const [unityRoot, setUnityRoot] = useState<string | null>(null)
+  useEffect(() => {
+    if (!isNonDesktop()) void window.bedrock.unityRoot().then(setUnityRoot)
+  }, [])
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide">
@@ -313,6 +317,21 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
         {template('uniqueTemplate', tx('Шаблон'))}
         <h3>{tx("При запуске")}</h3>
         {field('startupFile', tx('Открывать заметку'), tx('путь или имя; пусто — последние открытые'))}
+        <h3>{tx("Unity и GitHub")}</h3>
+        {field('githubRepo', tx('Репозиторий GitHub'), tx('owner/repo — токен хранится на сервере в секрете GITHUB_TOKEN'))}
+        {field('githubBranch', tx('Ветка GitHub'), tx('по умолчанию main'))}
+        {field('githubAssetsRoot', tx('Папка ассетов Unity'), tx('например Assets/_Project'))}
+        {!isNonDesktop() && (
+          <div className="setting">
+            <span>
+              {tx('Локальная папка проекта Unity')} <Scope />
+              {unityRoot && <small className="muted"> {unityRoot}</small>}
+            </span>
+            <button type="button" onClick={() => void window.bedrock.pickUnityRoot().then(setUnityRoot)}>
+              {unityRoot ? tx('Изменить…') : tx('Выбрать…')}
+            </button>
+          </div>
+        )}
         <FilesSettingsSection vault={vault} />
       </div>
     </div>

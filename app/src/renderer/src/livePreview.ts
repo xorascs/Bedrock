@@ -10,6 +10,10 @@ import { headings, stripTarget } from './links'
 import { openImageLightbox } from './lightbox'
 import { isLongPressSuppressed } from './mobile'
 import { type LinkNote, newBlockId, noteBlocks, parseLinkQuery, searchBlocks, searchHeadings, withBlockId } from './linkSuggest'
+import { applyTableFormulas } from './tableFormulas'
+import { BLOCK_EDIT, type BlockEdit, locateBlockEdit } from './bases/blockEdit'
+import { calcDepsKey } from './bases/calc'
+import { checkUnityPathStatus, githubConfig, subscribeGithub } from './githubClient'
 import { CALLOUT_TYPES, createWidgetElement, type EmbedSource, enhance, hasCodeBlock, renderMarkdown } from './markdown'
 import { findInlineMath, renderMath } from './math'
 import { cssClasses, focusNewProperty, isValidFrontmatter, readFrontmatter, renderProperties, withFrontmatter } from './properties'
@@ -258,11 +262,11 @@ const reindentBlock = (text: string, indent: string) => (indent ? text.split('\n
 
 /** Tables and callouts: rendered like Reading view until the cursor goes in (tables stay editable inline). */
 class RenderedWidget extends WidgetType {
-  constructor(readonly source: string, readonly host: LinkHost, readonly indent = '', readonly indentCols = 0) {
+  constructor(readonly source: string, readonly host: LinkHost, readonly indent = '', readonly indentCols = 0, readonly depKey = '') {
     super()
   }
   eq(other: RenderedWidget) {
-    return other.source === this.source && other.indent === this.indent && other.indentCols === this.indentCols
+    return other.source === this.source && other.indent === this.indent && other.indentCols === this.indentCols && other.depKey === this.depKey
   }
   toDOM(view: EditorView) {
     const div = document.createElement('div')
@@ -291,9 +295,16 @@ class RenderedWidget extends WidgetType {
       const callout = target.closest<HTMLElement>('.callout')
       if (callout) showContextMenu(e, calloutMenu(view, from, this.source, [...div.querySelectorAll('.callout')].indexOf(callout)))
     }
+    // A calc slider released: one line of this block changes (if the block is still what we rendered).
+    div.addEventListener(BLOCK_EDIT, (e) => {
+      const from = view.posAtDOM(div)
+      if (view.state.readOnly || view.state.sliceDoc(from, from + this.source.length) !== this.source) return
+      const at = locateBlockEdit(this.source, (e as CustomEvent<BlockEdit>).detail)
+      if (at) view.dispatch({ changes: { from: from + at.from, to: from + at.to, insert: at.insert } })
+    })
     div.onmousedown = (e) => {
       const target = e.target as HTMLElement
-      if (target.closest('.embed-widget, .bd-media, .cm-table-editor, .mermaid-viewport')) return
+      if (target.closest('.embed-widget, .bd-media, .cm-table-editor, .mermaid-viewport, .calc-sliders, .calc-actions, .dialogue-box, .block-actions, input, button, details')) return
       const link = target.closest<HTMLElement>('a.internal-link')
       if (link) return this.host.open(link.dataset.target!)
       if (target.closest('a, summary')) return
@@ -338,6 +349,7 @@ class RenderedWidget extends WidgetType {
           // Restore rendered HTML for this cell when unchanged
           cell.innerHTML = renderMarkdown(orig).replace(/^<p>([\s\S]*)<\/p>\s*$/, '$1')
           enhance(cell, this.host.embed)
+          applyTableFormulas(tableEl) // the restored cell may hold "=…"; the others already show results, which is what its refs need
           if (move) {
             const tr = tableEl.rows[move.row]
             const targetCell = tr?.cells[move.col]
@@ -712,11 +724,19 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
             out.push(Decoration.replace({ widget: new EmbedWidget(full, size, markdown, host, noteEmbed) }).range(from, to))
             return false
           }
-          const target = stripTarget(inner)
+          const rawTarget = inner.split('|')[0].trim()
           const pipe = inner.indexOf('|')
+          let linkClass: string
+          if (/^unity:/i.test(rawTarget)) {
+            const st = checkUnityPathStatus(rawTarget.slice(6).trim())
+            linkClass = `cm-wikilink cm-unity-link is-${st.status}`
+          } else {
+            const target = stripTarget(inner)
+            linkClass = host.exists(target) ? 'cm-wikilink' : 'cm-wikilink is-unresolved'
+          }
           const link = Decoration.mark({
-            class: host.exists(target) ? 'cm-wikilink' : 'cm-wikilink is-unresolved',
-            attributes: { 'data-target': inner.split('|')[0].trim() }, // with #heading / #^block: the hover preview shows that part
+            class: linkClass,
+            attributes: { 'data-target': rawTarget }, // with #heading / #^block: the hover preview shows that part
           })
           if (touched(from, to)) {
             add(link, open, close)
@@ -833,8 +853,11 @@ function build(state: EditorState, host: LinkHost): DecorationSet {
           const info = node.node.getChild('CodeInfo')
           const lang = info ? doc.sliceString(info.from, info.to).trim() : ''
           const block = indentedBlock(from, to)
-          if (block && hasCodeBlock(lang.split(/\s/)[0]) && !touched(block.lineFrom, to)) {
-            out.push(Decoration.replace({ widget: new RenderedWidget(doc.sliceString(block.lineFrom, to), host, block.indent, block.cols), block: true }).range(block.lineFrom, to))
+          const langName = lang.split(/\s/)[0]
+          if (block && hasCodeBlock(langName) && !touched(block.lineFrom, to)) {
+            const raw = doc.sliceString(block.lineFrom, to)
+            const depKey = /^calc$/i.test(langName) ? calcDepsKey(raw) : ''
+            out.push(Decoration.replace({ widget: new RenderedWidget(raw, host, block.indent, block.cols, depKey), block: true }).range(block.lineFrom, to))
             return false
           }
           const first = doc.lineAt(from).number
@@ -922,17 +945,20 @@ function safeBuild(state: EditorState, host: LinkHost): DecorationSet {
 /** Re-render links (resolved/unresolved) after the note list changed. */
 export const refreshPreview = (view: EditorView) => view.dispatch({ effects: refresh.of(null) })
 
-/** Settings (properties mode, line breaks) or the vault's property types changed: redraw, properties panel included. */
+/** Settings (properties mode, line breaks), property types, or GitHub tree cache changed: redraw. */
 const followRenderSettings = ViewPlugin.define((view) => {
   let alive = true
-  const off = onRenderChange(() =>
+  const trigger = () =>
     queueMicrotask(() => {
       if (!alive) return
       propertiesNonce++
       view.dispatch({ effects: refresh.of(null) })
-    }),
-  )
-  return { destroy: () => ((alive = false), off()) }
+    })
+  const off = onRenderChange(trigger)
+  const offGh = subscribeGithub(() => {
+    if (githubConfig()) trigger()
+  })
+  return { destroy: () => ((alive = false), off(), offGh()) }
 })
 
 export function livePreview(host: LinkHost) {

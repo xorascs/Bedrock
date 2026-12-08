@@ -50,6 +50,7 @@ import { renderQueryBlock, searchCommands, SearchView } from './SearchView'
 import { TagsView } from './TagsView'
 import { countCharacters, countWords } from './wordCount'
 import { registerCodeBlock } from './markdown'
+import { setCalcResolver } from './bases/calc'
 import { explorerCommands, MoveDialog, OtherFileView, removeOrphans } from './Explorer'
 import { getEditorSettings, useEditorSettings } from './editorSettings'
 import { foldCommands } from './folding'
@@ -63,7 +64,13 @@ import { PdfViewer } from './PdfViewer'
 import { Palette, rememberRecent, switcherItems } from './Palette'
 import { Avatars, Backlinks, BookmarksPanel, FileTree, OutgoingLinks, TrashPanel } from './Panels'
 import { Reader } from './Reader'
-import { ArrowLeft, ArrowRight, BookOpen, Bookmark, CalendarDays, Clock, Code, Command as CommandIcon, Copy, EllipsisVertical, ExternalLink, FilePlus, Folder, FolderInput, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Mic, Minus, Superscript, Tags, PanelLeft, PanelRight, Pencil, PencilLine, Presentation, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
+import { GddDriftBar } from './GddDriftBar'
+import { bindGithubVault, ensureGithubTree, githubConfig, openUnityPreview, setBalancePrOpener, setUnityPreviewOpener } from './githubClient'
+import { GithubIssueDialog } from './GithubIssueDialog'
+import { GithubPrDialog } from './GithubPrDialog'
+import { UnityAuditPanel } from './UnityAuditPanel'
+import { UnityFileModal } from './UnityFileModal'
+import { ArrowLeft, ArrowRight, BookOpen, Bookmark, CalendarDays, CircleDot, Clock, Code, Command as CommandIcon, Copy, EllipsisVertical, ExternalLink, FilePlus, Folder, FolderInput, GitBranch, Hash, History, LayoutDashboard, LayoutGrid, Link2, ListTree, Mic, Minus, Superscript, Tags, PanelLeft, PanelRight, Pencil, PencilLine, Presentation, Search, Settings2, Shuffle, Sparkles, Square, Table, Trash2, Waypoints, X } from 'lucide'
 import { Icon } from './Icon'
 import { BaseFile } from './BaseView'
 import { CanvasView } from './CanvasView'
@@ -303,6 +310,7 @@ const BUILTIN_PANELS: Omit<Panel, 'render'>[] = [
   { id: 'all-properties', title: tx('Все свойства хранилища'), icon: Tags, defaultSide: 'right' },
   { id: 'footnotes', title: tx('Сноски'), icon: Superscript, defaultSide: 'right' },
   { id: 'local-graph', title: tx('Локальный граф'), icon: Waypoints, defaultSide: 'right' },
+  { id: 'unity-github', title: tx('GDD ↔ GitHub'), icon: GitBranch, defaultSide: 'right' },
 ]
 
 function readJson(key: string): unknown {
@@ -525,6 +533,7 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
   activePathRef.current = noteId ? vault.entry(noteId)?.path : undefined
 
   const open = useCallback((raw: string) => {
+    if (/^unity:/i.test(raw.trim())) return void openUnityPreview(raw.trim().slice(6).trim())
     const { target, sub } = splitTarget(raw)
     const id = target ? vault.resolve(target, true, activePathRef.current) : noteIdRef.current
     if (!id) return
@@ -543,6 +552,11 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
   useEffect(() => onRenderChange(() => setRenderTick((t) => t + 1)), [])
   useMemo(() => bindPropertyTypes(vault.meta), [vault]) // the vault's shared property types
   useMemo(() => registerCodeBlock('query', (el, source) => renderQueryBlock(el, source, { vault, openNote })), [vault, openNote])
+  useMemo(() => setCalcResolver((target) => {
+    const id = vault.resolve(target)
+    return id ? vault.text(id) : null
+  }), [vault]) // calc use: [[Note#Block]]
+  useMemo(() => bindGithubVault(vault), [vault])
   /** A date property's day: open (or create) that daily note. */
   const openDate = useCallback(async (d: string) => {
     const date = localDate(d)
@@ -723,6 +737,14 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
 
   // --- sidebars ---
   const showModal = useCallback((render: (close: () => void) => ReactNode) => setModal({ render }), [])
+  useEffect(() => {
+    setUnityPreviewOpener((q) => showModal((close) => <UnityFileModal query={q} onClose={close} />))
+    setBalancePrOpener((draft) => showModal((close) => <GithubPrDialog draft={draft} onClose={close} />))
+    return () => {
+      setUnityPreviewOpener(null)
+      setBalancePrOpener(null)
+    }
+  }, [showModal])
 
   /** `folder` undefined: where the "default location for new notes" setting says. */
   const createNote = useCallback((folder?: string, kind: DocKind = 'note') => {
@@ -812,6 +834,10 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
         ) : (
           noFile
         ),
+    },
+    {
+      ...BUILTIN_PANELS[11],
+      render: () => <UnityAuditPanel vault={vault} onOpenNote={openNote} onOpenVaultSettings={() => setVaultSettingsOpen(true)} />,
     },
     ...pluginSidePanels(),
     ...collabPanels(lazyCtx).map((p) => ({ ...p, defaultSide: p.side })),
@@ -967,11 +993,10 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
           { id: 'template', label: tx('Вставить шаблон'), hotkey: 'Alt+T', run: () => setPalette('templates') },
           { id: 'insert-date', label: tx('Вставить текущую дату'), run: () => insertText(formatDate(new Date(), vault.settings().dateFormat)) },
           { id: 'insert-time', label: tx('Вставить текущее время'), run: () => insertText(formatDate(new Date(), vault.settings().timeFormat)) },
-          {
-            id: 'bookmark',
-            label: vault.isBookmarked({ kind: 'note', id: current.id }) ? tx('Убрать из закладок') : tx('Добавить в закладки'),
-            run: () => vault.toggleBookmark({ kind: 'note', id: current.id }),
-          },
+          { id: 'bookmark', label: vault.isBookmarked({ kind: 'note', id: current.id }) ? tx('Убрать из закладок') : tx('Добавить в закладки'), run: () => vault.toggleBookmark({ kind: 'note', id: current.id }) },
+          ...(!vault.client.readOnly && githubConfig(vault)
+            ? [{ id: 'github-create-issue', label: tx('Создать GitHub Issue из заметки'), run: () => showModal((close) => <GithubIssueDialog vault={vault} noteId={current.id} onClose={close} />) }]
+            : []),
         ]
       : []),
   ]
@@ -1001,6 +1026,10 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
     ...updateCommands(),
     { id: 'all-properties', label: tx('Показать все свойства'), run: () => showPanel('all-properties') },
     { id: 'footnotes', label: tx('Показать сноски'), run: () => showPanel('footnotes') },
+    { id: 'unity-github-panel', label: tx('Показать сверку GDD ↔ GitHub'), run: () => showPanel('unity-github') },
+    ...(githubConfig(vault)
+      ? [{ id: 'github-refresh-tree', label: tx('Обновить дерево GitHub'), run: () => void ensureGithubTree(true, githubConfig(vault)).then((s) => notify(s?.error ? s.error : tx('Дерево GitHub обновлено ({0} файлов)', s?.entries.length ?? 0), s?.error ? 'error' : 'info')) }]
+      : []),
     ...(current ? [{ id: 'slides', label: tx('Слайды: показать заметку как презентацию'), run: () => showModal((close) => <Slides text={vault.text(current.id)} embed={embed} onClose={close} open={open} />) }] : []),
     ...foldCommands(activeEditor),
     ...explorerCommands(ctx),
@@ -1221,6 +1250,16 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
                 <Icon icon={Bookmark} />
               </button>
               {historyButton(current.id)}
+              {!vault.client.readOnly && githubConfig(vault) && (
+                <button
+                  title={tx('Создать GitHub Issue из заметки')}
+                  aria-label={tx('Создать GitHub Issue')}
+                  className="icon-btn"
+                  onClick={() => showModal((close) => <GithubIssueDialog vault={vault} noteId={current.id} onClose={close} />)}
+                >
+                  <Icon icon={CircleDot} />
+                </button>
+              )}
               <button title={tx("Локальный граф")} onClick={() => paneTabs.navigate({ kind: 'local', id: current.id })}><Icon icon={Waypoints} />{tx(" Локальный граф")}</button>
               {!paneReading && (
                 <button title={tx("Переключить Live Preview / исходный код")} onClick={() => setEditMode(editMode === 'live' ? 'source' : 'live')}>
@@ -1237,6 +1276,7 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
             </div>
             <div className="note-scroll" data-path={current.path}>
               {editorSettings.inlineTitle && <InlineTitle key={current.path} path={current.path} rename={(path) => vault.rename(current.id, path)} />}
+              <GddDriftBar vault={vault} noteId={current.id} />
               {paneReading ? (
                 <Reader
                   doc={doc}
@@ -1244,6 +1284,7 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
                   embed={(t) => vault.embedSource(t, current.id)}
                   refreshKey={vault.version}
                   openDate={openDate}
+                  readOnly={vault.client.readOnly}
                   onEdit={() => !vault.client.readOnly && setReadingOf(pane, false)}
                 />
               ) : (
@@ -1353,6 +1394,9 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
           : []),
         ...(on('graph') ? [{ label: tx('Локальный граф'), icon: Waypoints, run: () => paneTabs.navigate({ kind: 'local', id: cur.id }) }] : []),
         ...(on('history') ? [{ label: tx('История версий'), icon: History, run: () => setHistoryFor(cur.id) }] : []),
+        ...(!vault.client.readOnly && githubConfig(vault)
+          ? [{ label: tx('Создать GitHub Issue из заметки'), icon: CircleDot, run: () => showModal((close) => <GithubIssueDialog vault={vault} noteId={cur.id} onClose={close} />) }]
+          : []),
         ...(on('slides') ? [{ label: tx('Слайды'), icon: Presentation, run: () => showModal((close) => <Slides text={vault.text(cur.id)} embed={embed} onClose={close} open={open} />) }] : []),
         { separator: true },
         { label: tx('Переименовать'), icon: Pencil, run: focusTitle },

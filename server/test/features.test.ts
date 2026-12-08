@@ -304,6 +304,36 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     assert.equal(liveCanvas.status, 200)
     assert.match(await liveCanvas.text(), /Canvas live card/)
 
+    // --- Admin GitHub PAT & allowlist (/admin/github on :admin DO) ---
+    assert.equal((await fetch(`${BASE}/admin/github?user=alice`)).status, 403)
+    assert.equal((await fetch(`${BASE}/admin/github?user=alice`, { method: 'POST', body: '{}' })).status, 403)
+    const ghSave = await fetch(`${BASE}/admin/github?user=alice&admin=1`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'github_pat_live_secret_1234', allowedRepos: 'team/game' }),
+    })
+    assert.equal(ghSave.status, 200)
+    const ghGet = await fetch(`${BASE}/admin/github?user=alice&admin=1`)
+    assert.equal(ghGet.status, 200)
+    const ghRaw = await ghGet.text()
+    assert.doesNotMatch(ghRaw, /github_pat_live_secret_1234/) // never leaks raw PAT back to client
+    assert.deepEqual(JSON.parse(ghRaw), { hasToken: true, source: 'panel', allowedRepos: 'team/game', secretConfigured: false })
+    // Update allowedRepos only, keeping stored token
+    assert.equal(
+      (await fetch(`${BASE}/admin/github?user=alice&admin=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowedRepos: 'team/game, studio/*' }),
+      })).status,
+      200,
+    )
+    const ghGet2 = (await (await fetch(`${BASE}/admin/github?user=alice&admin=1`)).json()) as { hasToken: boolean; allowedRepos: string }
+    assert.deepEqual({ hasToken: ghGet2.hasToken, allowedRepos: ghGet2.allowedRepos }, { hasToken: true, allowedRepos: 'team/game, studio/*' })
+    assert.equal((await fetch(`${BASE}/admin/github?user=alice&admin=1`, { method: 'DELETE' })).status, 200)
+    const ghGet3 = (await (await fetch(`${BASE}/admin/github?user=alice&admin=1`)).json()) as { hasToken: boolean; source: string }
+    assert.equal(ghGet3.hasToken, false)
+    assert.equal(ghGet3.source, 'none')
+
     alice.client.stop()
   } finally {
     for (const c of clients) c.stop()

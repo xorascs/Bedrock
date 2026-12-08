@@ -5,7 +5,7 @@ import { Browser } from '@capacitor/browser'
 import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { cleanPrefs, newVaultId, type StoredVault } from '../../app/src/main/config.ts'
-import type { Api, BackgroundSyncStatus, Config, QuickCaptureItem, SharedContent, VaultExportResult, VaultImportResult, VaultInfo } from '../../app/src/preload/index.ts'
+import type { AdminGithubStatus, Api, BackgroundSyncStatus, Config, QuickCaptureItem, SharedContent, VaultExportResult, VaultImportResult, VaultInfo } from '../../app/src/preload/index.ts'
 import { deleteVault, obsidianFiles, openVault, setAllTypes, vaultFiles, vaultState } from './files'
 import * as net from './net'
 import { activeVault, loadStored, readKey, saveStored, stored, writeKey } from './store'
@@ -112,6 +112,15 @@ export async function createBridge(): Promise<Api> {
       return null
     },
     pickFolder: async () => APP_FOLDER,
+    // calc "Export to Unity" writes a desktop folder; here the menu offers copy / download instead
+    unityRoot: async () => null,
+    pickUnityRoot: async () => null,
+    writeUnityExport: async () => {
+      throw new Error('Только в десктопном приложении')
+    },
+    readUnityFile: async () => null,
+    openUnityFile: async () => false,
+    ghRequest: net.ghRequest,
 
     getAccount: async () => ({
       available: net.googleAvailable,
@@ -153,6 +162,18 @@ export async function createBridge(): Promise<Api> {
     },
     adminRemoveUser: async (email) => {
       const r = await net.admin(`/admin/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' })
+      return r.ok ? null : r.error
+    },
+    adminGetGithub: async () => {
+      const r = await net.admin('/admin/github')
+      return r.ok ? (r.data as AdminGithubStatus) : r.error
+    },
+    adminSetGithub: async (cfg) => {
+      const r = await net.admin('/admin/github', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg) })
+      return r.ok ? null : r.error
+    },
+    adminClearGithub: async () => {
+      const r = await net.admin('/admin/github', { method: 'DELETE' })
       return r.ok ? null : r.error
     },
 

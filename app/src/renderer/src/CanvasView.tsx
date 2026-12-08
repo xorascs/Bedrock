@@ -1,6 +1,6 @@
 import { toBlob } from 'html-to-image'
-import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, LayoutTemplate, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
+import { memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { type CanvasEdge, type CanvasNode, CANVAS_COLORS, canvasEdges, canvasNodes, canvasProperties, cardText, colorOf, ensureCardText, newId, nodeText, setCanvasProperties, setCardText, type Side, sortedNodes } from '../../../../shared/canvas.ts'
@@ -13,6 +13,8 @@ import type { LinkHost } from './livePreview'
 import { parseBase } from './bases/base'
 import './canvas-extra.css'
 import { type Align, align, arrange, bounds, type Box, distribute, pinchViewport, type Positions, snap } from './canvasLayout'
+import { anchor, arrow, curve, DIR, dashOf, edgeGeometry, edgeSlots, nearestSide, type Slot } from '../../../../shared/canvasGeometry.ts'
+import { subgraph, toCSharpStates, toGraphJson, toMermaid } from '../../../../shared/canvasExport.ts'
 import { isAndroid, isNonDesktop } from './mobile'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
@@ -34,7 +36,7 @@ type Point = { x: number; y: number }
 /** screen = world × zoom + (x, y) */
 type Viewport = Point & { zoom: number }
 type Drag =
-  | { kind: 'pan'; start: Point; from: Viewport; moved: boolean; clear: boolean }
+  | { kind: 'pan'; start: Point; from: Viewport; moved: boolean; clear: boolean; rmb?: boolean }
   | { kind: 'move'; start: Point; orig: Map<string, Point>; box: Omit<Box, 'id'> }
   | { kind: 'resize'; id: string; start: Point; w: number; h: number }
   | { kind: 'connect'; from: string; side: Side; at: Point }
@@ -43,8 +45,18 @@ type Drag =
 type Pick = { placeholder: string; items: PaletteItem[]; onPick: (item: PaletteItem) => void }
 type Popover = 'web' | 'export' | 'settings' | 'find' | 'props' | null
 
-const DIR: Record<Side, Point> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 const SIDES = Object.keys(DIR) as Side[]
+const ONE_SLOT: Slot = { index: 0, count: 1 }
+/** width / height of a screen frame. */
+const ASPECT = { '16:9': 16 / 9, '9:16': 9 / 16 } as const
+type Preset = { label: string; node: Omit<CanvasNode, 'id' | 'z' | 'x' | 'y'>; text?: string }
+const presets = (): Preset[] => [
+  { label: tx('Экран UI 16:9'), node: { type: 'group', width: 960, height: 540, aspect: '16:9', label: tx('Экран 16:9'), color: '5' } },
+  { label: tx('Экран UI 9:16'), node: { type: 'group', width: 450, height: 800, aspect: '9:16', label: tx('Экран 9:16'), color: '5' } },
+  { label: tx('Состояние FSM'), node: { type: 'text', width: 220, height: 120, color: '4' }, text: `## Idle\n\n- ${tx('вход')}:\n- ${tx('выход')}:` },
+  { label: tx('Узел диалога / квеста'), node: { type: 'text', width: 320, height: 180, color: '6' }, text: `**NPC:** ${tx('реплика')}\n\n1. → ${tx('ответ')} A\n2. → ${tx('ответ')} B` },
+  { label: tx('Событие / RPC'), node: { type: 'text', width: 260, height: 110, color: '2' }, text: `### ⚡ ${tx('Событие')}\n\`OnEvent(args)\`` },
+]
 const clampZoom = (z: number) => Math.min(2, Math.max(0.1, z))
 const COLOR_NAMES: Record<string, string> = { '1': tx('Красный'), '2': tx('Оранжевый'), '3': tx('Жёлтый'), '4': tx('Зелёный'), '5': tx('Бирюзовый'), '6': tx('Фиолетовый') }
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
@@ -75,9 +87,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   useEffect(() => () => undo.destroy(), [undo])
 
   const box = useRef<HTMLDivElement>(null)
-  const [vp, setVp] = useState<Viewport>({ x: 0, y: 0, zoom: 1 })
-  const vpRef = useRef(vp)
-  vpRef.current = vp
+  const world = useRef<HTMLDivElement>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [edgeSel, setEdgeSel] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null) // node (text / group label) or edge (label) being typed in
@@ -88,6 +98,21 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const [pick, setPick] = useState<Pick | null>(null)
   const [popover, setPopover] = useState<Popover>(null)
   const [settings, setSettings] = useSettings()
+  // Pan / zoom write straight to the DOM; React state catches up once the gesture pauses (zoom %, cursor size).
+  const vpRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
+  const vp = vpRef.current
+  const [, commitVp] = useState(vp)
+  const commitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(commitTimer.current), [])
+  const gridRef = useRef(settings.gridSize)
+  gridRef.current = settings.gridSize
+  const setVp = (v: Viewport) => {
+    vpRef.current = v
+    if (world.current) world.current.style.transform = worldTransform(v)
+    if (box.current) Object.assign(box.current.style, gridStyle(v, gridRef.current))
+    clearTimeout(commitTimer.current)
+    commitTimer.current = setTimeout(() => commitVp(vpRef.current), 120)
+  }
   const roKey = `bedrock.canvas.readonly.${id}`
   const [ro, setRo] = useState(() => localStorage.getItem(roKey) === '1')
   const space = useRef(false)
@@ -132,7 +157,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const fit = useCallback(() => zoomTo([...canvasNodes(doc).values()]), [doc, zoomTo])
   useEffect(fit, [fit]) // whole canvas in view on open
 
-  // Wheel: scroll pans, Ctrl+wheel zooms at the pointer (non-passive, so the page itself doesn't zoom).
+  // Wheel: scroll pans, Alt+wheel pans along X, Ctrl+wheel zooms at the pointer (non-passive, so the page itself doesn't zoom).
   useEffect(() => {
     const el = box.current!
     const onWheel = (e: WheelEvent) => {
@@ -144,7 +169,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         const mx = e.clientX - r.left, my = e.clientY - r.top
         const zoom = clampZoom(v.zoom * Math.exp(-e.deltaY * 0.0015))
         setVp({ zoom, x: mx - ((mx - v.x) * zoom) / v.zoom, y: my - ((my - v.y) * zoom) / v.zoom })
-      } else setVp({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY })
+      } else if (e.altKey) setVp({ ...v, x: v.x - (e.deltaY || e.deltaX) }) // Alt+wheel: along X
+      else setVp({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY })
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -209,6 +235,25 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const nid = addNode({ type: 'text', x: Math.round(at.x - 125), y: Math.round(at.y - 30), width: 250, height: 60 })
     startEditing(nid)
   }
+  /** Game-design cards: a screen frame (a group that keeps 16:9 / 9:16), an FSM state, a dialogue node, an event. */
+  const addPreset = (p: Preset, at: Point) => {
+    const nid = addNode({ ...p.node, x: Math.round(at.x - p.node.width / 2), y: Math.round(at.y - p.node.height / 2) })
+    if (p.text) setCardText(doc, nid, p.text)
+    if (p.node.type === 'group') update(nid, { z: Math.min(0, ...[...nodes.values()].map((m) => m.z ?? 0)) - 1 }) // frames sit behind the cards put in them
+  }
+  /** The selection (and what selected groups hold) as a JSON graph, a C# enum with transitions, or Mermaid, to the clipboard. */
+  const subgraphMenu = (sel: Set<string>): MenuItem[] => {
+    const g = subgraph([...nodes.values()], [...edges.values()], sel, (n) => nodeText(doc, n))
+    const copy = (text: string, what: string) => () => void navigator.clipboard.writeText(text).then(() => notify(tx('{0} скопирован', what), 'info'))
+    if (!g.nodes.length) return [{ label: tx('Нет карточек в выделении'), disabled: true, run: () => {} }]
+    return [
+      { label: tx('JSON-граф (Unity) — {0} узл., {1} связ.', g.nodes.length, g.edges.length), run: copy(toGraphJson(g), 'JSON') },
+      { label: tx('C# enum + переходы'), run: copy(toCSharpStates(g), 'C#') },
+      { label: tx('Mermaid: диаграмма состояний'), run: copy(toMermaid(g, 'state'), 'Mermaid') },
+      { label: tx('Mermaid: блок-схема'), run: copy(toMermaid(g, 'flow'), 'Mermaid') },
+    ]
+  }
+  const presetMenu = (at: Point): MenuItem[] => presets().map((p) => ({ label: p.label, run: () => addPreset(p, at) }))
   const addFile = (path: string, at: Point) => addNode({ type: 'file', file: path, x: Math.round(at.x - 200), y: Math.round(at.y - 150), width: 400, height: 300 })
   const addWeb = (raw: string) => {
     let url = raw.trim()
@@ -425,6 +470,15 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (n.type === 'link' && n.url) items.push({ label: tx('Открыть в браузере'), icon: ExternalLink, run: () => window.open(n.url) })
     if (n.type === 'group' && !ro) {
       items.push({ label: tx('Переименовать группу'), icon: Pencil, run: () => setEditing(n.id) })
+      const frame = (aspect: CanvasNode['aspect']) => () => (undo.stopCapturing(), update(n.id, aspect ? { aspect, height: Math.round(n.width / ASPECT[aspect]) } : { aspect: undefined }))
+      items.push({
+        label: tx('Пропорции фрейма'),
+        submenu: [
+          { label: `16:9${n.aspect === '16:9' ? ' ✓' : ''}`, run: frame('16:9') },
+          { label: `9:16${n.aspect === '9:16' ? ' ✓' : ''}`, run: frame('9:16') },
+          { label: tx('Свободно') + (n.aspect ? '' : ' ✓'), run: frame(undefined) },
+        ],
+      })
       items.push({
         label: tx('Фон группы'),
         icon: ImageIcon,
@@ -446,6 +500,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
       if (sel.size > 1) items.push({ separator: true }, ...arrangeMenu(sel))
     }
     items.push({ separator: true }, { label: tx('Показать выделенное'), hotkey: 'Shift+2', run: () => zoomTo(nodesOf(sel)) })
+    items.push({ label: tx('Экспорт выделенного'), submenu: subgraphMenu(sel) })
     if (!ro) items.push({ separator: true }, { label: tx('Удалить'), icon: Trash2, danger: true, hotkey: 'Delete', run: () => removeIds(sel) })
     showContextMenu(e, items.filter((x, i) => !('separator' in x) || i > 0))
   }
@@ -460,6 +515,14 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             { label: tx('Без стрелок'), run: () => setEdge(edge.id, { fromEnd: undefined, toEnd: 'none' }) },
             { label: tx('В одну сторону'), run: () => setEdge(edge.id, { fromEnd: undefined, toEnd: undefined }) },
             { label: tx('В обе стороны'), run: () => setEdge(edge.id, { fromEnd: 'arrow', toEnd: undefined }) },
+          ],
+        },
+        {
+          label: tx('Линия'),
+          submenu: [
+            { label: tx('Сплошная') + (!edge.style || edge.style === 'solid' ? ' ✓' : ''), run: () => setEdge(edge.id, { style: undefined }) },
+            { label: tx('Пунктир') + (edge.style === 'dashed' ? ' ✓' : ''), run: () => setEdge(edge.id, { style: 'dashed' }) },
+            { label: tx('Точки') + (edge.style === 'dotted' ? ' ✓' : ''), run: () => setEdge(edge.id, { style: 'dotted' }) },
           ],
         },
         colorMenu((c) => setEdge(edge.id, { color: c })),
@@ -487,11 +550,20 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (n) return nodeMenu(atPos, n)
     const at = toWorld(atPos.clientX, atPos.clientY)
     showContextMenu(atPos, [
-      ...(ro ? [] : [{ label: tx('Текстовая карточка здесь'), icon: StickyNote, run: () => addText(at) }, { separator: true } as const]),
+      ...(ro ? [] : [{ label: tx('Текстовая карточка здесь'), icon: StickyNote, run: () => addText(at) }, { label: tx('Пресет здесь'), icon: LayoutTemplate, submenu: presetMenu(at) }, { separator: true } as const]),
       { label: tx('Показать всё'), hotkey: 'Shift+1', run: fit },
     ])
   }
-  const onContextMenu = (e: React.MouseEvent) => openCanvasMenu(e.target as HTMLElement, e)
+  // Right button: a drag pans (see onPointerDown), a click without movement opens the menu.
+  const rmbPanned = useRef(false)
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (rmbPanned.current) {
+      rmbPanned.current = false
+      e.preventDefault()
+      return
+    }
+    openCanvasMenu(e.target as HTMLElement, e)
+  }
   const menuAt = (e: React.MouseEvent, items: MenuItem[]) => {
     const r = e.currentTarget.getBoundingClientRect()
     showContextMenu({ clientX: r.left, clientY: r.bottom + 6 }, items)
@@ -530,7 +602,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     setPopover(null)
     el.classList.add('cv-exporting')
     el.classList.toggle('cv-hide-text', o.hideText)
-    const restore = await inlineLocalImages(world)
+    const restoreImages = await inlineLocalImages(world)
+    const restoreSvg = inlineSvgStyles(world)
+    const restore = () => (restoreSvg(), restoreImages())
     try {
       const options = {
         backgroundColor: getComputedStyle(el).backgroundColor,
@@ -564,7 +638,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   }
   const onPointerDown = (e: ReactPointerEvent) => {
     const t = e.target as HTMLElement
-    if (e.button === 2 || t.closest('.cv-toolbar, .cv-popover, .cv-cm, .cv-file-edit, textarea, input, select, button, a, audio, video, iframe, webview')) return
+    if ((e.button === 2 && e.pointerType !== 'mouse') || t.closest('.cv-toolbar, .cv-popover, .cv-cm, .cv-file-edit, textarea, input, select, button, a, audio, video, iframe, webview')) return
     box.current!.focus({ preventScroll: true })
     setPopover(null)
 
@@ -617,9 +691,10 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const nodeEl = t.closest<HTMLElement>('[data-node]')
     const edgeEl = t.closest<SVGElement>('[data-edge]')
     undo.stopCapturing() // one drag = one undo step
-    if (e.button === 1 || space.current) {
+    if (e.button === 1 || e.button === 2 || space.current) {
       e.preventDefault() // no autoscroll on the middle button
-      drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: false }
+      rmbPanned.current = false // a pan released outside the window left no contextmenu to swallow
+      drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: false, rmb: e.button === 2 }
     } else if (t.dataset.reconnect && !ro) {
       drag.current = { kind: 'reconnect', edge: t.dataset.eid!, end: t.dataset.reconnect as 'from' | 'to', at: p }
     } else if (t.dataset.side && nodeEl && !ro) {
@@ -712,7 +787,10 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         w = Math.round((n.x + w) / g) * g - n.x
         h = Math.round((n.y + h) / g) * g - n.y
       }
-      update(d.id, { width: Math.max(60, Math.round(w)), height: Math.max(40, Math.round(h)) })
+      w = Math.max(60, Math.round(w))
+      // a screen frame keeps its ratio (the width leads); Shift frees it for this drag
+      h = n.aspect && !e.shiftKey ? Math.round(w / ASPECT[n.aspect]) : Math.max(40, Math.round(h))
+      update(d.id, { width: w, height: h })
     } else {
       d.at = p
       redraw()
@@ -723,6 +801,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const d = drag.current
     drag.current = null
     if (!d) return
+    if (d.kind === 'pan' && d.rmb && d.moved) rmbPanned.current = true // the contextmenu that follows the release is swallowed
     if (d.kind === 'pan' && !d.moved && d.clear) {
       setSelected(new Set())
       setEdgeSel(null)
@@ -743,7 +822,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     } else if (d.kind === 'connect') {
       const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-node]')?.dataset.node
       const from = nodes.get(d.from)
-      if (!from || target === d.from) return redraw()
+      // back onto the card it started from: a loop (state machines), unless the pointer never left the handle
+      if (!from || (target === d.from && Math.hypot(d.at.x - anchor(from, d.side).x, d.at.y - anchor(from, d.side).y) < 30)) return redraw()
       undo.stopCapturing()
       doc.transact(() => {
         let to = target ? nodes.get(target) : undefined
@@ -756,7 +836,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         }
         if (to) {
           const eid = newId()
-          edges.set(eid, { id: eid, fromNode: from.id, fromSide: d.side, toNode: to.id, toSide: nearestSide(to, anchor(from, d.side)) })
+          edges.set(eid, { id: eid, fromNode: from.id, fromSide: d.side, toNode: to.id, toSide: to.id === from.id ? d.side : nearestSide(to, anchor(from, d.side)) })
         }
       })
       redraw()
@@ -886,14 +966,20 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     }
   }
 
-  const embed: EmbedSource = (target) => vault.embedSource(target)
+  // Stable, so cards don't re-render their markdown on every pan / drag frame.
+  // shortcut: ![[embeds]] inside a card refresh when the card's own text changes, not when the embedded note does; key on a content version if that matters.
+  const embed = useCallback<EmbedSource>((target) => vault.embedSource(target), [vault])
+  const setSubpath = useCallback((nid: string, s: string | undefined) => {
+    undo.stopCapturing()
+    const n = nodes.get(nid)
+    if (n) nodes.set(nid, clean({ ...n, subpath: s }))
+  }, [nodes, undo])
   const list = sortedNodes(doc)
   const byId = new Map(list.map((n) => [n.id, n]))
+  const slots = edgeSlots([...edges.values()]) // parallel / opposite edges between two cards spread apart
   const d = drag.current
   const cursors = [...awareness.getStates()].filter(([cid, s]) => cid !== awareness.clientID && s.canvas?.doc === id && s.user)
   const colorTarget = !ro && (selected.size > 0 || edgeSel)
-  let dots = settings.gridSize * vp.zoom
-  while (dots < 12) dots *= 2
 
   return (
     <div
@@ -917,9 +1003,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
           window.open(ext.href)
         }
       }}
-      style={{ backgroundSize: `${dots}px ${dots}px`, backgroundPosition: `${vp.x}px ${vp.y}px` }}
+      style={gridStyle(vp, settings.gridSize)}
     >
-      <div className="cv-world" style={{ transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` }}>
+      <div className="cv-world" ref={world} style={{ transform: worldTransform(vp) }}>
         {list.map((n) => (
           <div
             key={n.id}
@@ -941,16 +1027,17 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
               ))}
             {n.type === 'file' && editing === n.id && !ro && vault.resolve(n.file ?? '') ? (
               <NoteCardEditor fid={vault.resolve(n.file ?? '')!} vault={vault} host={host} onDone={() => setEditing(null)} />
-            ) : n.type === 'file' && <FileCard node={n} vault={vault} embed={embed} open={open} openFile={openFile} setSubpath={ro ? undefined : (s) => (undo.stopCapturing(), update(n.id, { subpath: s }))} />}
+            ) : n.type === 'file' && <FileCard node={n} vault={vault} embed={embed} open={open} openFile={openFile} setSubpath={ro ? undefined : setSubpath} />}
             {n.type === 'link' && <WebCard url={n.url ?? ''} />}
             {SIDES.map((s) => <span key={s} className={`cv-handle ${s}`} data-side={s} />)}
             <span className="cv-resize" />
           </div>
         ))}
         <svg className="cv-edges">
-          {[...edges.values()].map((e) => (
-            <Edge key={e.id} edge={e} from={byId.get(e.fromNode)} to={byId.get(e.toNode)} selected={edgeSel === e.id} />
-          ))}
+          {[...edges.values()].map((e) => {
+            const slot = slots.get(e.id) ?? ONE_SLOT
+            return <Edge key={e.id} edge={e} from={byId.get(e.fromNode)} to={byId.get(e.toNode)} selected={edgeSel === e.id} slotIndex={slot.index} slotCount={slot.count} />
+          })}
           {d?.kind === 'reconnect' && (() => {
             const e = edges.get(d.edge)
             const fixed = e && byId.get(d.end === 'from' ? e.toNode : e.fromNode)
@@ -965,7 +1052,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         {[...edges.values()].map((e) => {
           const from = byId.get(e.fromNode), to = byId.get(e.toNode)
           if (!from || !to || (!e.label && editing !== e.id)) return null
-          const m = edgeMid(e, from, to)
+          const m = edgeGeometry(e, from, to, slots.get(e.id)).mid
           return editing === e.id ? (
             <input key={e.id} className="cv-edge-label" style={{ left: m.x, top: m.y }} autoFocus defaultValue={e.label ?? ''} onBlur={(ev) => (setEdge(e.id, { label: ev.target.value || undefined }), setEditing(null))} onKeyDown={(ev) => ev.key === 'Enter' && ev.currentTarget.blur()} />
           ) : (
@@ -991,6 +1078,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
             <button className={popover === 'web' ? 'is-on' : undefined} title={tx("Веб-страница")} aria-label={tx("Веб-страница")} onClick={() => setPopover(popover === 'web' ? null : 'web')}><Icon icon={Globe} /></button>
             <button title={tx("Добавить папку: карточки всех её файлов")} aria-label={tx("Добавить папку")} onClick={() => setPick({ placeholder: tx('Папка: все её файлы станут карточками…'), items: folderItems(vault), onPick: (item) => addFolder(item.id) })}><Icon icon={Folder} /></button>
             <button title={tx("Группа (вокруг выделенного)")} aria-label={tx("Группа")} onClick={addGroup}><Icon icon={BoxSelect} /></button>
+            <button title={tx('Пресеты: экран UI, состояние FSM, диалог, событие')} aria-label={tx('Пресеты карточек')} onClick={(e) => menuAt(e, presetMenu(centre()))}><Icon icon={LayoutTemplate} /></button>
           </>
         )}
         {colorTarget && (
@@ -1028,9 +1116,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
         <button className={popover === 'settings' ? 'is-on' : undefined} title={tx("Настройки холста")} aria-label={tx("Настройки холста")} onClick={() => setPopover(popover === 'settings' ? null : 'settings')}><Icon icon={Settings2} /></button>
         {ro && <button className="is-on" title={tx("Только чтение — нажмите, чтобы разрешить правку")} aria-label={tx("Только чтение")} onClick={() => (localStorage.removeItem(roKey), setRo(false))}><Icon icon={Lock} /></button>}
         <span className="cv-sep" />
-        <button title={tx("Уменьшить (Ctrl+колесо)")} aria-label={tx("Уменьшить")} onClick={() => zoomBy(box.current!, vp, setVp, 1 / 1.25)}><Icon icon={Minus} /></button>
+        <button title={tx("Уменьшить (Ctrl+колесо)")} aria-label={tx("Уменьшить")} onClick={() => zoomBy(box.current!, vpRef.current, setVp, 1 / 1.25)}><Icon icon={Minus} /></button>
         <span className="cv-zoom">{Math.round(vp.zoom * 100)}%</span>
-        <button title={tx("Увеличить (Ctrl+колесо)")} aria-label={tx("Увеличить")} onClick={() => zoomBy(box.current!, vp, setVp, 1.25)}><Icon icon={Plus} /></button>
+        <button title={tx("Увеличить (Ctrl+колесо)")} aria-label={tx("Увеличить")} onClick={() => zoomBy(box.current!, vpRef.current, setVp, 1.25)}><Icon icon={Plus} /></button>
         <button title={tx("Показать всё (Shift+1)")} aria-label={tx("Показать всё")} onClick={fit}><Icon icon={Maximize} /></button>
       </div>
 
@@ -1117,10 +1205,11 @@ function Markdown({ text, embed }: { text: string; embed: EmbedSource }) {
   return <div className="cv-scroll markdown-body" ref={el} dir="auto" />
 }
 
-type FileCardProps = { node: CanvasNode; vault: Vault; embed: EmbedSource; open: (t: string) => void; openFile: (id: string) => void; setSubpath?: (s: string | undefined) => void }
+type FileCardProps = { node: CanvasNode; vault: Vault; embed: EmbedSource; open: (t: string) => void; openFile: (id: string) => void; setSubpath?: (id: string, s: string | undefined) => void }
 
 /** A note (its text, or one section with #heading / #^block), a base (one of its views) or an attachment from the vault. */
-function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardProps) {
+const FileCard = memo(function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardProps) {
+  useSyncExternalStore(vault.subscribe, () => vault.version) // memo skips canvas redraws, so follow the note's own changes
   // JSON Canvas writes blocks as "#^id"; the vault's embeds read "Note^id"
   const src = vault.embedSource((node.file ?? '') + (node.subpath ?? ''))
   const media = useRef<HTMLDivElement>(null)
@@ -1128,7 +1217,7 @@ function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardPr
   useEffect(() => {
     if (url && src && 'media' in src) media.current?.replaceChildren(mediaElement(url, src.media))
   }, [url]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (src && 'widget' in src && src.widget.kind === 'base') return <BaseCard id={src.id} vault={vault} view={node.subpath?.replace(/^#/, '') || undefined} open={open} openFile={openFile} setSubpath={setSubpath} />
+  if (src && 'widget' in src && src.widget.kind === 'base') return <BaseCard id={src.id} vault={vault} view={node.subpath?.replace(/^#/, '') || undefined} open={open} openFile={openFile} setSubpath={setSubpath && ((s) => setSubpath(node.id, s))} />
   if (src && 'widget' in src && src.widget.kind === 'pdf') {
     return (
       <>
@@ -1144,7 +1233,7 @@ function FileCard({ node, vault, embed, open, openFile, setSubpath }: FileCardPr
       {!src ? <div className="cv-missing">{tx("Файл не найден")}</div> : 'markdown' in src ? <Markdown text={src.markdown} embed={embed} /> : 'widget' in src ? <div className="cv-missing">{tx("Холст: двойной щелчок — открыть")}</div> : <div className={`cv-media${interactiveMedia ? ' cv-nodrag' : ''}`} ref={media} />}
     </>
   )
-}
+})
 
 /** A base card: the chosen view (stored in the card's subpath "#View") of a .base file. */
 function BaseCard({ id, vault, view, open, openFile, setSubpath }: { id: string; vault: Vault; view?: string; open: (t: string) => void; openFile: (id: string) => void; setSubpath?: (s: string | undefined) => void }) {
@@ -1215,16 +1304,14 @@ function WebCard({ url }: { url: string }) {
   )
 }
 
-function Edge({ edge, from, to, selected }: { edge: CanvasEdge; from?: CanvasNode; to?: CanvasNode; selected: boolean }) {
+const Edge = memo(function Edge({ edge, from, to, selected, slotIndex, slotCount }: { edge: CanvasEdge; from?: CanvasNode; to?: CanvasNode; selected: boolean; slotIndex: number; slotCount: number }) {
   if (!from || !to) return null
-  const fs = edge.fromSide ?? nearestSide(from, centreOf(to))
-  const ts = edge.toSide ?? nearestSide(to, centreOf(from))
-  const a = anchor(from, fs), b = anchor(to, ts)
+  const { d, a, b, fs, ts } = edgeGeometry(edge, from, to, { index: slotIndex, count: slotCount })
   const color = colorOf(edge.color)
   return (
     <g className={`cv-edge-group${selected ? ' selected' : ''}`} style={color ? { color } : undefined}>
-      <path className="cv-edge-hit" data-edge={edge.id} d={curve(a, fs, b, ts)} />
-      <path className="cv-edge" d={curve(a, fs, b, ts)} />
+      <path className="cv-edge-hit" data-edge={edge.id} d={d} />
+      <path className="cv-edge" d={d} strokeDasharray={dashOf(edge.style)} strokeLinecap={edge.style === 'dotted' ? 'round' : undefined} />
       {(edge.toEnd ?? 'arrow') === 'arrow' && <path className="cv-arrow" d={arrow(b, ts)} />}
       {edge.fromEnd === 'arrow' && <path className="cv-arrow" d={arrow(a, fs)} />}
       {selected && (
@@ -1235,7 +1322,7 @@ function Edge({ edge, from, to, selected }: { edge: CanvasEdge; from?: CanvasNod
       )}
     </g>
   )
-}
+})
 
 const nodeTitle = (doc: Y.Doc, n: CanvasNode) => {
   const s = n.type === 'text' ? nodeText(doc, n).split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') : n.type === 'file' ? displayName(n.file ?? '') : n.type === 'link' ? n.url : n.label || tx('Группа')
@@ -1257,20 +1344,6 @@ const clean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o
 
 // --- geometry ---
 
-const centreOf = (n: CanvasNode): Point => ({ x: n.x + n.width / 2, y: n.y + n.height / 2 })
-
-function anchor(n: CanvasNode, side: Side): Point {
-  const c = centreOf(n)
-  return { x: c.x + (DIR[side].x * n.width) / 2, y: c.y + (DIR[side].y * n.height) / 2 }
-}
-
-/** The side of `n` facing point `p`. */
-function nearestSide(n: CanvasNode, p: Point): Side {
-  const c = centreOf(n)
-  const dx = (p.x - c.x) / n.width, dy = (p.y - c.y) / n.height
-  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'bottom' : 'top'
-}
-
 /** For the line being drawn: the side a card at `b` would be entered from. */
 function oppositeOf(side: Side, a: Point, b: Point): Side {
   const dx = b.x - a.x, dy = b.y - a.y
@@ -1278,31 +1351,13 @@ function oppositeOf(side: Side, a: Point, b: Point): Side {
   return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'left' : 'right') : dy > 0 ? 'top' : 'bottom'
 }
 
-function controls(a: Point, as: Side, b: Point, bs: Side): [Point, Point] {
-  const k = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) / 2.5)
-  return [
-    { x: a.x + DIR[as].x * k, y: a.y + DIR[as].y * k },
-    { x: b.x + DIR[bs].x * k, y: b.y + DIR[bs].y * k },
-  ]
-}
+const worldTransform = (v: Viewport) => `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`
 
-function curve(a: Point, as: Side, b: Point, bs: Side): string {
-  const [c1, c2] = controls(a, as, b, bs)
-  return `M${a.x} ${a.y}C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${b.x} ${b.y}`
-}
-
-function edgeMid(e: CanvasEdge, from: CanvasNode, to: CanvasNode): Point {
-  const fs = e.fromSide ?? nearestSide(from, centreOf(to)), ts = e.toSide ?? nearestSide(to, centreOf(from))
-  const a = anchor(from, fs), b = anchor(to, ts)
-  const [c1, c2] = controls(a, fs, b, ts)
-  return { x: (a.x + 3 * c1.x + 3 * c2.x + b.x) / 8, y: (a.y + 3 * c1.y + 3 * c2.y + b.y) / 8 } // bezier at t = 0.5
-}
-
-/** Arrowhead with its tip on the card's edge, pointing into the card. */
-function arrow(tip: Point, side: Side): string {
-  const d = DIR[side], len = 12, half = 6
-  const bx = tip.x + d.x * len, by = tip.y + d.y * len
-  return `M${tip.x} ${tip.y}L${bx - d.y * half} ${by + d.x * half}L${bx + d.y * half} ${by - d.x * half}Z`
+/** The dot grid under the cards: follows the pan, and doubles its step when zoomed out so dots stay ≥ 12 px apart. */
+function gridStyle(v: Viewport, grid: number) {
+  let dots = grid * v.zoom
+  while (dots < 12) dots *= 2
+  return { backgroundSize: `${dots}px ${dots}px`, backgroundPosition: `${v.x}px ${v.y}px` }
 }
 
 function zoomBy(el: HTMLElement, v: Viewport, set: (v: Viewport) => void, factor: number) {
@@ -1402,6 +1457,24 @@ function hexOf(color?: string): string {
 }
 
 /** Vault pictures (bedrock-file:) as data: URLs while the PNG is drawn; returns the undo. */
+/**
+ * The edges' look comes from CSS (fill: none, currentColor, dashes), which html-to-image does not carry into SVG children:
+ * without this, PNG exports show no lines and filled black loops. Writes the computed values as attributes; returns the undo.
+ */
+function inlineSvgStyles(root: HTMLElement): () => void {
+  const props = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-linecap'] as const
+  const undo: (() => void)[] = []
+  for (const el of root.querySelectorAll<SVGElement>('.cv-edges path, .cv-edges circle')) {
+    const cs = getComputedStyle(el)
+    for (const prop of props) {
+      const before = el.getAttribute(prop)
+      el.setAttribute(prop, cs.getPropertyValue(prop))
+      undo.push(() => (before == null ? el.removeAttribute(prop) : el.setAttribute(prop, before)))
+    }
+  }
+  return () => undo.forEach((f) => f())
+}
+
 async function inlineLocalImages(root: HTMLElement): Promise<() => void> {
   const undo: (() => void)[] = []
   const toData = async (url: string) => {
