@@ -1,12 +1,13 @@
 // File explorer: folder tree with sorting, filter, multi-select, drag & drop, context menus; move dialog; file commands.
-import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, EllipsisVertical, ExternalLink, File, FilePlus, FileText, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitMerge, History, LayoutDashboard, Link, Pencil, SlidersHorizontal, Table, Trash2, X } from 'lucide'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, EllipsisVertical, ExternalLink, File, FileCode2, FilePlus, FileText, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitBranch, GitMerge, History, LayoutDashboard, Link, Lock, Pencil, RefreshCw, SlidersHorizontal, Table, Trash2, X } from 'lucide'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
 import { confirmDialog } from './ConfirmDialog'
 import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { ancestors, baseName, buildTree, type FileRef, flattenTree, type FlatTreeRow, folderOf, outermost, pathFilter, rangeKeys, type SortMode, type Stats, visibleSlice } from './fileOps'
+import { ensureGithubTree, getTreeState, githubConfig, githubVersion, openUnityPreview, subscribeGithub } from './githubClient'
 import { Icon } from './Icon'
 import { displayName } from './links'
 import { isLongPressSuppressed, isNonDesktop, longPressHandlers, useIsMobile } from './mobile'
@@ -496,8 +497,138 @@ export function FileTree(props: TreeProps) {
         {slice.bottomPad > 0 && <li aria-hidden="true" style={{ height: slice.bottomPad }} />}
         {match && !files.length && <li className="muted explorer-empty">{tx("Ничего не найдено")}</li>}
       </ul>
+      <GithubTreeSection vault={vault} filter={filter} />
       {moving && <MoveDialog vault={vault} keys={moving} onClose={() => (setMoving(null), setSelected(new Set()))} />}
       {wrangler && <WranglerModal vault={vault} initial={wrangler} onClose={() => setWrangler(null)} />}
+    </div>
+  )
+}
+
+const GH_SECTION_OPEN_KEY = 'bedrock.gh.explorerOpen'
+const MAX_GH_TREE_ROWS = 300
+
+/** Collapsible read-only GitHub repository file tree pinned at the bottom of the explorer (0 Yjs / DB writes). */
+function GithubTreeSection({ vault, filter }: { vault: Vault; filter: string }) {
+  useSyncExternalStore(vault.subscribe, () => vault.version)
+  const ghVer = useSyncExternalStore(subscribeGithub, githubVersion)
+  const cfg = githubConfig(vault)
+  const tree = getTreeState(cfg)
+  const [open, setOpen] = useState(() => localStorage.getItem(GH_SECTION_OPEN_KEY) !== '0')
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+
+  useEffect(() => {
+    if (cfg && !tree) void ensureGithubTree(false, cfg)
+  }, [cfg?.repo, cfg?.branch]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const match = useMemo(() => pathFilter(filter), [filter])
+  const rows = useMemo(() => {
+    const entries = tree?.entries ?? []
+    if (!entries.length) return []
+    const refs: FileRef[] = entries.filter((e) => !match || match(e.path)).map((e) => ({ id: e.path, path: e.path }))
+    const root = buildTree(refs, [])
+    return flattenTree(root, (p) => !!match || expanded.has(p), 'name-asc', {})
+  }, [tree?.sha, tree?.entries.length, ghVer, expanded, match]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!cfg) return null
+
+  const toggleOpen = () => {
+    const next = !open
+    setOpen(next)
+    localStorage.setItem(GH_SECTION_OPEN_KEY, next ? '1' : '0')
+  }
+  const toggleFolder = (path: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const totalFiles = tree?.entries.length ?? 0
+  const dotClass = tree?.loading ? 'connecting' : !tree?.error && totalFiles > 0 ? 'online' : ''
+
+  return (
+    <div className="gh-tree-section">
+      <div
+        className="gh-tree-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        title={`${cfg.repo}@${cfg.branch}${tree?.sha ? ` · ${tree.sha.slice(0, 7)}` : ''}`}
+        onClick={toggleOpen}
+        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggleOpen())}
+      >
+        <span className={`chevron${open ? ' open' : ''}`}><Icon icon={ChevronRight} size={13} /></span>
+        <span className={`dot ${dotClass}`} aria-hidden="true" />
+        <Icon icon={GitBranch} size={13} />
+        <span className="gh-tree-repo">{cfg.repo}</span>
+        {totalFiles > 0 && <span className="gh-tree-count">{totalFiles}</span>}
+        <span className="gh-tree-lock" title={tx('Только чтение (GitHub)')}><Icon icon={Lock} size={11} /></span>
+        <button
+          type="button"
+          className="icon-btn gh-tree-refresh"
+          title={tx('Обновить дерево GitHub')}
+          aria-label={tx('Обновить дерево GitHub')}
+          disabled={!!tree?.loading}
+          onClick={(e) => (e.stopPropagation(), void ensureGithubTree(true, cfg))}
+        >
+          <Icon icon={RefreshCw} size={12} />
+        </button>
+      </div>
+
+      {open && (
+        <div className="gh-tree-body">
+          {tree?.loading && !totalFiles && <div className="muted gh-tree-msg">{tx('Загрузка дерева GitHub…')}</div>}
+          {tree?.error && <div className="error gh-tree-msg">{tree.error}</div>}
+          {!tree?.loading && !tree?.error && totalFiles === 0 && (
+            <div className="muted gh-tree-msg">{tx('В ветке нет файлов для показа')}</div>
+          )}
+          {totalFiles > 0 && (
+            <ul className="files gh-tree-list">
+              {rows.slice(0, MAX_GH_TREE_ROWS).map((r) => {
+                const pad = { paddingLeft: 8 + r.depth * 14 }
+                if (r.kind === 'folder') {
+                  const isExp = !!match || expanded.has(r.folder.path)
+                  return (
+                    <li key={`gh-f:${r.folder.path}`}>
+                      <div
+                        className="tree-row folder gh-tree-row"
+                        style={pad}
+                        title={r.folder.path.slice(0, -1)}
+                        onClick={() => toggleFolder(r.folder.path)}
+                      >
+                        <span className={`chevron${isExp ? ' open' : ''}`}><Icon icon={ChevronRight} size={14} /></span>
+                        <span className="name">{r.folder.name}</span>
+                      </div>
+                    </li>
+                  )
+                }
+                return (
+                  <li key={`gh:${r.file.path}`}>
+                    <div
+                      className="tree-row gh-tree-row is-readonly"
+                      style={pad}
+                      data-gh-path={r.file.path}
+                      title={`${r.file.path} · ${tx('Только чтение (GitHub)')}`}
+                      onClick={() => openUnityPreview(r.file.path)}
+                    >
+                      <span className="file-icon"><Icon icon={FileCode2} size={13} /></span>
+                      <span className="name">{baseName(r.file.path)}</span>
+                    </div>
+                  </li>
+                )
+              })}
+              {rows.length > MAX_GH_TREE_ROWS && (
+                <li className="muted gh-tree-msg">{tx('Показаны первые {0} — уточните фильтр', MAX_GH_TREE_ROWS)}</li>
+              )}
+              {match && totalFiles > 0 && rows.length === 0 && (
+                <li className="muted gh-tree-msg">{tx('Нет совпадений в GitHub')}</li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   )
 }

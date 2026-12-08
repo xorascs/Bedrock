@@ -6,6 +6,7 @@ import type { Command } from './appContext'
 import { CORE_PLUGINS, setPluginOn, useCorePlugins } from './corePlugins'
 import { confirmDialog } from './ConfirmDialog'
 import { refreshCommunityPlugins } from './communityPlugins'
+import { resetGithubCache } from './githubClient'
 import { notify } from './notice'
 import { restartObsidianBridge } from './obsidianSync'
 import { refreshObsidianThemes } from './obsidianTheme'
@@ -767,6 +768,7 @@ function AdminAccessSection() {
             setGhBusy(false)
             if (err) return void notify(tx(err))
             setGhToken('')
+            resetGithubCache()
             notify(tx('GitHub токен сохранён на сервере'), 'info')
             await load()
           }}
@@ -816,6 +818,7 @@ function AdminAccessSection() {
                     if (err) return void notify(tx(err))
                     setGhToken('')
                     setGhRepos('')
+                    resetGithubCache()
                     notify(tx('GitHub токен удалён с сервера'), 'info')
                     await load()
                   }}

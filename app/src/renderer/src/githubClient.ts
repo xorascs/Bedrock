@@ -109,6 +109,22 @@ export function getTreeState(cfg: GhConfig | null = githubConfig()): TreeState |
   return st ?? null
 }
 
+/** Clears cached GitHub trees, commits, and item statuses (e.g., after admin updates PAT or allowlist). */
+export function resetGithubCache() {
+  trees.clear()
+  commitCache.clear()
+  itemCache.clear()
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i)
+      if (k?.startsWith('bedrock.gh.tree.')) localStorage.removeItem(k)
+    }
+  } catch {
+    // ignore storage errors
+  }
+  bump()
+}
+
 /** Ensures the GitHub tree is loaded (uses 5 min TTL + ETag 304); call with `force=true` on manual refresh. */
 export async function ensureGithubTree(force = false, cfg: GhConfig | null = githubConfig()): Promise<TreeState | null> {
   if (!cfg) return null

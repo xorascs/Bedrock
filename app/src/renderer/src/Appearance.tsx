@@ -1,4 +1,4 @@
-import { RotateCcw, X } from 'lucide'
+import { RefreshCw, RotateCcw, X } from 'lucide'
 import { ObsidianSection } from './ObsidianSettings'
 import { PluginsSection } from './PluginsSettings'
 import { Icon } from './Icon'
@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Command } from './appContext'
 import { EditorSettingsSection } from './EditorSettingsSection'
 import { FilesSettingsSection } from './FilesSettings'
+import { ensureGithubTree, getTreeState, githubConfig, githubVersion, subscribeGithub } from './githubClient'
 import { BrowserSection, CorePluginsSection, HotkeysSettings, Scope, ServerSection, SnippetsSection, SpellcheckSection, UpdatesSection } from './Settings'
 import { formatDate } from './templates'
 import { THEMES, themeCss, themePreview, titleBarColours } from './theme'
@@ -264,15 +265,25 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
+  useSyncExternalStore(vault.subscribe, () => vault.version)
+  useSyncExternalStore(subscribeGithub, githubVersion)
   const s = vault.settings()
   const templates = vault.templates()
-  const field = (key: keyof VaultSettings, label: string, hint?: string) => (
+  const ghCfg = githubConfig(vault)
+  const ghTree = getTreeState(ghCfg)
+  const field = (key: keyof VaultSettings, label: string, hint?: string, placeholder?: string) => (
     <label className="setting">
       <span>
         {label} <Scope shared />
         {hint && <small className="muted"> {hint}</small>}
       </span>
-      <input key={String(s[key])} defaultValue={String(s[key])} onBlur={(e) => vault.setSetting(key, e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+      <input
+        key={String(s[key])}
+        defaultValue={String(s[key])}
+        placeholder={placeholder}
+        onBlur={(e) => vault.setSetting(key, e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+      />
     </label>
   )
   const template = (key: 'dailyTemplate' | 'uniqueTemplate', label: string) => (
@@ -318,9 +329,25 @@ export function VaultSettingsDialog({ vault, onClose }: { vault: Vault; onClose:
         <h3>{tx("При запуске")}</h3>
         {field('startupFile', tx('Открывать заметку'), tx('путь или имя; пусто — последние открытые'))}
         <h3>{tx("Unity и GitHub")}</h3>
-        {field('githubRepo', tx('Репозиторий GitHub'), tx('owner/repo — токен хранится на сервере в секрете GITHUB_TOKEN'))}
-        {field('githubBranch', tx('Ветка GitHub'), tx('по умолчанию main'))}
-        {field('githubAssetsRoot', tx('Папка ассетов Unity'), tx('например Assets/_Project'))}
+        {field('githubRepo', tx('Репозиторий GitHub'), tx('логин/репозиторий — токен задаётся в Сервер → Админ или GITHUB_TOKEN'), 'user/my-game')}
+        {field('githubBranch', tx('Ветка GitHub'), tx('по умолчанию main'), 'main')}
+        {field('githubAssetsRoot', tx('Папка ассетов Unity'), tx('например Assets/_Project'), 'Assets/_Project')}
+        {ghCfg && (
+          <div className="setting gh-conn-row">
+            <span className={ghTree?.error ? 'error' : 'muted'}>
+              {ghTree?.loading
+                ? tx('Подключение к GitHub…')
+                : ghTree?.error
+                  ? tx('Ошибка GitHub: {0}', ghTree.error)
+                  : ghTree?.entries.length
+                    ? tx('Подключено: {0} файлов · {1}', ghTree.entries.length, ghTree.sha.slice(0, 7))
+                    : tx('Дерево GitHub ещё не загружено')}
+            </span>
+            <button type="button" disabled={!!ghTree?.loading} onClick={() => void ensureGithubTree(true, ghCfg)}>
+              <Icon icon={RefreshCw} size={13} /> {tx('Проверить GitHub')}
+            </button>
+          </div>
+        )}
         {!isNonDesktop() && (
           <div className="setting">
             <span>
