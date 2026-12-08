@@ -74,7 +74,24 @@ export function filterTreeEntries(raw: { path?: string; type?: string; sha?: str
 
 export type UnityRef = { raw: string; query: string; explicit: boolean }
 
-const UNITY_ASSET_EXT = '(?:cs|prefab|unity|asset|wav|ogg|mp3|shader|hlsl|cginc|mat|anim|controller|inputactions|json)'
+export const UNITY_IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+  gif: 'image/gif',
+}
+
+/** Returns image MIME type for supported Unity/GitHub image extensions, or undefined. */
+export function unityImageMime(pathOrExt: string): string | undefined {
+  const idx = pathOrExt.lastIndexOf('.')
+  const ext = (idx >= 0 ? pathOrExt.slice(idx + 1) : pathOrExt).toLowerCase()
+  return UNITY_IMAGE_MIME[ext]
+}
+
+const UNITY_ASSET_EXT = '(?:cs|prefab|unity|asset|wav|ogg|mp3|png|jpe?g|ico|svg|webp|gif|shader|hlsl|cginc|mat|anim|controller|inputactions|json)'
 const EXPLICIT_UNITY_RE = /\[\[unity:([^\]|]+?)(?:\|[^\]]*)?\]\]/gi
 const CODE_PATH_RE = new RegExp(`\`((?:Assets\\/[\\w./ -]+\\.${UNITY_ASSET_EXT}|[\\w.-]+\\.(?:cs|prefab|unity|asset|wav|shader)))\``, 'gi')
 

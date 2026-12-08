@@ -1406,4 +1406,5 @@ export const EN: Record<string, string> = {
   "В ветке нет файлов для показа": "No files to show in branch",
   "Показаны первые {0} — уточните фильтр": "Showing first {0} — refine your filter",
   "Нет совпадений в GitHub": "No matches in GitHub",
+  "Не удалось отобразить изображение": "Could not display image",
 }

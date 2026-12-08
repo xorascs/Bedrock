@@ -1,5 +1,5 @@
 // File explorer: folder tree with sorting, filter, multi-select, drag & drop, context menus; move dialog; file commands.
-import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, EllipsisVertical, ExternalLink, File, FileCode2, FilePlus, FileText, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitBranch, GitMerge, History, LayoutDashboard, Link, Lock, Pencil, RefreshCw, SlidersHorizontal, Table, Trash2, X } from 'lucide'
+import { AppWindow, ArrowUpDown, Bookmark, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Columns2, Copy, EllipsisVertical, ExternalLink, File, FileCode2, FilePlus, FileText, FolderInput, FolderOpen, FolderPlus, FolderSearch, GitBranch, GitMerge, History, Image, LayoutDashboard, Link, Lock, Pencil, RefreshCw, SlidersHorizontal, Table, Trash2, X } from 'lucide'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { AppCtx, Command } from './appContext'
 import { lineBookmark } from './bookmarkModel'
@@ -8,6 +8,7 @@ import { notify } from './notice'
 import { type MenuItem, showContextMenu } from './ContextMenu'
 import { ancestors, baseName, buildTree, type FileRef, flattenTree, type FlatTreeRow, folderOf, outermost, pathFilter, rangeKeys, type SortMode, type Stats, visibleSlice } from './fileOps'
 import { ensureGithubTree, getTreeState, githubConfig, githubVersion, openUnityPreview, subscribeGithub } from './githubClient'
+import { unityImageMime } from '../../../../shared/github.ts'
 import { Icon } from './Icon'
 import { displayName } from './links'
 import { isLongPressSuppressed, isNonDesktop, longPressHandlers, useIsMobile } from './mobile'
@@ -613,7 +614,7 @@ function GithubTreeSection({ vault, filter }: { vault: Vault; filter: string }) 
                       title={`${r.file.path} · ${tx('Только чтение (GitHub)')}`}
                       onClick={() => openUnityPreview(r.file.path)}
                     >
-                      <span className="file-icon"><Icon icon={FileCode2} size={13} /></span>
+                      <span className="file-icon"><Icon icon={unityImageMime(r.file.path) ? Image : FileCode2} size={13} /></span>
                       <span className="name">{baseName(r.file.path)}</span>
                     </div>
                   </li>

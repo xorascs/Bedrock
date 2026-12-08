@@ -266,6 +266,7 @@ test('renderer CSP allows local bedrock-file: fetches and Wasm, but forbids unsa
   const { readFileSync } = await import('node:fs')
   const html = readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8')
   assert.match(html, /connect-src[^;"]*bedrock-file:/)
+  assert.match(html, /img-src[^;"]*blob:/)
   assert.match(html, /script-src[^;"]*'wasm-unsafe-eval'/)
   assert.doesNotMatch(html, /'unsafe-eval'/)
 })

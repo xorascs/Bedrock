@@ -83,6 +83,11 @@ test('GET /gh/file serves text & wav with nosniff, rejects traversal (400) and >
     const url = String(input)
     if (url.includes('Big.wav')) return new Response(new Uint8Array(10), { headers: { 'Content-Length': String(6 * 1024 * 1024) } })
     if (url.includes('Hit.wav')) return new Response(new Uint8Array([82, 73, 70, 70]))
+    if (url.includes('Logo.png')) return new Response(new Uint8Array([137, 80, 78, 71]))
+    if (url.includes('Icon.svg')) return new Response('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    if (url.includes('Cover.jpg')) return new Response(new Uint8Array([255, 216, 255]))
+    if (url.includes('Photo.jpeg')) return new Response(new Uint8Array([255, 216, 255]))
+    if (url.includes('App.ico')) return new Response(new Uint8Array([0, 0, 1, 0]))
     return new Response('public class Van {}')
   }
 
@@ -95,6 +100,25 @@ test('GET /gh/file serves text & wav with nosniff, rejects traversal (400) and >
   assert.equal(wav.status, 200)
   assert.equal(wav.headers.get('Content-Type'), 'audio/wav')
   assert.deepEqual(new Uint8Array(await wav.arrayBuffer()), new Uint8Array([82, 73, 70, 70]))
+
+  const png = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/Logo.png'), baseEnv, 'main', 'file', writer, fetcher)
+  assert.equal(png.status, 200)
+  assert.equal(png.headers.get('Content-Type'), 'image/png')
+  assert.deepEqual(new Uint8Array(await png.arrayBuffer()), new Uint8Array([137, 80, 78, 71]))
+
+  const jpg = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/Cover.jpg'), baseEnv, 'main', 'file', writer, fetcher)
+  assert.equal(jpg.headers.get('Content-Type'), 'image/jpeg')
+
+  const jpeg = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/Photo.jpeg'), baseEnv, 'main', 'file', writer, fetcher)
+  assert.equal(jpeg.headers.get('Content-Type'), 'image/jpeg')
+
+  const ico = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/App.ico'), baseEnv, 'main', 'file', writer, fetcher)
+  assert.equal(ico.headers.get('Content-Type'), 'image/x-icon')
+
+  const svg = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/Icon.svg'), baseEnv, 'main', 'file', writer, fetcher)
+  assert.equal(svg.status, 200)
+  assert.equal(svg.headers.get('Content-Type'), 'image/svg+xml')
+  assert.equal(svg.headers.get('Content-Security-Policy'), "default-src 'none'; style-src 'unsafe-inline'")
 
   const big = await handleGithub(new Request('https://srv/v/main/gh/file?repo=team/game&branch=main&path=Assets/Big.wav'), baseEnv, 'main', 'file', writer, fetcher)
   assert.equal(big.status, 413)

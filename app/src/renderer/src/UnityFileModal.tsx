@@ -1,8 +1,8 @@
 // On-demand preview modal for Unity project files (.cs, .wav, .prefab, .unity, .json, .shader)
 // backed by local disk (when unityRoot is configured on Desktop) or the stateless GitHub proxy (Web/Android/Desktop).
-import { ExternalLink, FolderOpen, FileCode2, X } from 'lucide'
+import { ExternalLink, FileCode2, FolderOpen, Image, X } from 'lucide'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { resolveUnityPath } from '../../../../shared/github.ts'
+import { resolveUnityPath, unityImageMime } from '../../../../shared/github.ts'
 import { ensureGithubTree, getTreeState, githubBlobUrl, githubConfig, loadUnityFile } from './githubClient'
 import { Icon } from './Icon'
 import { tx } from './i18n.ts'
@@ -43,12 +43,14 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
   const [text, setText] = useState<string | null>(null)
   const [source, setSource] = useState<'local' | 'github' | null>(null)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
+  const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [selectedLine, setSelectedLine] = useState<number | undefined>(undefined)
   const codeRef = useRef<HTMLElement>(null)
   const audioHostRef = useRef<HTMLDivElement>(null)
 
   const ext = (resolvedPath ?? query).split('.').pop()?.toLowerCase() ?? ''
   const isAudio = AUDIO_EXTS.has(ext)
+  const isImage = !!unityImageMime(resolvedPath ?? query)
   const isUnityYaml = YAML_EXTS.has(ext)
 
   useEffect(() => {
@@ -62,6 +64,7 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
     setError('')
     setText(null)
     setAudioUrl(null)
+    setImageUrl(null)
 
     void (async () => {
       const tree = getTreeState(cfg) ?? (await ensureGithubTree(false, cfg))
@@ -83,7 +86,8 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
       setResolvedPath(targetPath)
 
       const fileExt = targetPath.split('.').pop()?.toLowerCase() ?? ''
-      const binary = AUDIO_EXTS.has(fileExt)
+      const imgMime = unityImageMime(targetPath)
+      const binary = AUDIO_EXTS.has(fileExt) || !!imgMime
       const res = await loadUnityFile(targetPath, binary, cfg)
       if (!alive) return
       setSource(res.source)
@@ -93,11 +97,14 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
         return
       }
       if (binary && res.bytes) {
-        const mime = res.contentType || (fileExt === 'mp3' ? 'audio/mpeg' : fileExt === 'ogg' ? 'audio/ogg' : 'audio/wav')
+        const mime = imgMime
+          ? (res.contentType?.startsWith('image/') ? res.contentType : imgMime)
+          : (res.contentType || (fileExt === 'mp3' ? 'audio/mpeg' : fileExt === 'ogg' ? 'audio/ogg' : 'audio/wav'))
         const copy = new Uint8Array(res.bytes.byteLength)
         copy.set(res.bytes)
         createdBlobUrl = URL.createObjectURL(new Blob([copy], { type: mime }))
-        setAudioUrl(createdBlobUrl)
+        if (imgMime) setImageUrl(createdBlobUrl)
+        else setAudioUrl(createdBlobUrl)
       } else {
         setText(res.text ?? '')
       }
@@ -113,11 +120,11 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
   // Syntax highlight code using the app's @lezer/highlight registry
   useEffect(() => {
     const el = codeRef.current
-    if (!el || text == null || isAudio) return
+    if (!el || text == null || isAudio || isImage) return
     el.textContent = text
     const lang = CODE_LANG[ext]
     if (lang) void highlightCode(el, lang, text)
-  }, [text, ext, isAudio])
+  }, [text, ext, isAudio, isImage])
 
   // Mount Frost-and-slate mediaPlayer for .wav/.ogg/.mp3
   useEffect(() => {
@@ -142,7 +149,7 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
       <div className="modal wide unity-preview-modal">
         <div className="modal-head">
           <h2 className="unity-preview-title" title={resolvedPath ?? query}>
-            <Icon icon={FileCode2} size={16} /> {resolvedPath ?? query}
+            <Icon icon={isImage ? Image : FileCode2} size={16} /> {resolvedPath ?? query}
           </h2>
           <div className="unity-preview-actions">
             {source && <span className="scope">{source === 'local' ? tx('локальный диск') : 'GitHub'}</span>}
@@ -181,6 +188,12 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
           <div className="unity-preview-audio" ref={audioHostRef} />
         )}
 
+        {!loading && !error && isImage && imageUrl && (
+          <div className="unity-preview-image">
+            <img src={imageUrl} alt={resolvedPath ?? query} onError={() => setError(tx('Не удалось отобразить изображение'))} />
+          </div>
+        )}
+
         {!loading && !error && yamlSummary && (
           <div className="unity-yaml-summary muted">
             <span>{tx('Размер: {0} КБ', Math.max(1, Math.round(yamlSummary.bytes / 1024)))}</span>
@@ -189,7 +202,7 @@ export function UnityFileModal({ query, onClose }: { query: string; onClose: () 
           </div>
         )}
 
-        {!loading && !error && !isAudio && text !== null && (
+        {!loading && !error && !isAudio && !isImage && text !== null && (
           <div className="unity-code-wrap">
             <div className="unity-line-nums" aria-hidden="true">
               {lines.map((_, i) => (

@@ -10,6 +10,7 @@ import {
   isValidBranch,
   isValidRepo,
   isValidRepoPath,
+  unityImageMime,
 } from '../../shared/github.ts'
 import type { Who } from './auth.ts'
 
@@ -40,6 +41,8 @@ const CONTENT_TYPES: Record<string, string> = {
 }
 
 function contentTypeFor(path: string): string {
+  const img = unityImageMime(path)
+  if (img) return img
   const ext = path.split('.').pop()?.toLowerCase() ?? ''
   return CONTENT_TYPES[ext] ?? 'text/plain; charset=utf-8'
 }
@@ -195,14 +198,13 @@ export async function handleGithub(
       const bytes = new Uint8Array(await res.arrayBuffer())
       if (bytes.byteLength > MAX_FILE_BYTES) return Response.json({ error: 'Файл больше 5 МБ' }, { status: 413 })
       const ct = contentTypeFor(path)
-      return new Response(bytes, {
-        status: 200,
-        headers: {
-          'Content-Type': ct,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'private, max-age=300',
-        },
-      })
+      const headers: Record<string, string> = {
+        'Content-Type': ct,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+      }
+      if (ct === 'image/svg+xml') headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'"
+      return new Response(bytes, { status: 200, headers })
     }
 
     if (action === 'commits') {

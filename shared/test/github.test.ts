@@ -13,6 +13,7 @@ import {
   lineDiff,
   prBranchName,
   resolveUnityPath,
+  unityImageMime,
 } from '../github.ts'
 
 test('github validators: repo, branch, path, PR export path', () => {
@@ -37,6 +38,13 @@ test('github validators: repo, branch, path, PR export path', () => {
   assert.equal(isAllowedPrExportPath('Assets/Data/notes.txt'), true)
   assert.equal(isAllowedPrExportPath('Assets/Scripts/Hack.cs'), false)
   assert.equal(isAllowedPrExportPath('../escape.json'), false)
+
+  assert.equal(unityImageMime('Assets/UI/logo.PNG'), 'image/png')
+  assert.equal(unityImageMime('Assets/UI/photo.jpg'), 'image/jpeg')
+  assert.equal(unityImageMime('Assets/UI/photo.jpeg'), 'image/jpeg')
+  assert.equal(unityImageMime('Assets/UI/favicon.ico'), 'image/x-icon')
+  assert.equal(unityImageMime('Assets/UI/badge.svg'), 'image/svg+xml')
+  assert.equal(unityImageMime('Assets/Scripts/Van.cs'), undefined)
 })
 
 test('tree filtering drops Unity noise (*.meta, Library/, Temp/, obj/, .git/)', () => {
