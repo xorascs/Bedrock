@@ -334,6 +334,34 @@ test('read-only users, settings history, REST API, MCP and the public site', { t
     assert.equal(ghGet3.hasToken, false)
     assert.equal(ghGet3.source, 'none')
 
+    // --- Deleting the whole vault from the server: admins only, wipes docs, history and R2 blobs ---
+    assert.equal((await fetch(`${BASE}/v/feat?user=alice`, { method: 'DELETE' })).status, 403)
+    let aliceTold = false
+    alice.client.onDeleted = () => (aliceTold = true)
+    assert.equal((await fetch(`${BASE}/v/feat?user=alice&admin=1`, { method: 'DELETE' })).status, 200)
+    await until('open clients told the vault is gone', () => aliceTold && alice.client.status === 'offline')
+    assert.equal((await fetch(`${BASE}/v/feat/blob/${sha(pic)}?user=alice`)).status, 404)
+    assert.deepEqual(await history('meta:settings'), [])
+    assert.notEqual((await fetch(`${BASE}/site/feat/Diagram.canvas`, { headers: { Cookie: 'nocache=1' } })).status, 200) // the cookie skips the edge cache
+
+    // A device still holding the deleted copy is refused before anything is merged; a new vault of that name works.
+    assert.ok(alice.files.size > 0)
+    const stale = new Y.Doc()
+    Y.applyUpdate(stale, Y.encodeStateAsUpdate(alice.meta))
+    const old = new SyncClient(`ws://127.0.0.1:${PORT}/v/feat?user=alice`, stale)
+    clients.push(old)
+    let refused = false
+    old.onDeleted = () => (refused = true)
+    old.connect()
+    await until('the old copy refused', () => refused)
+    const fresh = connect('user=carol')
+    await until('a new copy accepted', () => fresh.client.status === 'online')
+    await sleep(500)
+    assert.equal(fresh.files.size, 0)
+    fresh.files.set('n1', { path: 'Fresh.md' })
+    const again = connect('user=dave')
+    await until('the new vault syncs', () => again.files.get('n1')?.path === 'Fresh.md')
+
     alice.client.stop()
   } finally {
     for (const c of clients) c.stop()

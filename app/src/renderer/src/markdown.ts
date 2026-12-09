@@ -858,6 +858,8 @@ async function renderMermaid(box: HTMLElement, source: string) {
 export function mediaElement(url: string, media: 'image' | 'audio' | 'video' | 'pdf', size?: string): HTMLElement {
   if (media === 'image') {
     const img = document.createElement('img')
+    img.loading = 'lazy'
+    img.decoding = 'async'
     img.src = url
     img.className = 'attachment-image'
     const m = size && /^(\d+)(?:x(\d+))?$/.exec(size)

@@ -342,6 +342,22 @@ function Workspace({ config, popout, account }: { config: Config; popout?: View;
   }, [vault, account?.picture])
   useObsidianTheme(started)
   useSyncExternalStore(vault.subscribe, () => vault.version)
+  const deletedOnServer = vault.deletedOnServer
+  useEffect(() => {
+    if (!deletedOnServer || popout) return
+    void (async () => {
+      const remove = await confirmDialog({
+        title: tx('Хранилище удалено на сервере'),
+        message: tx('«{0}» удалили с сервера, поэтому эта копия больше не синхронизируется. Убрать хранилище с этого устройства? На компьютере папка с файлами останется на диске.', config.vaultId),
+        confirmLabel: tx('Убрать с устройства'),
+        cancelLabel: tx('Оставить без синхронизации'),
+        danger: true,
+      })
+      // only this window's vault: the list may have moved on (the device that deleted it removes it itself)
+      const active = remove && (await window.bedrock.listVaults()).find((v) => v.active && v.vaultId === config.vaultId && v.serverUrl === config.serverUrl)
+      if (active) await window.bedrock.removeVault(active.id)
+    })()
+  }, [deletedOnServer]) // eslint-disable-line react-hooks/exhaustive-deps
   useSnippets(vault)
   usePlugins() // re-render when team plugins add commands, panels, status items
   const on = useCorePlugins(vault)

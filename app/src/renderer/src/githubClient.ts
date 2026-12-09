@@ -164,7 +164,15 @@ export async function ensureGithubTree(force = false, cfg: GhConfig | null = git
       bump()
       return next
     }
-    const next: TreeState = { ...base, loading: false, error: res.error || `Ошибка GitHub (${res.status})` }
+    const off = res.status === 501 // the token was removed on the server: a cached tree must not look connected
+    if (off) {
+      try {
+        localStorage.removeItem(storageKey(k))
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const next: TreeState = { ...base, ...(off ? { sha: '', etag: undefined, entries: [] } : {}), loading: false, error: res.error || `Ошибка GitHub (${res.status})` }
     trees.set(k, next)
     bump()
     return next

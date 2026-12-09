@@ -142,6 +142,8 @@ async function ghError(res: Response): Promise<Response> {
   return Response.json({ error: msg }, { status })
 }
 
+const NO_TOKEN = 'GitHub не подключён: токен не задан (Настройки → Сервер → Админ)'
+
 /** Handles /v/<vault>/gh/<action> directly in the Worker (0 vault DO wakeups). */
 export async function handleGithub(
   req: Request,
@@ -162,12 +164,14 @@ export async function handleGithub(
       if (!(env.GITHUB_ALLOWED_REPOS ?? '').trim()) allowedOverride = panel.allowedRepos
     }
   }
+  // No token: GitHub is not connected. Anonymous calls would still read public repos (and burn the shared IP's rate limit).
+  if (!token) return Response.json({ error: NO_TOKEN }, { status: 501 })
   const base = apiBase(env)
 
   if (action === 'tree' || action === 'file' || action === 'commits' || action === 'items') {
     if (req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
     const repo = url.searchParams.get('repo')?.trim() ?? ''
-    const check = isRepoAllowed(repo, env, !!token, allowedOverride)
+    const check = isRepoAllowed(repo, env, true, allowedOverride)
     if (!check.ok) return Response.json({ error: check.error }, { status: isValidRepo(repo) ? 403 : 400 })
 
     if (action === 'tree') {
@@ -298,7 +302,6 @@ export async function handleGithub(
   // Write endpoints: PR & Issue
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
   if (who.readOnly) return Response.json({ error: 'Read-only: запись в GitHub запрещена' }, { status: 403 })
-  if (!token) return Response.json({ error: 'На сервере не настроен GITHUB_TOKEN' }, { status: 501 })
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   const repo = typeof body?.repo === 'string' ? body.repo.trim() : ''

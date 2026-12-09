@@ -28,7 +28,8 @@ const FLUSH_MS = 10_000
 const EMPTY_UPDATE = new Uint8Array([0, 0])
 const EMPTY_STATE_VECTOR = new Uint8Array([0])
 
-type Attachment = { user: string; ro?: boolean; awareness?: Uint8Array }
+/** `ok`: the socket's first message (META step 1) showed it holds no copy of a vault deleted here; nothing else is taken before that. */
+type Attachment = { user: string; ro?: boolean; awareness?: Uint8Array; ok?: true }
 type FileEntry = { path: string; hash?: string }
 type TrashEntry = FileEntry & { deletedAt: number; by: string }
 
@@ -257,6 +258,13 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     const who = await authenticate(req, env, 'USER_', vault, lookupUser)
     return who ? Response.json(who) : Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  // Deletes the whole vault from the server (documents, history, attachments): server admins only.
+  if (pathname === `/v/${vault}` && req.method === 'DELETE') {
+    const who = await authenticate(req, env, 'USER_', vault, lookupUser)
+    if (!who) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!who.isAdmin) return Response.json({ error: 'Удалить хранилище с сервера может только администратор' }, { status: 403 })
+    return env.VAULT.get(env.VAULT.idFromName(vault)).fetch('https://vault/_purge', { method: 'DELETE', headers: { 'X-Vault': vault } })
+  }
   if (route[3] && req.method !== 'GET') return new Response('Method not allowed', { status: 405 })
   if ((route[4] || route[6] || route[7]) && req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
   if (!route[2] && !route[3] && !route[4] && !route[6] && !route[7] && !isWsUpgrade) return new Response('Expected WebSocket', { status: 426 })
@@ -298,9 +306,17 @@ export class Vault extends DurableObject<Env> {
   private vaultName: string | null = null
   /** Serialises concurrent R2 history writes per document so rapid saves never clobber each other. */
   private historyWrites = new Map<string, Promise<void>>()
+  /** dead_clients, read once per wake. */
+  private deadClients: Set<number> | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.schema()
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // keepalive without waking up
+  }
+
+  private schema() {
+    const ctx = this.ctx
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, state BLOB NOT NULL)')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, chunks INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT 0)')
     if (!ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(blobs)').toArray().some((c) => c.name === 'created')) {
@@ -312,8 +328,9 @@ export class Vault extends DurableObject<Env> {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS history_meta (doc TEXT PRIMARY KEY, seq INTEGER NOT NULL, updated INTEGER NOT NULL)')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS blob_chunks (hash TEXT NOT NULL, i INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (hash, i))')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS allowed_users (email TEXT PRIMARY KEY, name TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 0, vaults TEXT NOT NULL DEFAULT \'\', added_at INTEGER NOT NULL DEFAULT 0)')
+    // Yjs client ids seen in deleted incarnations of this vault: a device still holding that copy is refused, not merged back.
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS dead_clients (id INTEGER PRIMARY KEY)')
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS admin_github (id TEXT PRIMARY KEY, token TEXT NOT NULL DEFAULT \'\', allowed_repos TEXT NOT NULL DEFAULT \'\', updated_at INTEGER NOT NULL DEFAULT 0)')
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')) // keepalive without waking up
   }
 
   private async getVaultName(): Promise<string | null> {
@@ -326,6 +343,7 @@ export class Vault extends DurableObject<Env> {
     const url = new URL(req.url)
     const path = url.pathname
     if (path === '/_admin/lookup' || path === '/_admin/users' || path === '/_admin/github') return this.adminRoute(req, url)
+    if (path === '/_purge' && req.method === 'DELETE') return this.purge(req.headers.get('X-Vault') ?? '')
     const xVault = req.headers.get('X-Vault')
     if (xVault && this.vaultName !== xVault) {
       this.vaultName = xVault
@@ -372,6 +390,54 @@ export class Vault extends DurableObject<Env> {
       if (ws !== server && peer?.awareness) server.send(encodeAwareness(peer.awareness))
     }
     return new Response(null, { status: 101, webSocket: client })
+  }
+
+  /** Wipes the vault: R2 attachments and history under `<vault>/`, all object storage, open sockets (code 4004 tells clients not to reconnect and re-upload). */
+  private async purge(vault: string): Promise<Response> {
+    if (!/^[\w-]{1,64}$/.test(vault)) return Response.json({ error: 'Bad vault' }, { status: 400 })
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4004, 'Vault deleted')
+      } catch {
+        // already closed
+      }
+    }
+    if (this.env.R2) {
+      let cursor: string | undefined
+      do {
+        const page = await this.env.R2.list({ prefix: `${vault}/`, cursor })
+        if (page.objects.length) await this.env.R2.delete(page.objects.map((o) => o.key))
+        cursor = page.truncated ? page.cursor : undefined
+      } while (cursor)
+    }
+    const meta = this.docs.get(META)
+    const stored = meta ? null : this.load(META)
+    const vector = meta ? Y.encodeStateVector(meta) : stored ? Y.encodeStateVectorFromUpdate(stored) : null
+    const dead = new Set([...this.dead(), ...(vector ? Y.decodeStateVector(vector).keys() : [])])
+    for (const doc of this.docs.values()) doc.destroy()
+    this.docs.clear()
+    this.dirty.clear()
+    this.changes.clear()
+    this.storedText.clear()
+    this.recovered.clear()
+    this.historyWrites.clear()
+    this.siteCache = null
+    this.notesCache = null
+    this.vaultName = null
+    this.flushPlanned = false
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+    this.schema() // the object stays alive: an empty vault with the same name can be created again
+    this.ctx.storage.transactionSync(() => {
+      for (const id of dead) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO dead_clients (id) VALUES (?)', id)
+    })
+    this.deadClients = dead
+    return Response.json({ ok: true })
+  }
+
+  private dead(): Set<number> {
+    this.deadClients ??= new Set(this.ctx.storage.sql.exec<{ id: number }>('SELECT id FROM dead_clients').toArray().map((r) => r.id))
+    return this.deadClients
   }
 
   /** Internal admin user store (only called on the reserved ':admin' object after Worker auth). */
@@ -668,6 +734,16 @@ export class Vault extends DurableObject<Env> {
   }
 
   private sync(ws: WebSocket, id: string, type: number, payload: Uint8Array) {
+    const first = ws.deserializeAttachment() as Attachment
+    if (!first.ok) {
+      if (id !== META || type !== SYNC.STEP1) return // clients open with META step 1
+      const dead = this.dead()
+      if (dead.size && [...Y.decodeStateVector(payload).keys()].some((c) => dead.has(c))) {
+        ws.close(4004, 'Vault deleted') // a copy of the deleted vault: merging it would bring the vault back
+        return
+      }
+      ws.serializeAttachment({ ...first, ok: true } satisfies Attachment)
+    }
     if (type === SYNC.STEP1) {
       // Answer with what the client lacks, then ask for what we lack.
       const doc = this.docs.get(id)

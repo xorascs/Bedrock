@@ -79,6 +79,8 @@ const api = {
   addVault: (config: Config & { label?: string }): Promise<string | null> => ipcRenderer.invoke('vaults:add', config),
   renameVault: (id: string, label: string): Promise<void> => ipcRenderer.invoke('vaults:rename', id, label),
   removeVault: (id: string): Promise<void> => ipcRenderer.invoke('vaults:remove', id),
+  /** Deletes the active vault's data from the server (admins only): error text or null. */
+  purgeVaultOnServer: (): Promise<string | null> => ipcRenderer.invoke('vaults:purge-server'),
   switchVault: (id: string): Promise<void> => ipcRenderer.invoke('vaults:switch', id),
 
   list: (): Promise<string[]> => ipcRenderer.invoke('vault:list'),

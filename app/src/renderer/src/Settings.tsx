@@ -776,7 +776,7 @@ function AdminAccessSection() {
           <div className="admin-grid-2">
             <input
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               spellCheck={false}
               placeholder={
                 ghStatus?.source === 'panel'

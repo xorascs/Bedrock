@@ -153,7 +153,7 @@ export async function ghRequest(endpoint: string, init?: { method?: 'GET' | 'POS
     const headers: Record<string, string> = { ...(await auth()) }
     if (init?.etag) headers['If-None-Match'] = init.etag
     if (init?.body !== undefined) headers['Content-Type'] = 'application/json'
-    const res = await fetch(server(vaultPath(endpoint.slice(1))), { method: init?.method ?? 'GET', headers, body: init?.body })
+    const res = await fetch(server(vaultPath(endpoint.slice(1))), { method: init?.method ?? 'GET', headers, body: init?.body, cache: 'no-store' })
     const etag = res.headers.get('ETag') ?? undefined
     const contentType = res.headers.get('Content-Type') ?? undefined
     if (res.status === 304) return { status: 304, etag }

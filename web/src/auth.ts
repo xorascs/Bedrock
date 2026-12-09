@@ -381,6 +381,7 @@ export function createWebNet(deps: {
           headers,
           body: init?.body,
           referrerPolicy: 'no-referrer',
+          cache: 'no-store', // private repo content must not outlive a removed token in the HTTP cache
         })
         const etag = res.headers.get('ETag') ?? undefined
         const contentType = res.headers.get('Content-Type') ?? undefined

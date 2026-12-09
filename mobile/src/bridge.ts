@@ -176,6 +176,12 @@ export async function createBridge(): Promise<Api> {
       const r = await net.admin('/admin/github', { method: 'DELETE' })
       return r.ok ? null : r.error
     },
+    purgeVaultOnServer: async () => {
+      const v = activeVault()
+      if (!v) return 'Нет хранилища'
+      const r = await net.admin(`/v/${v.vaultId}`, { method: 'DELETE' })
+      return r.ok ? null : r.error
+    },
 
     listVaults: async () => Promise.all(stored.vaults.map(vaultInfo)),
     addVault: async (next) => {

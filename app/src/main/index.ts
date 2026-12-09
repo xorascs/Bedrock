@@ -375,6 +375,11 @@ ipcMain.handle('admin:github:clear', async () => {
   const r = await adminFetch('/admin/github', { method: 'DELETE' })
   return r.ok ? null : r.error
 })
+ipcMain.handle('vaults:purge-server', async () => {
+  if (!config) return 'Нет хранилища'
+  const r = await adminFetch(`/v/${config.vaultId}?user=${encodeURIComponent(config.userName)}`, { method: 'DELETE' })
+  return r.ok ? null : r.error
+})
 /** Changes the active vault's connection (or adds the first vault). */
 ipcMain.handle('config:set', async (_e, next: Config) => {
   const error = await validConfig(next)

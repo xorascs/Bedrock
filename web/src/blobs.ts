@@ -58,9 +58,7 @@ export function createBlobCache(opts?: {
     }
   }
   const makeUrl = (bytes: Uint8Array, path: string): string => {
-    const copy = new Uint8Array(bytes.byteLength)
-    copy.set(bytes)
-    const blob = new Blob([copy.buffer], { type: mimeForPath(path) })
+    const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeForPath(path) }) // Blob copies the bytes itself
     const create = opts?.createUrl ?? ((b: Blob) => URL.createObjectURL(b))
     const prev = urls.get(path)
     if (prev) (opts?.revokeUrl ?? ((u: string) => URL.revokeObjectURL(u)))(prev)
@@ -105,13 +103,11 @@ export function createBlobCache(opts?: {
       return memFallback.get(hash) ?? null
     },
     async putByHash(hash: string, bytes: Uint8Array, path?: string): Promise<void> {
-      const copy = new Uint8Array(bytes.byteLength)
-      copy.set(bytes)
       const bucket = await openBucket()
       if (bucket) {
         await bucket.put(
           cacheUrl(hash),
-          new Response(copy.buffer, {
+          new Response(bytes as Uint8Array<ArrayBuffer>, {
             headers: {
               'Content-Type': path ? mimeForPath(path) : 'application/octet-stream',
               'Cache-Control': 'private, max-age=31536000, immutable',
@@ -119,9 +115,9 @@ export function createBlobCache(opts?: {
           }),
         )
       } else {
-        memFallback.set(hash, copy)
+        memFallback.set(hash, bytes)
       }
-      if (path) makeUrl(copy, path)
+      if (path) makeUrl(bytes, path)
     },
     /** Ensures an object URL exists for `path` if its `hash` is already cached locally; returns bytes or null. */
     async hydrate(path: string, hash: string): Promise<Uint8Array | null> {

@@ -150,6 +150,8 @@ export class Vault {
 
   /** The vault's name on the server (keys this computer's per-vault settings). */
   readonly vaultId: string
+  /** The server refused this copy: the vault was deleted there, and syncing stopped. */
+  deletedOnServer = false
 
   constructor(config: Config) {
     this.vaultId = config.vaultId
@@ -164,6 +166,7 @@ export class Vault {
     }
     this.client.onSynced = (id) => void this.onSynced(id)
     this.client.onHello = () => this.emit() // the server says whether we may edit (read-only users)
+    this.client.onDeleted = () => ((this.deletedOnServer = true), this.emit())
     this.client.awareness.setLocalStateField('user', userStyle(config.userName))
     this.client.awareness.on('change', () => this.emit())
   }

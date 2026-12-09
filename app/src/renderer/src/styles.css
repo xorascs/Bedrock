@@ -872,6 +872,7 @@ details.callout > .callout-title { cursor: pointer; list-style: none; }
   background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1.2px);
 }
 .cv-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.cv-held { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
 .cv-node {
   position: absolute; display: flex; flex-direction: column; border: 2px solid var(--c, var(--border-strong)); border-radius: var(--r-md);
   background: var(--surface); box-shadow: var(--shadow); user-select: none;
@@ -906,7 +907,13 @@ input.cv-group-label { outline: 2px solid var(--accent); min-width: 140px; }
 .cv-handle.top { left: 50%; top: 0; } .cv-handle.bottom { left: 50%; top: 100%; }
 .cv-handle.left { left: 0; top: 50%; } .cv-handle.right { left: 100%; top: 50%; }
 .cv-resize { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; cursor: nwse-resize; }
-.cv-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; color: var(--muted); }
+.cv-edges { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; color: var(--muted); }
+.cv-lite { flex: 1; min-height: 0; overflow: hidden; padding: 8px 12px; font-size: 20px; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+/* iOS WebKit makes a GPU layer per scrollable box and shadow inside the zoomed world: only the selected card gets them on touch screens. */
+@media (pointer: coarse) {
+  .cv-node:not(.selected) { box-shadow: none; }
+  .cv-node:not(.selected) .cv-scroll { overflow: hidden; }
+}
 .cv-edge { fill: none; stroke: currentColor; stroke-width: 2.5; }
 .cv-edge.ghost { stroke: var(--accent); stroke-dasharray: 6 5; }
 .cv-arrow { fill: currentColor; }

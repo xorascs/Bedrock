@@ -7,6 +7,7 @@ import { DEFAULT_SERVER } from './defaultServer'
 import { AvatarImg } from './Explorer'
 import { Icon } from './Icon'
 import { isAndroid, isNonDesktop, isWeb, useBackHandler } from './mobile'
+import { notify } from './notice'
 import { Scope } from './Settings'
 import { userStyle } from './vault'
 import './settings.css'
@@ -72,6 +73,21 @@ export function ManageVaults({ onClose }: { onClose: () => void }) {
         danger: true,
       }))
     ) return
+    // Only the open vault has a live sign-in to the server; deleting server data is for server admins.
+    const who = v.active ? await window.bedrock.checkServer() : null
+    if (
+      who && typeof who !== 'string' && who.isAdmin &&
+      (await confirmDialog({
+        title: tx('Удалить и с сервера?'),
+        message: tx('Удалить «{0}» с сервера навсегда? Заметки, вложения и история будут удалены для всех пользователей. Устройства, где хранилище осталось, при подключении загрузят свою копию снова.', v.label),
+        confirmLabel: tx('Удалить с сервера'),
+        cancelLabel: tx('Оставить на сервере'),
+        danger: true,
+      }))
+    ) {
+      const err = await window.bedrock.purgeVaultOnServer()
+      if (err) return void notify(tx(err))
+    }
     await window.bedrock.removeVault(v.id)
     reload()
   }

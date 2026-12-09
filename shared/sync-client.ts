@@ -22,6 +22,8 @@ export class SyncClient {
   onSynced: (docId: string) => void = () => {}
   /** Called when the server says who we are (`user`, `readOnly`), after each connect. */
   onHello: () => void = () => {}
+  /** Called when the server says the vault was deleted there (close code 4004); the client then stays offline. */
+  onDeleted: () => void = () => {}
 
   /** The socket's address, or a function that makes one per connect (Android: with a fresh single-use ticket). */
   private url: string | (() => Promise<string>)
@@ -103,7 +105,12 @@ export class SyncClient {
       this.lastSeen = Date.now()
       if (ev.data instanceof ArrayBuffer) this.receive(new Uint8Array(ev.data))
     }
-    ws.onclose = () => this.lost(ws)
+    ws.onclose = (ev) => {
+      const deleted = ev?.code === 4004 && this.ws === ws
+      if (deleted) this.stopped = true // the vault was deleted on the server: reconnecting would upload it again
+      this.lost(ws)
+      if (deleted) this.onDeleted()
+    }
     this.pingTimer ??= setInterval(() => {
       if (this.status !== 'online' || !this.ws) return
       if (Date.now() - this.lastSeen < DEAD_MS) return this.ws.send('ping') // the server answers 'pong' without waking up

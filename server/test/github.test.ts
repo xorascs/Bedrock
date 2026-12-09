@@ -316,6 +316,12 @@ test('validateAdminGithub & handleGithub fallback: panel token used only without
   const deniedRes = await handleGithub(new Request('https://srv/v/main/gh/tree?repo=other/repo&branch=main'), {} as unknown as Env, 'main', 'tree', writer, fetcher, adminReader)
   assert.equal(deniedRes.status, 403)
 
+  // Token removed (no secret, empty panel record): GitHub is off, nothing is fetched anonymously
+  const calls = seenAuth.length
+  const offRes = await handleGithub(new Request('https://srv/v/main/gh/tree?repo=team/game&branch=main'), {} as unknown as Env, 'main', 'tree', writer, fetcher, async () => ({ token: '', allowedRepos: 'team/game' }))
+  assert.equal(offRes.status, 501)
+  assert.equal(seenAuth.length, calls)
+
   // With Worker secret: adminReader is NEVER called (0 DO lookups), Worker secret wins
   const secretRes = await handleGithub(new Request('https://srv/v/main/gh/tree?repo=team/game&branch=main'), baseEnv, 'main', 'tree', writer, fetcher, adminReader)
   assert.equal(secretRes.status, 200)

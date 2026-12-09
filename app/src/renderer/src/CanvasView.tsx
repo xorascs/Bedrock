@@ -1,5 +1,6 @@
 import { toBlob } from 'html-to-image'
 import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, LayoutTemplate, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
+import { flushSync } from 'react-dom'
 import { memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
@@ -57,7 +58,20 @@ const presets = (): Preset[] => [
   { label: tx('Узел диалога / квеста'), node: { type: 'text', width: 320, height: 180, color: '6' }, text: `**NPC:** ${tx('реплика')}\n\n1. → ${tx('ответ')} A\n2. → ${tx('ответ')} B` },
   { label: tx('Событие / RPC'), node: { type: 'text', width: 260, height: 110, color: '2' }, text: `### ⚡ ${tx('Событие')}\n\`OnEvent(args)\`` },
 ]
-const clampZoom = (z: number) => Math.min(2, Math.max(0.1, z))
+const clampZoom = (z: number) => (Number.isFinite(z) ? Math.min(2, Math.max(0.1, z)) : 1)
+/** Touch screens below this zoom show light placeholders instead of card content (it is unreadable there anyway). */
+const LITE_ZOOM = 0.25
+const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
+const padded = (b: { x0: number; y0: number; x1: number; y1: number }, p: number) => ({ x0: b.x0 - p, y0: b.y0 - p, x1: b.x1 + p, y1: b.y1 + p })
+
+/** The world area on screen plus half a screen around it; null before the first layout, when no card content mounts. */
+function visibleWorld(el: HTMLElement | null, v: Viewport) {
+  if (!el || !el.clientWidth || !el.clientHeight) return null
+  const w = el.clientWidth / v.zoom, h = el.clientHeight / v.zoom
+  const x0 = -v.x / v.zoom, y0 = -v.y / v.zoom
+  return { x0: x0 - w / 2, y0: y0 - h / 2, x1: x0 + w * 1.5, y1: y0 + h * 1.5 }
+}
 const COLOR_NAMES: Record<string, string> = { '1': tx('Красный'), '2': tx('Оранжевый'), '3': tx('Жёлтый'), '4': tx('Зелёный'), '5': tx('Бирюзовый'), '6': tx('Фиолетовый') }
 const BLANK_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
 
@@ -79,7 +93,44 @@ function useSettings(): [Settings, (patch: Partial<Settings>) => void] {
 type Props = { id: string; doc: Y.Doc; vault: Vault; awareness: Awareness; open: (target: string) => void; openFile: (id: string) => void; embedded?: boolean }
 
 /** Obsidian Canvas: cards, notes, files and groups joined by arrows, edited together with colleagues' cursors visible. */
-export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded }: Props) {
+const OPENING_KEY = 'bedrock.canvas.opening'
+const storage = {
+  get: () => { try { return sessionStorage.getItem(OPENING_KEY) } catch { return null } },
+  set: (v: string | null) => { try { if (v === null) sessionStorage.removeItem(OPENING_KEY); else sessionStorage.setItem(OPENING_KEY, v) } catch { /* private mode */ } },
+}
+
+/**
+ * Crash-loop guard: while a canvas is opening, its id sits in sessionStorage. If the browser kills the page (iOS memory
+ * limit) and restores this tab, the canvas waits for a click instead of mounting again and crashing again.
+ */
+export function CanvasView(props: Props) {
+  const [held, setHeld] = useState(() => storage.get() === props.id)
+  useEffect(() => {
+    if (held) return
+    storage.set(props.id)
+    const clear = () => {
+      if (storage.get() === props.id) storage.set(null)
+    }
+    const t = setTimeout(clear, 10_000)
+    addEventListener('pagehide', clear) // an ordinary reload or navigation is not a crash
+    return () => {
+      clearTimeout(t)
+      removeEventListener('pagehide', clear)
+      clear()
+    }
+  }, [props.id, held])
+  if (held) {
+    return (
+      <div className="canvas cv-held">
+        <p className="muted">{tx('Страница перезагрузилась, пока открывался этот холст — возможно, ему не хватило памяти.')}</p>
+        <button className="btn-primary" onClick={() => (storage.set(null), setHeld(false))}>{tx('Открыть холст')}</button>
+      </div>
+    )
+  }
+  return <CanvasBoard {...props} />
+}
+
+function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Props) {
   const nodes = canvasNodes(doc)
   const edges = canvasEdges(doc)
   useDocVersion(doc)
@@ -98,6 +149,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const [pick, setPick] = useState<Pick | null>(null)
   const [popover, setPopover] = useState<Popover>(null)
   const [settings, setSettings] = useSettings()
+  const [exporting, setExporting] = useState(false)
   // Pan / zoom write straight to the DOM; React state catches up once the gesture pauses (zoom %, cursor size).
   const vpRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
   const vp = vpRef.current
@@ -151,7 +203,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     if (!el) return
     if (!list.length) return setVp({ x: el.clientWidth / 2, y: el.clientHeight / 2, zoom: 1 })
     const { x0, y0, x1, y1 } = bounds(list)
-    const zoom = clampZoom(Math.min(1, (el.clientWidth - 80) / (x1 - x0), (el.clientHeight - 80) / (y1 - y0)))
+    const zoom = clampZoom(Math.min(1, (el.clientWidth - 80) / Math.max(1, x1 - x0), (el.clientHeight - 80) / Math.max(1, y1 - y0)))
     setVp({ zoom, x: el.clientWidth / 2 - ((x0 + x1) / 2) * zoom, y: el.clientHeight / 2 - ((y0 + y1) / 2) * zoom })
   }, [])
   const fit = useCallback(() => zoomTo([...canvasNodes(doc).values()]), [doc, zoomTo])
@@ -600,6 +652,8 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     const world = el.querySelector<HTMLElement>('.cv-world')!
     const all = [...nodes.values()]
     setPopover(null)
+    flushSync(() => setExporting(true)) // every card's content, not only those on screen
+    await imagesLoaded(world)
     el.classList.add('cv-exporting')
     el.classList.toggle('cv-hide-text', o.hideText)
     const restoreImages = await inlineLocalImages(world)
@@ -623,6 +677,7 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
     } finally {
       restore()
       el.classList.remove('cv-exporting', 'cv-hide-text')
+      setExporting(false)
     }
   }
 
@@ -980,6 +1035,11 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
   const d = drag.current
   const cursors = [...awareness.getStates()].filter(([cid, s]) => cid !== awareness.clientID && s.canvas?.doc === id && s.user)
   const colorTarget = !ro && (selected.size > 0 || edgeSel)
+  // Only cards near the screen mount their content: iOS WebKit kills the page when a whole canvas of cards, media and PDFs is composited at once.
+  const view = exporting && list.length ? padded(bounds(list), 400) : visibleWorld(box.current, vp)
+  const lite = vp.zoom < LITE_ZOOM && COARSE && !exporting
+  const live = (n: CanvasNode) =>
+    exporting || selected.has(n.id) || editing === n.id || (!!view && !lite && n.x < view.x1 && n.x + n.width > view.x0 && n.y < view.y1 && n.y + n.height > view.y0)
 
   return (
     <div
@@ -1019,6 +1079,9 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
               ) : (
                 <div className="cv-group-label">{n.label || tx('Группа')}</div>
               ))}
+            {n.type !== 'group' && !live(n) ? (
+              <div className="cv-lite">{n.type === 'file' ? displayName(n.file ?? '') : n.type === 'link' ? n.url : ''}</div>
+            ) : <>
             {n.type === 'text' &&
               (editing === n.id && !ro ? (
                 <CardEditor key={n.id} ytext={cardText(doc, n.id)} awareness={awareness} onDone={() => setEditing(null)} hint={tx('Markdown, [[ссылки]]…')} />
@@ -1029,11 +1092,17 @@ export function CanvasView({ id, doc, vault, awareness, open, openFile, embedded
               <NoteCardEditor fid={vault.resolve(n.file ?? '')!} vault={vault} host={host} onDone={() => setEditing(null)} />
             ) : n.type === 'file' && <FileCard node={n} vault={vault} embed={embed} open={open} openFile={openFile} setSubpath={ro ? undefined : setSubpath} />}
             {n.type === 'link' && <WebCard url={n.url ?? ''} />}
+            </>}
             {SIDES.map((s) => <span key={s} className={`cv-handle ${s}`} data-side={s} />)}
             <span className="cv-resize" />
           </div>
         ))}
-        <svg className="cv-edges">
+        <svg
+          className="cv-edges"
+          {...(view
+            ? { style: { left: view.x0, top: view.y0, width: view.x1 - view.x0, height: view.y1 - view.y0 }, viewBox: `${view.x0} ${view.y0} ${view.x1 - view.x0} ${view.y1 - view.y0}` }
+            : { width: 0, height: 0 })}
+        >
           {[...edges.values()].map((e) => {
             const slot = slots.get(e.id) ?? ONE_SLOT
             return <Edge key={e.id} edge={e} from={byId.get(e.fromNode)} to={byId.get(e.toNode)} selected={edgeSel === e.id} slotIndex={slot.index} slotCount={slot.count} />
@@ -1355,8 +1424,8 @@ const worldTransform = (v: Viewport) => `translate(${v.x}px, ${v.y}px) scale(${v
 
 /** The dot grid under the cards: follows the pan, and doubles its step when zoomed out so dots stay ≥ 12 px apart. */
 function gridStyle(v: Viewport, grid: number) {
-  let dots = grid * v.zoom
-  while (dots < 12) dots *= 2
+  let dots = (grid > 0 ? grid : 20) * v.zoom
+  while (dots > 0 && dots < 12) dots *= 2 // a bad stored grid size or zoom would loop forever
   return { backgroundSize: `${dots}px ${dots}px`, backgroundPosition: `${v.x}px ${v.y}px` }
 }
 
@@ -1454,6 +1523,17 @@ function groupBackground(n: CanvasNode): React.CSSProperties {
 function hexOf(color?: string): string {
   const c = colorOf(color)
   return c && /^#[0-9a-f]{6}$/i.test(c) ? c : '#0d7480'
+}
+
+/** Waits (at most `ms`) until the pictures under `root` have loaded or failed; lazy ones would never load off screen. */
+async function imagesLoaded(root: HTMLElement, ms = 10_000) {
+  await new Promise((r) => requestAnimationFrame(() => setTimeout(r))) // the new cards' effects have put their <img> in
+  const pending = [...root.querySelectorAll('img')].filter((img) => {
+    img.loading = 'eager'
+    return !img.complete
+  })
+  const each = pending.map((img) => new Promise((r) => (img.addEventListener('load', r, { once: true }), img.addEventListener('error', r, { once: true }))))
+  await Promise.race([Promise.all(each), new Promise((r) => setTimeout(r, ms))])
 }
 
 /** Vault pictures (bedrock-file:) as data: URLs while the PNG is drawn; returns the undo. */

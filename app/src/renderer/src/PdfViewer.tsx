@@ -449,10 +449,9 @@ function PdfPageCanvas({
     if (!el) return
     const obs = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setRendered(true)
-          if (entries.some((e) => e.intersectionRatio > 0.45)) onVisible()
-        }
+        const last = entries[entries.length - 1]
+        setRendered(last.isIntersecting) // pages far from view drop their bitmap: iOS caps total canvas memory
+        if (last.isIntersecting && entries.some((e) => e.intersectionRatio > 0.45)) onVisible()
       },
       { rootMargin: '300px', threshold: [0.01, 0.5] },
     )
@@ -461,13 +460,17 @@ function PdfPageCanvas({
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!rendered) return
+    if (!rendered) {
+      if (canvasRef.current) canvasRef.current.width = canvasRef.current.height = 0
+      textRef.current?.replaceChildren()
+      return
+    }
     let cancelled = false
     let task: pdfjs.RenderTask | null = null
     void doc.getPage(pageNum).then(async (p) => {
       if (cancelled || !canvasRef.current || !textRef.current) return
       const vp = p.getViewport({ scale })
-      const dpr = window.devicePixelRatio || 1
+      const dpr = Math.min(window.devicePixelRatio || 1, 2) // 3x on iPhones triples the bitmap for little visible gain
       const canvas = canvasRef.current
       canvas.width = Math.floor(vp.width * dpr)
       canvas.height = Math.floor(vp.height * dpr)
