@@ -119,7 +119,7 @@ export function isRepoAllowed(repo: string, env: Env, hasToken: boolean, allowed
 }
 
 function apiBase(env: Env): string {
-  if (env.DEV === '1' && typeof env.GITHUB_API_BASE === 'string' && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(env.GITHUB_API_BASE)) {
+  if ((env as { DEV?: string }).DEV === '1' && typeof env.GITHUB_API_BASE === 'string' && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(env.GITHUB_API_BASE)) {
     return env.GITHUB_API_BASE.replace(/\/+$/, '')
   }
   return 'https://api.github.com'
