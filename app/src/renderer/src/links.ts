@@ -76,6 +76,17 @@ export function resolveLink(target: string, notes: Note[], fromPath?: string): N
   )
 }
 
+/** resolveLink with a per-call cache: vault-wide loops resolve each distinct target once instead of scanning every file per link. */
+export function linkResolver(notes: Note[]): (target: string, fromPath?: string) => Note | undefined {
+  const memo = new Map<string, Note | undefined>()
+  return (target, fromPath) => {
+    const relative = target.startsWith('./') || target.startsWith('../')
+    const key = relative ? `${fromPath ?? ''}\u0000${target}` : target
+    if (!memo.has(key)) memo.set(key, resolveLink(target, notes, relative ? fromPath : undefined))
+    return memo.get(key)
+  }
+}
+
 export function displayName(path: string) {
   return noteName(path)
 }

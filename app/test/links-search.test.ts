@@ -205,3 +205,24 @@ test('smart relink updates .base file.inFolder/file.hasLink filters and renames 
     'Links: [[Spec#Overview]], [[Art/Spec#Overview|Alias]], ![[Spec#Overview#Details]], [md](Art/Spec.md#Overview), [[Other#Part 1]]',
   )
 })
+
+test('linkResolver matches resolveLink across repeated, missing, and relative targets', async () => {
+  const { linkResolver } = await import('../src/renderer/src/links.ts')
+  const tree = [
+    { id: '1', path: 'A/Sub.md' },
+    { id: '2', path: 'B/Sub.md' },
+    { id: '3', path: 'Root.md' },
+  ]
+  const resolve = linkResolver(tree)
+  for (const [target, from] of [
+    ['Root', 'A/Note.md'],
+    ['Root', 'B/Note.md'],
+    ['Missing', 'A/Note.md'],
+    ['Missing', 'A/Note.md'],
+    ['./Sub', 'A/Note.md'],
+    ['./Sub', 'B/Note.md'],
+    ['../A/Sub', 'B/Note.md'],
+  ] as const) {
+    assert.equal(resolve(target, from)?.id, resolveLink(target, tree, from)?.id)
+  }
+})

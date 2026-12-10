@@ -4,7 +4,7 @@ import { applyCanvasJson, canvasNodes, canvasProperties, canvasText, canvasToJso
 import { META } from '../../../../shared/protocol.ts'
 import { SyncClient } from '../../../../shared/sync-client.ts'
 import type { Config } from '../../preload/index.ts'
-import { displayName, extractSection, findFolderNote, inlineTags, linkTargets, noteDisplayTitle, orphanedAttachments, relink, relinkBaseFolder, relinkBaseLinks, relinkHeading, relinkMarkdownBaseBlocks, renameHeadingLine, resolveLink, stripTarget } from './links'
+import { displayName, extractSection, findFolderNote, inlineTags, linkTargets, noteDisplayTitle, orphanedAttachments, relink, relinkBaseFolder, relinkBaseLinks, relinkHeading, relinkMarkdownBaseBlocks, renameHeadingLine, resolveLink, linkResolver, stripTarget } from './links'
 import type { FileInfo } from './bases/expr'
 import type { WidgetSpec } from './markdown'
 import { frontmatterProps, frontmatterTags, readFrontmatter, setProperty } from './properties'
@@ -646,7 +646,8 @@ export class Vault {
   /** Every file as Bases sees it: properties, tags and links of notes, and times / sizes from disk. */
   baseFiles(stats: Record<string, { ctime: number; mtime: number; size: number }>): FileInfo[] {
     const files = this.allFiles()
-    const path = (t: string) => resolveLink(t, files)?.path ?? t
+    const resolve = linkResolver(files)
+    const path = (t: string) => resolve(t)?.path ?? t
     return files.map((f) => {
       const s = stats[f.path] ?? { ctime: 0, mtime: 0, size: 0 }
       if (docKind(f.path) !== 'note') return { path: f.path, ...s, tags: [], links: [], embeds: [], props: {} }
@@ -691,8 +692,8 @@ export class Vault {
   }
 
   backlinkCount(id: string): number {
-    const files = this.allFiles()
-    return this.list().filter((n) => n.id !== id && linkTargets(this.text(n.id)).some((t) => resolveLink(t, files)?.id === id)).length
+    const resolve = linkResolver(this.allFiles())
+    return this.list().filter((n) => n.id !== id && linkTargets(this.text(n.id)).some((t) => resolve(t)?.id === id)).length
   }
 
   /** Returns an error message, or null when renamed. Every file keeps its extension (a note stays .md). */
