@@ -1419,4 +1419,6 @@ export const EN: Record<string, string> = {
   "Убрать с устройства": "Remove from device",
   "Оставить без синхронизации": "Keep without syncing",
   "GitHub не подключён: токен не задан (Настройки → Сервер → Админ)": "GitHub is not connected: no token set (Settings → Server → Admin)",
+  "Выделение: касание добавляет карточку, протяжка — рамка (на компьютере — Shift)": "Select: a tap adds a card, a drag draws a box (Shift on a computer)",
+  "Режим выделения": "Selection mode",
 }

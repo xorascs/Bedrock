@@ -271,6 +271,7 @@ html.is-web {
   }
   .app.is-mobile .empty { padding: 24px 20px; font-size: 14.5px; }
   .app.is-mobile .markdown-body table { display: block; max-width: 100%; overflow-x: auto; }
+  .app.is-mobile :is(.markdown-body, .cm-table-editor) :is(td, th) { padding: 7px 10px; min-width: 6em; }
   .app.is-mobile .property { grid-template-columns: 22px 104px minmax(0, 1fr) 36px; min-height: 40px; }
   .app.is-mobile .property-remove { visibility: visible; opacity: 0.65; min-width: 36px; min-height: 36px; justify-content: center; }
 

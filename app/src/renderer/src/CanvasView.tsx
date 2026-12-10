@@ -1,5 +1,5 @@
 import { toBlob } from 'html-to-image'
-import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, LayoutTemplate, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
+import { type IconNode, BoxSelect, ExternalLink, FilePlus, FileText, Folder, Globe, Group, Image as ImageIcon, ImageDown, LayoutDashboard, LayoutTemplate, Link2, Lock, Maximize, Minus, PaintBucket, Pencil, Plus, Redo2, Search, Settings2, SquareDashedMousePointer, StickyNote, Tags, Trash2, Undo2 } from 'lucide'
 import { flushSync } from 'react-dom'
 import { memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
@@ -37,11 +37,11 @@ type Point = { x: number; y: number }
 /** screen = world × zoom + (x, y) */
 type Viewport = Point & { zoom: number }
 type Drag =
-  | { kind: 'pan'; start: Point; from: Viewport; moved: boolean; clear: boolean; rmb?: boolean }
+  | { kind: 'pan'; start: Point; from: Viewport; moved: boolean; clear: boolean; rmb?: boolean; select?: string } // select: a card tapped, not dragged
   | { kind: 'move'; start: Point; orig: Map<string, Point>; box: Omit<Box, 'id'> }
   | { kind: 'resize'; id: string; start: Point; w: number; h: number }
   | { kind: 'connect'; from: string; side: Side; at: Point }
-  | { kind: 'box'; start: Point; at: Point }
+  | { kind: 'box'; start: Point; at: Point; add?: boolean }
   | { kind: 'reconnect'; edge: string; end: 'from' | 'to'; at: Point }
 type Pick = { placeholder: string; items: PaletteItem[]; onPick: (item: PaletteItem) => void }
 type Popover = 'web' | 'export' | 'settings' | 'find' | 'props' | null
@@ -150,6 +150,8 @@ function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Pr
   const [popover, setPopover] = useState<Popover>(null)
   const [settings, setSettings] = useSettings()
   const [exporting, setExporting] = useState(false)
+  /** Selection mode (touch has no Shift): a tap adds or removes a card, a drag on empty space draws a selection box. */
+  const [multi, setMulti] = useState(false)
   // Pan / zoom write straight to the DOM; React state catches up once the gesture pauses (zoom %, cursor size).
   const vpRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
   const vp = vpRef.current
@@ -757,6 +759,13 @@ function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Pr
     } else if (t.classList.contains('cv-resize') && nodeEl && !ro) {
       const n = nodes.get(nodeEl.dataset.node!)!
       drag.current = { kind: 'resize', id: n.id, start: p, w: n.width, h: n.height }
+    } else if (nodeEl && e.button === 0 && multi) {
+      setSelected(toggle(selected, nodeEl.dataset.node!))
+      setEdgeSel(null)
+      return
+    } else if (nodeEl && e.button === 0 && !e.shiftKey && !selected.has(nodeEl.dataset.node!) && !t.closest('.cv-nodrag')) {
+      // Only a selected card moves: dragging another one moves the view, a tap selects it.
+      drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: false, select: nodeEl.dataset.node! }
     } else if (nodeEl && e.button === 0) {
       const nid = nodeEl.dataset.node!
       let sel = selected
@@ -777,8 +786,8 @@ function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Pr
       setEdgeSel(edgeEl.dataset.edge!)
       setSelected(new Set())
       return
-    } else if (e.shiftKey && e.button === 0) {
-      drag.current = { kind: 'box', start: p, at: p }
+    } else if ((e.shiftKey || multi) && e.button === 0) {
+      drag.current = { kind: 'box', start: p, at: p, add: multi }
     } else {
       drag.current = { kind: 'pan', start: { x: e.clientX, y: e.clientY }, from: vpRef.current, moved: false, clear: true }
     }
@@ -857,12 +866,16 @@ function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Pr
     drag.current = null
     if (!d) return
     if (d.kind === 'pan' && d.rmb && d.moved) rmbPanned.current = true // the contextmenu that follows the release is swallowed
-    if (d.kind === 'pan' && !d.moved && d.clear) {
+    if (d.kind === 'pan' && !d.moved && d.select) {
+      setSelected(new Set([d.select]))
+      setEdgeSel(null)
+    } else if (d.kind === 'pan' && !d.moved && d.clear) {
       setSelected(new Set())
       setEdgeSel(null)
     } else if (d.kind === 'box') {
       const x0 = Math.min(d.start.x, d.at.x), x1 = Math.max(d.start.x, d.at.x), y0 = Math.min(d.start.y, d.at.y), y1 = Math.max(d.start.y, d.at.y)
-      setSelected(new Set([...nodes.values()].filter((n) => n.x >= x0 && n.y >= y0 && n.x + n.width <= x1 && n.y + n.height <= y1).map((n) => n.id)))
+      const inside = [...nodes.values()].filter((n) => n.x >= x0 && n.y >= y0 && n.x + n.width <= x1 && n.y + n.height <= y1).map((n) => n.id)
+      setSelected(new Set([...(d.add ? selected : []), ...inside]))
       redraw()
     } else if (d.kind === 'reconnect') {
       const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-node]')?.dataset.node
@@ -1147,6 +1160,7 @@ function CanvasBoard({ id, doc, vault, awareness, open, openFile, embedded }: Pr
             <button className={popover === 'web' ? 'is-on' : undefined} title={tx("Веб-страница")} aria-label={tx("Веб-страница")} onClick={() => setPopover(popover === 'web' ? null : 'web')}><Icon icon={Globe} /></button>
             <button title={tx("Добавить папку: карточки всех её файлов")} aria-label={tx("Добавить папку")} onClick={() => setPick({ placeholder: tx('Папка: все её файлы станут карточками…'), items: folderItems(vault), onPick: (item) => addFolder(item.id) })}><Icon icon={Folder} /></button>
             <button title={tx("Группа (вокруг выделенного)")} aria-label={tx("Группа")} onClick={addGroup}><Icon icon={BoxSelect} /></button>
+            <button className={multi ? 'is-on' : undefined} aria-pressed={multi} title={tx('Выделение: касание добавляет карточку, протяжка — рамка (на компьютере — Shift)')} aria-label={tx('Режим выделения')} onClick={() => setMulti(!multi)}><Icon icon={SquareDashedMousePointer} /></button>
             <button title={tx('Пресеты: экран UI, состояние FSM, диалог, событие')} aria-label={tx('Пресеты карточек')} onClick={(e) => menuAt(e, presetMenu(centre()))}><Icon icon={LayoutTemplate} /></button>
           </>
         )}

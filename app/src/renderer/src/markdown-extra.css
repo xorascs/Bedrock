@@ -170,8 +170,11 @@ details.callout:not([open]) > summary.callout-title .callout-fold { transform: r
 .cm-img-wrap:hover .cm-img-resize, .cm-embed:hover .cm-img-resize { opacity: 1; }
 
 /* Interactive Table Editor in Live Preview */
-.cm-table-editor { position: relative; display: inline-block; max-width: 100%; padding-right: 22px; padding-bottom: 20px; }
+.cm-table-editor { position: relative; display: inline-block; max-width: 100%; box-sizing: border-box; overflow-x: auto; vertical-align: top; padding-right: 22px; padding-bottom: 20px; }
 .cm-table-editor td, .cm-table-editor th { cursor: text; min-width: 60px; }
+/* Wide tables scroll sideways instead of squeezing: words break only between words (CodeMirror's lines break anywhere). */
+.cm-table-editor :is(td, th), .markdown-body :is(td, th) { overflow-wrap: normal; word-break: normal; min-width: 4.5em; }
+.markdown-body table { max-width: 100%; }
 .cm-table-input {
   width: 100%; min-width: 50px; padding: 1px 4px; margin: -2px -4px;
   font: inherit; color: var(--text); background: var(--surface);
