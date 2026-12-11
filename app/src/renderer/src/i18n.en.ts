@@ -32,6 +32,7 @@ export const EN: Record<string, string> = {
   "Аккаунт": "Account",
   " (только чтение)": " (read only)",
   "Подключено как ": "Connected as ",
+  "Вход есть ({0}), но синхронизация не подключается: проверьте VPN или прокси": "Signed in ({0}), but sync can't connect: check your VPN or proxy",
   "Никогда": "Never",
   "30 дней": "30 days",
   "14 дней": "14 days",

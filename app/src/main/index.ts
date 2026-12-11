@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import type { Config, GhRequestInit, GhResponse, PdfRequest, UpdateStatus, VaultInfo } from '../preload/index.ts'
 import { cleanPrefs, DEFAULT_PREFS, migrate, newVaultId, resolveUpdateFeed, type Stored, type StoredVault } from './config.ts'
 import * as google from './google.ts'
+import { pacToRules, SWITCH_AFTER } from './proxy.ts'
 import { readUnityLocalFile, resolveUnityLocalPath, writeUnityExport } from './unityExport.ts'
 import { OBSIDIAN_LISTS, type ObsidianAccess, obsidianAllowed } from './obsidianPaths.ts'
 import { accepted as acceptedName, EXECUTABLE, hidden, vaultPathOk } from './vaultPaths.ts'
@@ -187,6 +188,33 @@ function applyActive() {
   config = v ? { vaultPath: v.vaultPath, serverUrl: v.serverUrl, vaultId: v.vaultId, userName: v.userName } : null
   accessKey = v ? openKey(v.accessKey) : null
   allTypes = false // until the newly loaded window passes the vault's setting
+  void routeServer()
+}
+
+/** A request to the active vault's sync server. */
+function isServer(url: string): boolean {
+  try {
+    return !!config && new URL(url).host === new URL(config.serverUrl).host
+  } catch {
+    return false // unparsable URL
+  }
+}
+
+/** The sync server goes direct, like "Проверить" (see proxy.ts), or through the system proxy after direct kept failing. */
+let serverDirect = true
+let socketFailures = 0
+async function routeServer() {
+  if (!app.isReady()) return // called again once it is
+  const s = session.defaultSession
+  await s.setProxy({ mode: 'system' })
+  if (!serverDirect || !config) return
+  try {
+    const rules = pacToRules(await s.resolveProxy(config.serverUrl.replace(/^ws/, 'http')))
+    // shortcut: a PAC script's answer for our server is applied to every host; read the PAC per host if that bites
+    if (rules) await s.setProxy({ proxyRules: rules, proxyBypassRules: `<local>,${new URL(config.serverUrl).host}` })
+  } catch (e) {
+    console.error('Cannot route the sync server past the proxy', e)
+  }
 }
 
 async function loadConfig() {
@@ -1137,18 +1165,23 @@ else {
     })
     // The key or Google token goes only to our sync server, as a header on the WebSocket handshake (never in the URL).
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://*/*', 'wss://*/*', 'http://*/*', 'https://*/*'] }, (details, callback) => {
-      let ours = false
-      try {
-        ours = !!config && new URL(details.url).host === new URL(config.serverUrl).host
-      } catch {
-        // unparsable URL: send as is
-      }
-      if (!ours) return callback({ requestHeaders: details.requestHeaders })
+      if (!isServer(details.url)) return callback({ requestHeaders: details.requestHeaders })
       void bearer().then((token) => {
         if (token) details.requestHeaders.Authorization = `Bearer ${token}`
         callback({ requestHeaders: details.requestHeaders })
       })
     })
+    const sockets = { urls: ['ws://*/*', 'wss://*/*'] }
+    session.defaultSession.webRequest.onErrorOccurred(sockets, (d) => {
+      if (!isServer(d.url) || d.error === 'net::ERR_ABORTED' || ++socketFailures < SWITCH_AFTER) return
+      socketFailures = 0
+      serverDirect = !serverDirect // that route fails too: try the other one
+      void routeServer()
+    })
+    session.defaultSession.webRequest.onCompleted(sockets, (d) => {
+      if (isServer(d.url)) socketFailures = 0
+    })
+    void routeServer()
     watchIdle()
     // Web viewer pages: no camera, microphone, notifications etc.
     session.fromPartition('persist:webviewer').setPermissionRequestHandler((_wc, _perm, allow) => allow(false))

@@ -395,7 +395,12 @@ export function ServerSection({ vault }: { vault?: Vault } = {}) {
   async function check() {
     setStatus(tx('Проверка…'))
     const who = await window.bedrock.checkServer()
-    setStatus(typeof who === 'string' ? tx(who) : `${tx('Подключено как ')}${who.name}${who.readOnly ? tx(' (только чтение)') : ''}`)
+    if (typeof who === 'string') return setStatus(tx(who))
+    // the sign-in check takes another network path than the sync socket (a VPN's system proxy may drop only the socket)
+    if (vault && vault.client.status !== 'online' && !(await vault.probeSocket())) {
+      return setStatus(tx('Вход есть ({0}), но синхронизация не подключается: проверьте VPN или прокси', who.name))
+    }
+    setStatus(`${tx('Подключено как ')}${who.name}${who.readOnly ? tx(' (только чтение)') : ''}`)
   }
   async function save(e: FormEvent) {
     e.preventDefault()

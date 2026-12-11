@@ -152,6 +152,20 @@ export class Vault {
   readonly vaultId: string
   /** The server refused this copy: the vault was deleted there, and syncing stopped. */
   deletedOnServer = false
+  private readonly socketUrl: () => Promise<string>
+
+  /** Opens and closes a test sync socket ("Проверить": a sign-in check alone passes even when the socket can't open). */
+  async probeSocket(): Promise<boolean> {
+    const url = await this.socketUrl().catch(() => null)
+    if (!url) return false
+    return new Promise((done) => {
+      const ws = new WebSocket(url)
+      const end = (ok: boolean) => (clearTimeout(timer), ws.close(), done(ok))
+      const timer = setTimeout(() => end(false), 8000)
+      ws.onopen = () => end(true)
+      ws.onerror = () => end(false)
+    })
+  }
 
   constructor(config: Config) {
     this.vaultId = config.vaultId
@@ -159,7 +173,8 @@ export class Vault {
     open = this
     const url = new URL(`/v/${config.vaultId}`, config.serverUrl.replace(/^http/, 'ws'))
     url.searchParams.set('user', config.userName) // only read by the local dev server; keys name users in production
-    this.client = new SyncClient(() => api.socketUrl(url.toString()), this.meta)
+    this.socketUrl = () => api.socketUrl(url.toString())
+    this.client = new SyncClient(this.socketUrl, this.meta)
     this.client.onStatus = (status) => {
       if (status === 'online') void this.pump()
       this.emit()
