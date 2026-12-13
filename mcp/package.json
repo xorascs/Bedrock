@@ -1,0 +1,13 @@
+{
+  "name": "@bedrock/mcp",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bedrock-mcp": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  }
+}
