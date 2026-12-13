@@ -69,7 +69,11 @@ const b64url = (b: Buffer) => b.toString('base64url')
 
 export async function launchOsTarget(target: string): Promise<void> {
   if (process.platform === 'win32') {
-    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process $args[0]', target])
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:BEDROCK_OPEN_TARGET'],
+      { env: { ...process.env, BEDROCK_OPEN_TARGET: target } },
+    )
     return
   }
   if (process.platform === 'darwin') {

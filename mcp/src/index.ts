@@ -243,7 +243,9 @@ if (args.subcommand === 'auth') {
     }
     if (needLogin) {
       console.log('Открываю браузер для входа через Google...')
-      const loginRes = await store.auth.login({ clientId: args.googleClientId, clientSecret: args.googleClientSecret })
+      const flow = await store.auth.startLogin({ clientId: args.googleClientId, clientSecret: args.googleClientSecret })
+      console.log(`Ссылка для входа: ${flow.authUrl}`)
+      const loginRes = await flow.waitForCompletion()
       console.log(`Вход выполнен: ${loginRes.account.name} <${loginRes.account.email}>`)
     } else if (existing) {
       console.log(`Используется сохранённый аккаунт: ${existing.name} <${existing.email}>`)
